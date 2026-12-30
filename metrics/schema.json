@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Zazap telemetry entry",
+  "type": "object",
+  "required": ["session_id", "phase", "task", "model", "started_at", "ended_at", "wall_seconds", "tokens", "cost_usd", "mcp_calls", "shell_calls", "blood_commands", "check_ok", "tests_passed", "tests_total", "lint_findings", "loc_added", "loc_removed", "commit", "notes"],
+  "properties": {
+    "session_id": {"type": "string", "minLength": 1},
+    "phase": {"type": "string", "enum": ["M1", "M2", "M3", "M4", "M5", "M6", "post-MVP"]},
+    "task": {"type": "string", "minLength": 1},
+    "model": {"type": "string", "minLength": 1},
+    "started_at": {"type": ["string", "null"]},
+    "ended_at": {"type": ["string", "null"]},
+    "wall_seconds": {"type": ["number", "null"], "minimum": 0},
+    "tokens": {
+      "type": ["object", "null"],
+      "properties": {
+        "input": {"type": ["integer", "null"], "minimum": 0},
+        "output": {"type": ["integer", "null"], "minimum": 0},
+        "reasoning": {"type": ["integer", "null"], "minimum": 0},
+        "cache_read": {"type": ["integer", "null"], "minimum": 0},
+        "cache_write": {"type": ["integer", "null"], "minimum": 0},
+        "total": {"type": ["integer", "null"], "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "cost_usd": {"type": ["number", "null"], "minimum": 0},
+    "mcp_calls": {
+      "type": "object",
+      "required": ["total", "by_tool"],
+      "properties": {
+        "total": {"type": "integer", "minimum": 0},
+        "by_tool": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
+      },
+      "additionalProperties": false
+    },
+    "shell_calls": {"type": ["integer", "null"], "minimum": 0},
+    "blood_commands": {"type": ["integer", "null"], "minimum": 0},
+    "check_ok": {"type": ["boolean", "null"]},
+    "tests_passed": {"type": ["integer", "null"], "minimum": 0},
+    "tests_total": {"type": ["integer", "null"], "minimum": 0},
+    "lint_findings": {"type": ["integer", "null"], "minimum": 0},
+    "loc_added": {"type": ["integer", "null"], "minimum": 0},
+    "loc_removed": {"type": ["integer", "null"], "minimum": 0},
+    "commit": {"type": ["string", "null"]},
+    "notes": {"type": "string"}
+  },
+  "additionalProperties": false
+}

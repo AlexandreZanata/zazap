@@ -1,0 +1,78 @@
+# Zazap
+
+**Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
+
+> Status: **Phase 0 — architecture and rules closed, implementation not started.**
+> Resource accounting starts at **M1** (see [metrics/README.md](metrics/README.md)).
+
+- Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Engineering and safety rules: [RULES.md](RULES.md)
+- Agent/contributor workflow: [AGENTS.md](AGENTS.md)
+- Metrics and telemetry: [metrics/README.md](metrics/README.md)
+- License: [MIT](LICENSE)
+
+## Why
+
+Blood is a pre-alpha language (currently `0.0.25`/`0.0.26`). Building a real protocol client exposes compiler gaps, ownership/effects ergonomics, crypto/stdlib coverage, and validation speed. Zazap is deliberately layered so every protocol primitive is testable offline, with live WhatsApp traffic isolated behind a flag.
+
+This is an unofficial interoperability client, **not affiliated with or endorsed by WhatsApp or Meta**. Use it only with your own account and at your own risk. See [RULES.md](RULES.md).
+
+## Target architecture (summary)
+
+```
+apps/zazap          CLI (login, status, send, watch, logout)
+  └─ pkg/waclient   pairing/login state machine, sessions, send/receive, receipts, reconnect
+                     └─ pkg/wastore      bsqlite persistence (auth, identities, prekeys, sessions, messages)
+  └─ pkg/watransport  WebSocket + TLS transport (wss://web.whatsapp.com/ws/chat)
+  └─ pkg/wanoise      Noise_XX_25519_AESGCM_SHA256 handshake + encrypted transport
+  └─ pkg/wabinary     WhatsApp binary node codec
+  └─ pkg/waproto      protobuf wire subset + WhatsApp message schemas
+  └─ pkg/wasignal     Signal sessions, Double Ratchet, sender keys
+  └─ pkg/wacrypto     pure-Blood crypto gaps (XEdDSA, AES-CBC + HMAC-SHA256)
+```
+
+Core protocol packages have `caps: []` and are fully offline-testable. Only transport/store/app packages receive capabilities. Blood's stdlib already provides X25519, HKDF, SHA-256/512, HMAC, AES-GCM, ChaCha20-Poly1305 and Ed25519; `http` provides WebSocket + TLS and `bsqlite` provides SQLite.
+
+## Milestones
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| **M0** | Repo, architecture, rules, MCP attach, compilable scaffold | Docs committed; `blood_verify` green; Zazap MCP validation passing (this phase is not counted) |
+| **M1** | Workspace split + `wabinary` node codec | Golden vectors + round-trip/malformed tests; zero lint |
+| **M2** | `waproto` wire subset + schemas | Decode/encode vectors for login/message payloads |
+| **M3** | `wacrypto` gaps + `wanoise` | AES-CBC/HMAC + XEdDSA vectors; Noise XX handshake vectors |
+| **M4** | `wasignal` + `wastore` | Double Ratchet vectors; SQLite schema/migration tests; no key leaks |
+| **M5** | `watransport` + pairing/login + CLI `login`/`status` | Mock-transport state-machine tests; live smoke gated by `ZA_LIVE=1` with own number |
+| **M6** | 1:1 text send/receive, receipts, `watch`, reconnect | Offline tests + minimal live smoke; performance/telemetry report |
+
+Groups, media, stickers, presence and TUI are explicitly post-MVP.
+
+## Quick start (Blood)
+
+Requirements: Blood `0.0.25+` and Clang 16+ (or `BLOOD_CC`).
+
+```sh
+blood check
+blood test
+blood lint
+```
+
+Phase 0 is a minimal single-package scaffold; M1 introduces the `workspace.blood` layout described in [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Validation with `blood-mcp`
+
+This repository is a live test case for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp). `opencode.json` registers the `blood-mcp` MCP server (`blood-mcp` on `PATH`), and `AGENTS.md` instructs agents to use it for API lookup, checks, tests, lint, maps, and symbol/caller inspection.
+
+Cross-repo validation lives in `blood-mcp`:
+
+```sh
+python3 /path/to/blood-mcp/scripts/validate_zazap.py /path/to/blood-mcp/blood-mcp /path/to/zazap
+```
+
+## Resource accounting
+
+After M0, every implementation session logs wall time, model tokens, reported cost, MCP tool calls, shell/Blood commands, check/test/lint outcomes and LOC delta to [`metrics/telemetry.jsonl`](metrics/telemetry.jsonl). Schema and rules: [metrics/README.md](metrics/README.md).
+
+## Contributing
+
+Read [RULES.md](RULES.md) and [ARCHITECTURE.md](ARCHITECTURE.md) first. Keep `blood check`, `blood test` and `blood lint` clean, add deterministic tests for every protocol change, never commit secrets, and use `blood-mcp` while developing. Contributions are licensed under MIT.

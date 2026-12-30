@@ -1,0 +1,7 @@
+/// Phase 0 scaffold tests.
+namespace zazap
+
+test "scaffold exposes version" {
+    assert VERSION == "0.1.0"
+    assert VERSION.starts_with("0.")
+}

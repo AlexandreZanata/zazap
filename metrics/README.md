@@ -1,0 +1,46 @@
+# Zazap metrics
+
+Resource accounting for building and validating Zazap with **Blood + `blood-mcp` + OpenCode model**.
+
+## Policy
+
+- **M0 (repo setup, architecture, rules, MCP attach) is baseline and is NOT counted.**
+- Counting starts at **M1** (first implementation task after the architecture commit).
+- Every implementation/validation session appends one JSON object to `metrics/telemetry.jsonl` (one line, UTF-8, no trailing commas). Never invent numbers; use `null` + `notes` when unavailable.
+- No secrets, keys, QR payloads or message contents in telemetry.
+
+## Schema (`metrics/schema.json`)
+
+| Field | Type | Description |
+|---|---|---|
+| `session_id` | string | UTC timestamp/ID, e.g. `2026-12-30T20:10:00Z-m1-wabinary` |
+| `phase` | string | Milestone: `M1`..`M6` (or `post-MVP`) |
+| `task` | string | Short task name |
+| `model` | string | OpenCode model id, e.g. `opencode-go/deepseek-v4.1-flash` |
+| `started_at` / `ended_at` | string/null | ISO-8601 UTC |
+| `wall_seconds` | number/null | Wall-clock seconds for the work session/task |
+| `tokens` | object/null | `input`, `output`, `reasoning`, `cache_read`, `cache_write`, `total` (integers or null) |
+| `cost_usd` | number/null | Cost reported by OpenCode/provider |
+| `mcp_calls` | object | `total` + `by_tool` counts (`blood_verify`, `blood_search_symbols`, ...) |
+| `shell_calls` | integer/null | Non-MCP shell commands executed by the agent |
+| `blood_commands` | integer/null | Direct `blood` CLI invocations (check/test/lint/etc.) |
+| `check_ok` | boolean/null | `blood check` outcome |
+| `tests_passed` / `tests_total` | integer/null | From `blood_verify`/`blood test` |
+| `lint_findings` | integer/null | Total lint findings (errors + warnings + advice) |
+| `loc_added` / `loc_removed` | integer/null | `git diff --numstat` totals for the session commit(s) |
+| `commit` | string/null | Commit hash(es) produced |
+| `notes` | string | Measurement caveats, sources, anything missing |
+
+## Collection sources
+
+- Wall time / tokens / cost: OpenCode JSON event stream (same fields as `blood-mcp/case-studies/*/run_case_study.py`).
+- MCP calls: session trace, grouped by tool name.
+- Check/test/lint: `blood_verify` structured JSON.
+- LOC: `git diff --numstat` / `git show --stat`.
+- If a source is unavailable, record `null` and explain in `notes` — do not estimate silently.
+
+## Files
+
+- `metrics/schema.json` — machine-readable schema.
+- `metrics/telemetry.jsonl` — official entries (starts empty at M0; first entry in M1).
+- `metrics/README.md` — this document + per-milestone summary table (updated from JSONL).
