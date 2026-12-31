@@ -217,6 +217,13 @@ def targets(*, startup_median, peak_rss, steady_rss, cpu_s, processes, binary_mi
     }
 
 
+def tool_version():
+    try:
+        return subprocess.check_output(["blood", "--version"], text=True, timeout=10).strip()
+    except Exception:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--binary", required=True)
@@ -238,6 +245,7 @@ def main():
         "logical_cpus": os.cpu_count(),
         "mem_total_mib": read_mem_total_mib(),
         "python": platform.python_version(),
+        "blood_version": tool_version(),
         "binary": str(binary),
         "binary_sha256": sha,
         "binary_bytes": binary_bytes,

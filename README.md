@@ -17,7 +17,7 @@
 
 ## Why
 
-Blood is a pre-alpha language (currently `0.0.25`/`0.0.26`). Building a real protocol client exposes compiler gaps, ownership/effects ergonomics, crypto/stdlib coverage, and validation speed. Zazap is deliberately layered so every protocol primitive is testable offline, with live WhatsApp traffic isolated behind a flag.
+Blood is a pre-alpha language (currently `0.0.25`–`0.0.28`; CI tracks the latest toolchain, lockfile pinned to `v0.0.28`). Building a real protocol client exposes compiler gaps, ownership/effects ergonomics, crypto/stdlib coverage, and validation speed. Zazap is deliberately layered so every protocol primitive is testable offline, with live WhatsApp traffic isolated behind a flag.
 
 This is an unofficial interoperability client, **not affiliated with or endorsed by WhatsApp or Meta**. Use it only with your own account and at your own risk. See [RULES.md](RULES.md).
 

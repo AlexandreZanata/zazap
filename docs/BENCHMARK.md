@@ -105,50 +105,51 @@ Rules: always report the environment, sample count, median and range; separate c
 - Windows uses the same metric definitions and script adapted to the native `zazap.exe` (single process, instrumented startup marker). The Windows baseline is the WhatSie Windows build measured on the same Windows machine with the same protocol; results are stored separately in `bench/results/` (e.g. `whatsie_<version>_windows.json`, `zazap_<version>_windows.json`).
 - Windows numbers are never mixed with Linux numbers; each platform has its own medians, ranges, environment record and pass/fail against the targets in §5. No Windows performance claim is valid without a recorded run.
 
-## 7. Zazap UI demo measurement (Linux, 2026-12-30)
+## 7. Zazap UI demo measurement (Linux, 2026-12-31)
 
-**Scope:** local deterministic demo (`zazap_ui_app`) over `pkg/zazap_ui` + `pkg/ui`/`wgpu-native`, not the integrated protocol client. **Environment:** same reference Linux machine as §1 (16 logical CPUs, 31.05 GiB RAM, Pop!_OS, Wayland; `blood 0.0.25`; `wgpu-native 29.0.1.1`; Clang 19 wrapper `UI_LINUX_HAS_WGPU=1`). Release binary: 1.752 MiB. **Runs:** 3 comparable runs (`--runs 3 --duration 30 --probes 3`), raw JSON in [`bench/results/zazap_ui_linux.json`](../bench/results/zazap_ui_linux.json), script [`bench/zazap_ui_bench.py`](../bench/zazap_ui_bench.py).
+**Scope:** local deterministic demo (`zazap_ui_app`) over `pkg/zazap_ui` + `pkg/ui`/`wgpu-native`, not the integrated protocol client. **Environment:** same reference Linux machine as §1 (16 logical CPUs, 31.05 GiB RAM, Pop!_OS, Wayland; `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`; `wgpu-native 29.0.1.1`; Clang 19 wrapper `UI_LINUX_HAS_WGPU=1`). Release binary: 1.900 MiB (SHA-256 `6a880e614349d94f…`). **Runs:** 3 comparable runs (`--runs 3 --duration 30 --probes 3`), raw JSON in [`bench/results/zazap_ui_linux.json`](../bench/results/zazap_ui_linux.json), script [`bench/zazap_ui_bench.py`](../bench/zazap_ui_bench.py).
 
 Two cost layers are reported separately:
 
 1. **Synthetic core** (`--bench`, headless `pkg/ui` Scene, 793×496 pt at 2×, no GPU present): 10,000 chats / 100,000 messages built on demand; 120 wheel-scroll frames (40 pt each); search `Conversa 9999`; 400 theme+conversation switch cycles; 60 idle ticks (no invalidation). This isolates layout/state/virtualization cost from the renderer.
+
 2. **Real window** (`--startup-probe` and 30 s idle sampling via `/proc`): live window with the native wgpu renderer. Startup is reported warm (page cache warm) and with binary pages evicted (`posix_fadvise DONTNEED`); a full cold-cache run requires privileged `drop_caches` and was not performed.
 
 ### Results (median and range of 3 runs; 9 startup probes each mode)
 
 | Metric | Median | Range | Notes |
 |---|---|---|---|
-| Synthetic: build 10k chats / 100k messages (ms) | 14.96 | 14.827–16.656 | on-demand state construction |
-| Synthetic: first headless frame (ms) | 2.145 | 1.969–2.178 | Scene layout + display list |
-| Synthetic: scroll frame p50 (ms) | 0.68 | 0.661–0.727 | 120 frames |
-| Synthetic: scroll frame p95 (ms) | 0.736 | 0.728–0.752 | target ≤16.7 ms |
-| Synthetic: scroll frame p99 (ms) | 0.768 | 0.731–0.777 | |
-| Synthetic: search apply (ms) | 15.108 | 14.569–15.766 | full 100k-message scan for query `Conversa 9999`, 1 match |
-| Synthetic: search frame (ms) | 15.508 | 14.822–16.09 | apply + redraw |
+| Synthetic: build 10k chats / 100k messages (ms) | 15.412 | 14.623–16.141 | on-demand state construction |
+| Synthetic: first headless frame (ms) | 2.012 | 1.845–2.016 | Scene layout + display list |
+| Synthetic: scroll frame p50 (ms) | 0.478 | 0.464–0.496 | 120 frames |
+| Synthetic: scroll frame p95 (ms) | 0.51 | 0.485–0.518 | target ≤16.7 ms |
+| Synthetic: scroll frame p99 (ms) | 0.547 | 0.509–0.605 |  |
+| Synthetic: search apply (ms) | 15.325 | 15.219–15.559 | full 100k-message scan for query `Conversa 9999`, 1 match |
+| Synthetic: search frame (ms) | 15.809 | 15.692–15.878 | apply + redraw |
 | Synthetic: materialized contacts / messages | 13 / 9 | — | virtual window at 793×496 pt |
 | Synthetic: scene nodes | 290 | — | bounded independent of dataset size |
-| Synthetic: RSS after build / idle (MiB) | 42.2344 / 49.6914 | 42.2227–42.2891 / 49.6797–49.75 | idle after 400 churn cycles |
-| Synthetic: peak RSS (MiB) | 49.6914 | 49.6797–49.75 | |
-| Synthetic: churn RSS growth first/second half (MiB) | 2.707 / 0.0 | 2.707–2.707 / 0.0–0.0 | 200+200 theme/chat switch cycles |
+| Synthetic: RSS after build / idle (MiB) | 42.3164 / 49.918 | 42.2461–42.3398 / 49.9023–49.9336 | idle after 400 churn cycles |
+| Synthetic: peak RSS (MiB) | 49.918 | 49.9023–49.9336 |  |
+| Synthetic: churn RSS growth first/second half (MiB) | 2.6914 / 0.0 | 2.6914–2.6914 / 0.0–0.0 | 200+200 theme/chat switch cycles |
 | Synthetic: idle non-idle frames / 60 ticks | 0 | 0 | no redraw without events |
-| Real window: first frame warm (ms) | 137.949 | 132.347–150.461 | 9 warm probes |
-| Real window: first frame binary-evicted (ms) | 139.764 | 132.634–153.104 | 9 probes |
-| Real window: idle RSS at 30 s (MiB) | 192.16 | 192.078–192.227 | includes wgpu/EGL/software fallback mappings |
-| Real window: peak RSS (MiB) | 192.16 | 192.078–192.227 | |
-| Real window: CPU over 30 s (CPU-s) | 0.17 | 0.13–0.21 | user+sys, 1 process |
+| Real window: first frame warm (ms) | 135.877 | 129.374–146.907 | 9 warm probes |
+| Real window: first frame binary-evicted (ms) | 147.733 | 139.692–153.104 | 9 probes |
+| Real window: idle RSS at 30 s (MiB) | 192.441 | 192.363–192.555 | includes wgpu/EGL/software fallback mappings |
+| Real window: peak RSS (MiB) | 192.441 | 192.363–192.555 |  |
+| Real window: CPU over 30 s (CPU-s) | 0.13 | 0.13–0.14 | user+sys, 1 process |
 | Real window: processes | 1 | 1 | no helper processes |
-| Binary size (MiB) | 1.752 | — | single release binary |
+| Binary size (MiB) | 1.900 | — | single release binary |
 
 ### Targets vs results (UI demo, Linux)
 
 | Target (from §5) | Measured median | Status |
 |---|---|---|
-| First interactive frame < 250 ms | 137.949 ms warm / 139.764 ms binary-evicted | **Pass** |
-| Idle RSS < 64 MiB | 192.16 MiB real window (49.6914 MiB headless idle; 42.2344 MiB after build) | **Fail** real window; headless core passes |
-| Peak RSS < 128 MiB | 192.16 MiB real window (49.6914 MiB headless synthetic) | **Fail** real window; headless core passes |
-| CPU over 30 s < 0.5 CPU-s | 0.17 CPU-s | **Pass** |
+| First interactive frame < 250 ms | 135.877 ms warm / 147.733 ms binary-evicted | **Pass** |
+| Idle RSS < 64 MiB | 192.441 MiB real window (49.918 MiB headless idle; 42.3164 MiB after build) | **Fail** real window; headless core passes |
+| Peak RSS < 128 MiB | 192.441 MiB real window (49.918 MiB headless synthetic) | **Fail** real window; headless core passes |
+| CPU over 30 s < 0.5 CPU-s | 0.13 CPU-s | **Pass** |
 | One process | 1 | **Pass** |
-| Binary < 20 MiB | 1.752 MiB | **Pass** |
-| Synthetic frame p95 ≤ 16.7 ms (60 Hz) | 0.736 ms | **Pass** |
+| Binary < 20 MiB | 1.900 MiB | **Pass** |
+| Synthetic frame p95 ≤ 16.7 ms (60 Hz) | 0.51 ms | **Pass** |
 
-**Findings:** the pure UI/virtualization layer is well inside the frame, search, memory and idle budgets (headless idle RSS ≈49.7 MiB, p95 <1 ms, search ≈15 ms dominated by the deliberate 100k-message scan, zero idle redraws). The **real window exceeds the 64/128 MiB memory targets** on this Linux software-fallback environment (~192 MiB steady RSS, dominated by wgpu-native/EGL/LLVM graphics libraries and swapchain/texture allocations, not by the UI dataset or state — the dataset holds 10k chats/100k messages in ~50 MiB in the same binary). This is reported honestly as a renderer feasibility/optimization risk, not hidden; GPU-driver/memory mapping behavior may differ on other machines. Windows benchmark numbers are pending the Windows validation/measurement pass and are never mixed with Linux numbers.
+**Findings:** the pure UI/virtualization layer is well inside the frame, search, memory and idle budgets (headless idle RSS ≈49.9 MiB, p95 <1 ms, search ≈15 ms dominated by the deliberate 100k-message scan, zero idle redraws). The **real window exceeds the 64/128 MiB memory targets** on this Linux software-fallback environment (~192 MiB steady RSS, dominated by wgpu-native/EGL/LLVM graphics libraries and swapchain/texture allocations, not by the UI dataset or state — the dataset holds 10k chats/100k messages in ~50 MiB in the same binary). This is reported honestly as a renderer feasibility/optimization risk, not hidden; GPU-driver/memory mapping behavior may differ on other machines. Windows benchmark numbers are pending the Windows validation/measurement pass and are never mixed with Linux numbers.
