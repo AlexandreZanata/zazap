@@ -98,3 +98,9 @@ When Zazap binaries exist, measure them with the same script/metric definitions 
 | Install footprint | 1345.3 MiB app+runtime | **< 20 MiB single binary** (plus optional dictionaries) |
 
 Rules: always report the environment, sample count, median and range; separate cold vs warm start and first-run vs existing-profile; never compare a Zazap warm run against WhatSie cold or vice versa; include the raw JSON under `bench/results/`. Any regression or missed target is reported honestly, not hidden.
+
+## 6. Windows validation (applied after the Linux gate)
+
+- Linux is always measured and validated first; Windows measurements follow only after the Linux gate passes.
+- Windows uses the same metric definitions and script adapted to the native `zazap.exe` (single process, instrumented startup marker). The Windows baseline is the WhatSie Windows build measured on the same Windows machine with the same protocol; results are stored separately in `bench/results/` (e.g. `whatsie_<version>_windows.json`, `zazap_<version>_windows.json`).
+- Windows numbers are never mixed with Linux numbers; each platform has its own medians, ranges, environment record and pass/fail against the targets in §5. No Windows performance claim is valid without a recorded run.

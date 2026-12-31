@@ -13,14 +13,16 @@ Read `README.md`, `ARCHITECTURE.md`, `RULES.md` and `docs/RECON.md` before codin
 
 ## Workflow
 
-1. Pick the next milestone slice from `ARCHITECTURE.md`.
-2. Check APIs via `blood-mcp`; implement small; run `blood_verify` until check ok, tests pass, lint 0.
-3. Add deterministic tests (golden vectors for codecs/crypto; mock transport for client logic).
-4. Update docs if behavior/flow changes.
-5. Starting at M1, append a telemetry entry to `metrics/telemetry.jsonl` (schema in `metrics/README.md`) using measured values only; M0 is baseline and not counted.
-6. Commit with conventional commits. Never commit secrets, DBs, `.env`, keys or QR payloads.
-7. Map each implemented feature to its ID in `docs/RECON.md` and update its status. Measure performance against `docs/BENCHMARK.md` (3+ runs, raw JSON in `bench/results/`); never claim performance without measurements.
-8. Fast deployment: keep the release binary single/no runtime deps; release gate in `RULES.md` R12 and `ARCHITECTURE.md` §9.
+1. Never commit or push directly to `main` (protected). Create a branch (`feat/...`, `fix/...`, `docs/...`, `test/...`, `chore/...`), open a PR, and merge only after required CI is green: Linux `verify` + Windows `windows`, branch up to date. No admin bypass.
+2. Pick the next milestone slice from `ARCHITECTURE.md` / feature IDs in `docs/RECON.md`.
+3. Check APIs via `blood-mcp`; implement small; run `blood_verify` until check ok, tests pass, lint 0.
+4. Add deterministic tests (golden vectors for codecs/crypto; mock transport for client logic). Every state machine/enum with transitions needs a logical contract + exhaustive `state × event` tests per `docs/CONTRACTS.md`: complete state/event universes, 100% pairs vs independent oracle, reachability, terminal/forbidden-edge invariants, persistence round-trip; update docs/CONTRACTS.md transition table in the same PR.
+5. Update docs if behavior/flow changes.
+6. Linux validates first; Windows applies after (`windows` CI job, same contracts, native `pkg/platform` Windows implementation). Never claim Windows validation that did not run.
+7. Starting at M1, append a telemetry entry to `metrics/telemetry.jsonl` (schema in `metrics/README.md`) using measured values only; M0/Phase 0 governance is baseline and not counted.
+8. Commit with conventional commits. Never commit secrets, DBs, `.env`, keys or QR payloads.
+9. Map each implemented feature to its ID in `docs/RECON.md` and update its status. Measure performance against `docs/BENCHMARK.md` (3+ runs, raw JSON in `bench/results/`); never claim performance without measurements.
+10. Each stage/PR reports (RULES.md R15): changes, feature IDs, commands/results, contract coverage, benchmark/telemetry, Linux-first/Windows-after status, risks/pending. Fast deployment rules: RULES.md R12–R13, ARCHITECTURE.md §9–§10.
 
 ## Non-negotiables
 

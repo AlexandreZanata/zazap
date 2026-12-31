@@ -1,0 +1,102 @@
+/// Logical contract for the Zazap client lifecycle state machine.
+/// Pure data: no I/O, no effects, no ambient time/randomness.
+namespace zazap
+
+@derive(Copy, Eq, Show)
+priv enum ClientState {
+    Disconnected,
+    Connecting,
+    Handshaking,
+    Authenticating,
+    Connected,
+    Reconnecting,
+    LoggedOut,
+}
+
+@derive(Copy, Eq, Show)
+priv enum ClientEvent {
+    Connect,
+    SocketOpened,
+    NoiseReady,
+    AuthReady,
+    SocketLost,
+    ReconnectTick,
+    Logout,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+priv enum TransitionError {
+    InvalidTransition,
+}
+
+/// Complete universe of client states. Contract tests assert this matches all enum variants.
+priv fn all_states() -> Vec<ClientState> {
+    let states: Vec<ClientState> = [
+        ClientState.Disconnected,
+        ClientState.Connecting,
+        ClientState.Handshaking,
+        ClientState.Authenticating,
+        ClientState.Connected,
+        ClientState.Reconnecting,
+        ClientState.LoggedOut,
+    ]
+    states
+}
+
+/// Complete universe of client events. Contract tests assert this matches all enum variants.
+priv fn all_events() -> Vec<ClientEvent> {
+    let events: Vec<ClientEvent> = [
+        ClientEvent.Connect,
+        ClientEvent.SocketOpened,
+        ClientEvent.NoiseReady,
+        ClientEvent.AuthReady,
+        ClientEvent.SocketLost,
+        ClientEvent.ReconnectTick,
+        ClientEvent.Logout,
+        ClientEvent.Reset,
+    ]
+    events
+}
+
+/// Total transition function: every (state, event) pair yields Ok(next) or Err(InvalidTransition).
+priv fn step(state: ClientState, event: ClientEvent) -> Result<ClientState, TransitionError> {
+    match state {
+        ClientState.Disconnected => match event {
+            ClientEvent.Connect => .Ok(ClientState.Connecting),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+        ClientState.Connecting => match event {
+            ClientEvent.SocketOpened => .Ok(ClientState.Handshaking),
+            ClientEvent.SocketLost => .Ok(ClientState.Reconnecting),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+        ClientState.Handshaking => match event {
+            ClientEvent.NoiseReady => .Ok(ClientState.Authenticating),
+            ClientEvent.SocketLost => .Ok(ClientState.Reconnecting),
+            ClientEvent.Logout => .Ok(ClientState.LoggedOut),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+        ClientState.Authenticating => match event {
+            ClientEvent.AuthReady => .Ok(ClientState.Connected),
+            ClientEvent.SocketLost => .Ok(ClientState.Reconnecting),
+            ClientEvent.Logout => .Ok(ClientState.LoggedOut),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+        ClientState.Connected => match event {
+            ClientEvent.SocketLost => .Ok(ClientState.Reconnecting),
+            ClientEvent.Logout => .Ok(ClientState.LoggedOut),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+        ClientState.Reconnecting => match event {
+            ClientEvent.SocketOpened => .Ok(ClientState.Handshaking),
+            ClientEvent.ReconnectTick => .Ok(ClientState.Connecting),
+            ClientEvent.Logout => .Ok(ClientState.LoggedOut),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+        ClientState.LoggedOut => match event {
+            ClientEvent.Reset => .Ok(ClientState.Disconnected),
+            _ => .Err(TransitionError.InvalidTransition),
+        },
+    }
+}
