@@ -1,4 +1,4 @@
-# Zazap beta 0.1 release notes (`0.1.011-12-31-2026`)
+# Zazap beta 0.1 release notes (`0.1.012-12-31-2026`)
 
 Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy are in
 [`docs/VERSIONING.md`](VERSIONING.md).
@@ -24,7 +24,7 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
 - M11: business core — pure `pkg/wabiz` validation/order arithmetic/contracts (order 6×6=36 pairs 10/26, product 5×7=35 pairs 10/25); wastore schema v8 profiles/products/quick replies/labels/chat labels/orders/order items; waclient manager for profile/away/verified/WABinary node, catalog lifecycle/caps/share/product node, quick reply CRUD/expand/caps, labels/chat assignment, cart order totals/currency/product validation and order lifecycle; CLI `bench-business`; benchmark `bench/results/zazap_m11_linux.json`; tests 119/119.
 - M12: desktop UX core — pure `pkg/wadesk` (settings validate/encode/decode with secret redaction, theme follow-system, 7 locales + auto, zoom/memory clamp, spellcheck, notification/DND/preview decisions, privacy flag, PBKDF2 passcode, proxy validation/redaction, deep links, lock/notification contracts); waclient platform seams (profile dirs, OS single-instance lock, settings persistence, autostart `.desktop` writer/remover, privacy-safe diagnostics) and CLI `diagnose`; contracts lock 4×6=24 (6/18), notification 7×7=49 (10/39); tests 124/124.
 - M13: hardening/release — deterministic fuzz/truncation smoke across all exposed wire decoders, secret-hygiene tests, `SECURITY.md`/`docs/SECURITY_AUDIT.md`, packaging/updater/rollback/exit-criteria `docs/RELEASE_CHECKLIST.md`, release asset/size verifier integrated into release workflow with per-OS Blood toolchain cache, final benchmark summary `bench/results/zazap_final_linux.json`; tests 127/127.
-- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `bench-group`, `bench-media`, `bench-social`, `bench-call`, `bench-business`, `diagnose`, `status`, `logout`; version `0.1.011-12-31-2026`.
+- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `bench-group`, `bench-media`, `bench-social`, `bench-call`, `bench-business`, `diagnose`, `status`, `logout`; version `0.1.012-12-31-2026`.
 
 ## Verification performed (Linux)
 
