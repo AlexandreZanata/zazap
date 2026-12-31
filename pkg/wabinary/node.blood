@@ -1,0 +1,23 @@
+/// WABinary node data model (M1). Owned, deterministic, no host capabilities.
+namespace wabinary
+
+@derive(Eq, Show)
+pub enum NodeContent {
+    Empty,
+    Text(str),
+    Bytes(Vec<u8>),
+    Children(Vec<Node>),
+}
+
+@derive(Eq, Show)
+pub struct Attr {
+    pub key: str,
+    pub value: str,
+}
+
+@derive(Eq, Show)
+pub struct Node {
+    pub tag: str,
+    pub attrs: Vec<Attr>,
+    pub content: NodeContent,
+}

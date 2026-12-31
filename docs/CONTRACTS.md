@@ -1,6 +1,6 @@
 # Zazap — Logical contracts and state coverage
 
-**Status:** Phase 0 rule + first contract implemented (`client_state.blood` / `client_state_tests.blood`).
+**Status:** M1 — `ClientState` contract (`pkg/waclient/client_state.blood`) and WABinary codec contract (`pkg/wabinary/codec.blood`) implemented.
 
 Every state machine, persisted enum and protocol state transition in Zazap is specified as a **logical contract** and protected by tests that cover **all states and all inputs/events**.
 
@@ -28,7 +28,7 @@ PR checklist for contracts:
 - [ ] Linux `blood_verify` green (0 lint) and Windows CI green
 - [ ] `docs/CONTRACTS.md` updated with the transition table
 
-## 2. Implemented contract: Client lifecycle (`client_state.blood`)
+## 2. Implemented contract: Client lifecycle (`pkg/waclient/client_state.blood`)
 
 Universe: **7 states** — `Disconnected`, `Connecting`, `Handshaking`, `Authenticating`, `Connected`, `Reconnecting`, `LoggedOut`.
 Events: **8** — `Connect`, `SocketOpened`, `NoiseReady`, `AuthReady`, `SocketLost`, `ReconnectTick`, `Logout`, `Reset`.
@@ -44,7 +44,7 @@ Allowed transitions: **15** of **56** pairs; the remaining **41** return `.Err(I
 | `Reconnecting` | Err | Handshaking | Err | Err | Err | Connecting | LoggedOut | Err |
 | `LoggedOut` | Err | Err | Err | Err | Err | Err | Err | Disconnected |
 
-Invariants tested (`client_state_tests.blood`):
+Invariants tested (`pkg/waclient/client_state_tests.blood`):
 
 - All 7 states and 8 events are complete, distinct universes.
 - Every one of the 56 pairs matches the independent oracle; 15 valid, 41 invalid.
@@ -55,15 +55,36 @@ Invariants tested (`client_state_tests.blood`):
 - `SocketLost` never yields `Connected`; `AuthReady` succeeds only from `Authenticating`.
 - `Reconnecting --ReconnectTick--> Connecting`; `Reconnecting --SocketOpened--> Handshaking`.
 
-Tests: 7/7 passing, 0 lint findings (Phase 0 scaffold).
+Tests: 6 contract tests (workspace total: 17/17 with app + WABinary tests, 0 lint).
 
-## 3. Planned contracts (to implement with each milestone)
+## 3. Implemented contract: WABinary codec (`pkg/wabinary/codec.blood`)
+
+Contract module types:
+- `CodecErrorKind`: **13 variants** — `Truncated`, `InvalidListSize`, `InvalidStringTag`, `InvalidNode`, `InvalidNibble`, `InvalidJid`, `NestedJid`, `InvalidUtf8`, `DepthExceeded`, `TooLarge`, `TrailingBytes`, `UnsupportedCompression`, `InvalidFrame`.
+- `CodecError { kind: CodecErrorKind }` — the only failure type of the codec.
+
+Coverage matrix (`pkg/wabinary/wabinary_tests.blood`, 10 tests):
+
+| Contract area | Covered cases |
+|---|---|
+| Golden vectors | Simple node (token tag + nibble attr), iq with dictionary-token child, binary content + JID pair, UTF-8 content/attrs, empty children, `AD_JID`, `HEX_8`, minimal `ack`, frame prefix `0x00` |
+| Tag classes | Single-byte tokens (first `xmlstreamstart`, last `screen_height`), double-byte dictionaries (first `read-self` dict 0 idx 0, last `1961` dict 3 idx 255), `NIBBLE_8`, `HEX_8`, `JID_PAIR`, `AD_JID`, `FB_JID`, `INTEROP_JID` (explicit and omitted-server fallback), `BINARY_8`, `BINARY_20`, `BINARY_32`, `LIST_EMPTY`, `LIST_8`, `LIST_16` (256 children), `Text`, `Bytes`, `Children`, empty text/bytes |
+| Malformed/error coverage | **All 13 `CodecErrorKind` variants** produced by crafted input: empty/truncated, invalid list tag `0x05`, invalid string tags `240..244`, zero-size node, invalid nibble `13/14` (`0xD0`), invalid JID pair server, nested JID tags, invalid UTF-8, `BINARY_32` length `16,777,217` (`TooLarge`), 65-level nesting (`DepthExceeded` decode + encode), trailing byte, compressed frame flag `0x02`, invalid frame flag `0x01`, empty encode tag |
+| Encode constraints | Empty tag -> `InvalidNode`; depth > 64 -> `DepthExceeded`; binary/string > 16 MiB -> `TooLarge`; list > 65535 -> `TooLarge`; compressed frames rejected until transport |
+| Streams | `encode_many`/`decode_many` with 2 nodes and empty stream; `encode_frame`/`decode_frame` |
+| Semantics note | Raw non-token text content encodes as `BINARY_8` and decodes as `Bytes` (matches reference); attributes always decode as UTF-8 `Text`; empty text and empty bytes share `BINARY_8 len 0` |
+
+Contract invariants: total decode API (`Node` or `CodecError`), no panic on malformed input, bounds checked before allocation (`TooLarge` before slicing), recursion depth bounded (64), deterministic (no caps/IO/time/randomness).
+
+Tests: 10 WABinary tests; workspace total 17/17, 0 lint.
+
+## 4. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
 | Contract | Milestone | States (draft) | Events/inputs (draft) | Key invariants |
 |---|---|---|---|---|
-| WABinary frame decode | M1 | `Ok(node)`, `Malformed`, `Truncated`, `TooLarge` (result classes over all token/tag variants) | every tag/token class, invalid tags, length boundaries | every tag/token round-trips or fails closed; no allocation beyond limit; 0 panics on malformed input |
+| ~~WABinary frame decode~~ | ~~M1~~ | **Implemented** — see §3 | | |
 | Protobuf wire decode | M2 | `Ok(value)`, `Malformed`, `Truncated`, `UnknownField` (skipped) | varint/zigzag/fixed32/64/length-delimited, unknown field, invalid wire type | every field type round-trips; unknown fields skipped; bounds checked |
 | AES/HMAC/XEdDSA | M3 | valid key, invalid key length, bad MAC/tag, low-order point | encrypt/decrypt/sign/verify with known vectors and tampered inputs | verify rejects tamper; key lengths enforced; constant-time compare |
 | Noise handshake | M3 | `Init`, `AwaitingResponse`, `AwaitingFinish`, `TransportReady`, `Failed` | `WriteMsg1`, `ReadMsg2`, `WriteMsg3`, `ReadTransport`, `Fail`, `Reset` | no transport before finish; invalid prologue/key fails; rekey limits |
@@ -72,11 +93,11 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | Store schema/migrations | M4 | schema versions `0..N`, `Migrating`, `Ready`, `Failed` | migrate vN→vN+1, open newer schema, corrupt DB, txn commit/rollback | atomic migrations; newer schema refused; no secret in errors; 0600/ACL |
 | Transport connection | M5 | `Disconnected`, `Resolving`, `Connecting`, `TlsHandshake`, `WsOpening`, `Open`, `Closing`, `Closed`, `Failed` | connect/opened/tls ok/lost/timeout/close/reset | no send before Open; reconnect backoff; clean close |
 | Pairing/login | M5 | `Unpaired`, `QrShown`, `AwaitingPairCode`, `Linking`, `Linked`, `LoggedOut` | qr refresh, code request, link ok/fail, logout, reset | credentials saved atomically before Linked; logout clears secrets |
-| Client lifecycle | M5 (moved from scaffold) | 7 states above | 8 events above | full table above maintained |
+| ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 | Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 4. Windows parity rule for contracts
+## 5. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

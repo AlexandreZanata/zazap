@@ -1,0 +1,346 @@
+/// WABinary codec tests: hand-computed golden vectors, round-trips across every tag class,
+/// bounded/malformed cases, and a contract matrix covering every CodecErrorKind.
+namespace wabinary
+
+priv fn bytes(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(raw)
+    out
+}
+
+priv fn simple(tag: str) -> Node {
+    Node { tag: tag.clone(), attrs: [], content: NodeContent.Empty }
+}
+
+priv fn decode_error_kind(data: [u8]) -> Option<CodecErrorKind> {
+    let kind: Option<CodecErrorKind> = .None
+    try {
+        let _node = decode_node(data)?
+    } catch {
+        e => {
+            kind = .Some(e.kind)
+        }
+    }
+    kind
+}
+
+priv fn frame_error_kind(data: [u8]) -> Option<CodecErrorKind> {
+    let kind: Option<CodecErrorKind> = .None
+    try {
+        let _node = decode_frame(data)?
+    } catch {
+        e => {
+            kind = .Some(e.kind)
+        }
+    }
+    kind
+}
+
+priv fn encode_error_kind(node: Node) -> Option<CodecErrorKind> {
+    let kind: Option<CodecErrorKind> = .None
+    try {
+        let _bytes = encode_node(node)?
+    } catch {
+        e => {
+            kind = .Some(e.kind)
+        }
+    }
+    kind
+}
+
+priv fn expect_error(input: [u8], want: CodecErrorKind) {
+    match decode_error_kind(input) {
+        .Some(got) => assert got == want,
+        .None => assert false,
+    }
+}
+
+priv fn deep_decode_bytes(levels: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _i in 0..levels {
+        out.push_bytes(b"\xf8\x02\xfc\x01a\xf8\x01")
+    }
+    out.push_bytes(b"\xf8\x01\xfc\x01a")
+    out
+}
+
+priv fn deep_node(levels: u64) -> Node {
+    let node = simple("ack")
+    for _i in 0..levels {
+        let children: Vec<Node> = []
+        children.push(node)
+        node = Node { tag: "ack", attrs: [], content: NodeContent.Children(children) }
+    }
+    node
+}
+
+priv struct ErrorCase {
+    input: Vec<u8>,
+    kind: CodecErrorKind,
+}
+
+test "golden and round-trip: simple message with packed attribute" {
+    let node = Node {
+        tag: "message",
+        attrs: [Attr { key: "id", value: "123" }],
+        content: NodeContent.Empty,
+    }
+    let encoded = encode_node(node)?
+    assert encoded == bytes(b"\xf8\x03\x13\x08\xff\x82\x12\x3f")
+    let decoded = decode_node(encoded)?
+    assert decoded == node
+}
+
+test "golden and round-trip: iq with dictionary-token child" {
+    let children: Vec<Node> = [simple("read-self")]
+    let attrs: Vec<Attr> = [
+        Attr { key: "type", value: "result" },
+        Attr { key: "id", value: "1" },
+    ]
+    let node = Node {
+        tag: "iq",
+        attrs,
+        content: NodeContent.Children(children),
+    }
+    let encoded = encode_node(node)?
+    assert encoded == bytes(b"\xf8\x06\x19\x04\x14\x08\x55\xf8\x01\xf8\x01\xec\x00")
+    let decoded = decode_node(encoded)?
+    assert decoded == node
+}
+
+test "golden and round-trip: binary content with JID pair attr" {
+    let node = Node {
+        tag: "message",
+        attrs: [Attr { key: "from", value: "5511999999999@s.whatsapp.net" }],
+        content: NodeContent.Bytes(bytes(b"\x00\x01\x02\xff")),
+    }
+    let encoded = encode_node(node)?
+    assert encoded == bytes(b"\xf8\x04\x13\x06\xfa\xff\x87\x55\x11\x99\x99\x99\x99\x9f\x03\xfc\x04\x00\x01\x02\xff")
+    let decoded = decode_node(encoded)?
+    assert decoded == node
+}
+
+test "golden and round-trip: UTF-8 content and attributes plus empty text/bytes" {
+    // Raw non-token text content is BINARY_8 on the wire and decodes as Bytes (reference semantics).
+    let node = Node { tag: "message", attrs: [], content: NodeContent.Text("olá") }
+    let encoded = encode_node(node)?
+    assert encoded == bytes(b"\xf8\x02\x13\xfc\x04ol\xc3\xa1")
+    let decoded = decode_node(encoded)?
+    match decoded.content {
+        NodeContent.Bytes(bs) => assert bs == bytes(b"ol\xc3\xa1"),
+        _ => assert false,
+    }
+
+    // Attribute values are strings: UTF-8 round-trips as Text.
+    let attr_node = Node {
+        tag: "message",
+        attrs: [Attr { key: "id", value: "olá" }],
+        content: NodeContent.Empty,
+    }
+    let ae = encode_node(attr_node)?
+    assert decode_node(ae)? == attr_node
+
+    // Empty text and empty bytes share the BINARY_8 length-0 encoding and decode as Bytes([]).
+    let empty_text = Node { tag: "message", attrs: [], content: NodeContent.Text("") }
+    let et = encode_node(empty_text)?
+    assert et == bytes(b"\xf8\x02\x13\xfc\x00")
+    let et_dec = decode_node(et)?
+    assert et_dec.content is NodeContent.Bytes(bs) && bs.is_empty()
+
+    let empty_bytes = Node { tag: "message", attrs: [], content: NodeContent.Bytes([]) }
+    let eb = encode_node(empty_bytes)?
+    assert eb == bytes(b"\xf8\x02\x13\xfc\x00")
+    let eb_dec = decode_node(eb)?
+    assert eb_dec.content is NodeContent.Bytes(bs2) && bs2.is_empty()
+}
+
+test "golden and round-trip: empty children list, AD_JID and HEX_8" {
+    let empty_list = Node { tag: "iq", attrs: [], content: NodeContent.Children([]) }
+    let el = encode_node(empty_list)?
+    assert el == bytes(b"\xf8\x02\x19\x00")
+    assert decode_node(el)? == empty_list
+
+    let ad = Node {
+        tag: "message",
+        attrs: [Attr { key: "to", value: "5511999999999:2@s.whatsapp.net" }],
+        content: NodeContent.Empty,
+    }
+    let ad_enc = encode_node(ad)?
+    assert ad_enc == bytes(b"\xf8\x03\x13\x11\xf7\x00\x02\xff\x87\x55\x11\x99\x99\x99\x99\x9f")
+    assert decode_node(ad_enc)? == ad
+
+    let hex = Node {
+        tag: "message",
+        attrs: [Attr { key: "id", value: "ABCDEF" }],
+        content: NodeContent.Empty,
+    }
+    let hex_enc = encode_node(hex)?
+    assert hex_enc == bytes(b"\xf8\x03\x13\x08\xfb\x03\xab\xcd\xef")
+    assert decode_node(hex_enc)? == hex
+
+    let ack = simple("ack")
+    assert encode_node(ack)? == bytes(b"\xf8\x01\x1b")
+    assert decode_node(bytes(b"\xf8\x01\x1b"))? == ack
+}
+
+test "round-trip: every tag class (tokens, dictionaries, nibble/hex, binary, jid, lists)" {
+    // Token dictionary boundary tokens and packable values.
+    let first_single = Node { tag: "xmlstreamstart", attrs: [], content: NodeContent.Text("123-45.67") }
+    let fs_enc = encode_node(first_single)?
+    assert decode_node(fs_enc)? == first_single
+    assert fs_enc[2] == 1u8
+
+    let last_single = Node { tag: "screen_height", attrs: [], content: NodeContent.Text("00FF") }
+    let ls_enc = encode_node(last_single)?
+    assert ls_enc[2] == 235u8
+    assert decode_node(ls_enc)? == last_single
+
+    let dict_first = Node { tag: "message", attrs: [], content: NodeContent.Text("read-self") }
+    let df_enc = encode_node(dict_first)?
+    assert df_enc[2] == 0x13u8 && df_enc[3] == 236u8 && df_enc[4] == 0u8
+    assert decode_node(df_enc)? == dict_first
+
+    let dict_last = Node { tag: "message", attrs: [], content: NodeContent.Text("1961") }
+    let dl_enc = encode_node(dict_last)?
+    assert dl_enc[3] == 239u8 && dl_enc[4] == 255u8
+    assert decode_node(dl_enc)? == dict_last
+
+    // 256 children forces LIST_16; child encoding is repeated LIST_8.
+    let children: Vec<Node> = []
+    for _i in 0..256u64 {
+        children.push(simple("ack"))
+    }
+    let big_list = Node { tag: "ack", attrs: [], content: NodeContent.Children(children) }
+    let bl_enc = encode_node(big_list)?
+    assert bl_enc[0] == 248u8 && bl_enc[1] == 2u8
+    assert bl_enc[3] == 249u8 && bl_enc[4] == 1u8 && bl_enc[5] == 0u8
+    let bl_dec = decode_node(bl_enc)?
+    match bl_dec.content {
+        NodeContent.Children(kids) => assert kids.len() == 256u64,
+        _ => assert false,
+    }
+
+    // BINARY_20 (300 bytes) encode/decode and BINARY_32 decode of a small payload.
+    let payload: Vec<u8> = []
+    for i in 0..300u64 {
+        payload.push_byte((i % 256u64).to_u8())
+    }
+    let bin20 = Node { tag: "message", attrs: [], content: NodeContent.Bytes(payload.clone()) }
+    let b20 = encode_node(bin20)?
+    assert b20[2] == 0x13u8 && b20[3] == 253u8 && b20[4] == 0u8 && b20[5] == 1u8 && b20[6] == 44u8
+    assert decode_node(b20)? == bin20
+
+    let bin32 = decode_node(bytes(b"\xf8\x02\x13\xfe\x00\x00\x00\x03abc"))?
+    match bin32.content {
+        NodeContent.Bytes(bs) => assert bs.len() == 3u64 && bs.byte(1) == 98u8,
+        _ => assert false,
+    }
+}
+
+test "golden decode: FB_JID, INTEROP_JID and optional server fallback" {
+    // FB_JID value: user 123 (nibble), device 2, server s.whatsapp.net (token 0x03).
+    let fb = decode_node(bytes(b"\xf8\x03\x13\x08\xf6\xff\x82\x12\x3f\x00\x02\x03"))?
+    assert fb.attrs.len() == 1u64
+    assert fb.attrs[0].value == "123:2@s.whatsapp.net"
+
+    // INTEROP_JID with explicit server.
+    let interop = decode_node(bytes(b"\xf8\x03\x13\x08\xf5\xff\x82\x12\x3f\x00\x02\x00\x03\x03"))?
+    assert interop.attrs[0].value == "3-123:2@s.whatsapp.net"
+
+    // INTEROP_JID with omitted server falls back to "interop".
+    let interop_omit = decode_node(bytes(b"\xf8\x03\x13\x08\xf5\xff\x82\x12\x3f\x00\x02\x00\x03"))?
+    assert interop_omit.attrs[0].value == "3-123:2@interop"
+}
+
+test "round-trip: frame prefix and multi-node streams" {
+    let a = simple("ack")
+    let b = Node { tag: "message", attrs: [], content: NodeContent.Text("123") }
+
+    let frame = encode_frame(a)?
+    assert frame[0] == 0u8
+    assert decode_frame(frame)? == a
+
+    let many: Vec<Node> = [a, b]
+    let encoded = encode_many(many)?
+    let decoded = decode_many(encoded)?
+    assert decoded == many
+
+    let empty: Vec<Node> = []
+    let zero = encode_many(empty)?
+    assert zero.is_empty()
+    assert decode_many(zero)?.is_empty()
+}
+
+test "malformed input contract covers all 13 CodecErrorKind variants" {
+    let cases: Vec<ErrorCase> = [
+        ErrorCase { input: bytes(b""), kind: CodecErrorKind.Truncated },
+        ErrorCase { input: bytes(b"\x05"), kind: CodecErrorKind.InvalidListSize },
+        ErrorCase { input: bytes(b"\xf8\x01\xf0"), kind: CodecErrorKind.InvalidStringTag },
+        ErrorCase { input: bytes(b"\xf8\x01\x00"), kind: CodecErrorKind.InvalidNode },
+        ErrorCase { input: bytes(b"\xf8\x03\x13\x08\xff\x01\xd0"), kind: CodecErrorKind.InvalidNibble },
+        ErrorCase { input: bytes(b"\xf8\x02\xfa\x00\x00"), kind: CodecErrorKind.InvalidJid },
+        ErrorCase { input: bytes(b"\xf8\x02\xfa\xfa\x00\x00"), kind: CodecErrorKind.NestedJid },
+        ErrorCase { input: bytes(b"\xf8\x03\x13\x08\xfc\x01\xff"), kind: CodecErrorKind.InvalidUtf8 },
+        ErrorCase { input: bytes(b"\xf8\x03\x13\x08\xfe\x01\x00\x00\x01"), kind: CodecErrorKind.TooLarge },
+        ErrorCase { input: deep_decode_bytes(65u64), kind: CodecErrorKind.DepthExceeded },
+        ErrorCase { input: bytes(b"\xf8\x01\x13\x00"), kind: CodecErrorKind.TrailingBytes },
+    ]
+    assert cases.len() == 11u64
+    let seen: Vec<CodecErrorKind> = []
+    for case in cases {
+        match decode_error_kind(case.input) {
+            .Some(got) => {
+                assert got == case.kind
+                seen.push(got)
+            }
+            .None => assert false,
+        }
+    }
+    // Truncated frame + compression + invalid frame flag.
+    assert frame_error_kind(bytes(b"")) is .Some(CodecErrorKind.Truncated)
+    assert frame_error_kind(bytes(b"\x02")) is .Some(CodecErrorKind.UnsupportedCompression)
+    assert frame_error_kind(bytes(b"\x01")) is .Some(CodecErrorKind.InvalidFrame)
+    seen.push(CodecErrorKind.UnsupportedCompression)
+    seen.push(CodecErrorKind.InvalidFrame)
+
+    let all_kinds: Vec<CodecErrorKind> = [
+        CodecErrorKind.Truncated,
+        CodecErrorKind.InvalidListSize,
+        CodecErrorKind.InvalidStringTag,
+        CodecErrorKind.InvalidNode,
+        CodecErrorKind.InvalidNibble,
+        CodecErrorKind.InvalidJid,
+        CodecErrorKind.NestedJid,
+        CodecErrorKind.InvalidUtf8,
+        CodecErrorKind.DepthExceeded,
+        CodecErrorKind.TooLarge,
+        CodecErrorKind.TrailingBytes,
+        CodecErrorKind.UnsupportedCompression,
+        CodecErrorKind.InvalidFrame,
+    ]
+    assert all_kinds.len() == 13u64
+    for k in all_kinds {
+        let present = false
+        for s in seen {
+            if s == k {
+                present = true
+            }
+        }
+        assert present
+    }
+}
+
+test "malformed contract: invalid string tags 240..244 and encode errors" {
+    for tag in 240u8..=244u8 {
+        let out: Vec<u8> = []
+        out.push_bytes(b"\xf8\x01")
+        out.push_byte(tag)
+        assert decode_error_kind(out) is .Some(CodecErrorKind.InvalidStringTag)
+    }
+
+    let empty_tag = Node { tag: "", attrs: [], content: NodeContent.Empty }
+    assert encode_error_kind(empty_tag) is .Some(CodecErrorKind.InvalidNode)
+    assert encode_error_kind(deep_node(65u64)) is .Some(CodecErrorKind.DepthExceeded)
+    let too_deep_decode = decode_error_kind(deep_decode_bytes(65u64))
+    assert too_deep_decode is .Some(CodecErrorKind.DepthExceeded)
+}

@@ -1,6 +1,6 @@
 /// Logical contract for the Zazap client lifecycle state machine.
 /// Pure data: no I/O, no effects, no ambient time/randomness.
-namespace zazap
+namespace waclient
 
 @derive(Copy, Eq, Show)
 priv enum ClientState {
