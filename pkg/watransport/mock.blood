@@ -1,0 +1,137 @@
+/// Deterministic in-memory transport used by waclient tests and state-machine validation.
+namespace watransport
+
+pub const MAX_FRAME_BYTES: u64 = 4_194_304u64
+
+@derive(Copy, Eq, Show)
+pub enum TransportErrorKind {
+    NotOpen,
+    InvalidState,
+    Timeout,
+    Io,
+    Protocol,
+    FrameTooLarge,
+    Closed,
+}
+
+@derive(Copy, Eq, Show)
+pub struct TransportError {
+    pub kind: TransportErrorKind,
+}
+
+pub fn transport_error(kind: TransportErrorKind) -> TransportError {
+    TransportError { kind }
+}
+
+fn step(mut t: MockTransport, ev: TransportEvent) fails { TransportError } {
+    match transport_phase_step(t.phase, ev) {
+        .Ok(next) => { t.phase = next }
+        .Err(_) => { fail TransportError { kind: TransportErrorKind.InvalidState } }
+    }
+}
+
+pub struct MockTransport {
+    pub phase: TransportPhase,
+    pub outbound: Vec<Vec<u8>>,
+    priv inbound: Vec<Vec<u8>>,
+    pub closed_cleanly: bool,
+    pub fail_next_connect: bool,
+    pub drop_on_send: bool,
+}
+
+pub fn MockTransport.new() -> MockTransport {
+    MockTransport {
+        phase: TransportPhase.Disconnected,
+        outbound: [],
+        inbound: [],
+        closed_cleanly: false,
+        fail_next_connect: false,
+        drop_on_send: false,
+    }
+}
+
+/// Walk the full connection sequence in order; failure injection makes the handshake fail.
+pub fn MockTransport.connect(mut t: MockTransport, timeout: bool) fails { TransportError } {
+    step(mut t, TransportEvent.Connect)?
+    if timeout { step(mut t, TransportEvent.Timeout)?; fail TransportError { kind: TransportErrorKind.Timeout } }
+    if t.fail_next_connect || t.drop_on_send {
+        t.fail_next_connect = false
+        t.drop_on_send = false
+        step(mut t, TransportEvent.SocketLost)?
+        fail TransportError { kind: TransportErrorKind.Io }
+    }
+    step(mut t, TransportEvent.Resolved)?
+    step(mut t, TransportEvent.Connected)?
+    step(mut t, TransportEvent.TlsReady)?
+    step(mut t, TransportEvent.WsOpened)?
+}
+
+pub fn MockTransport.send(mut t: MockTransport, frame: [u8]) fails { TransportError } {
+    if !(t.phase is TransportPhase.Open) {
+        fail TransportError { kind: if t.phase is TransportPhase.Closed { TransportErrorKind.Closed } else { TransportErrorKind.NotOpen } }
+    }
+    if frame.len() > MAX_FRAME_BYTES { fail TransportError { kind: TransportErrorKind.FrameTooLarge } }
+    let copy: Vec<u8> = []
+    copy.push_bytes(frame)
+    t.outbound.push(copy)
+    step(mut t, TransportEvent.Send)?
+}
+
+pub fn MockTransport.push_inbound(mut t: MockTransport, frame: [u8]) fails { TransportError } {
+    if !(t.phase is TransportPhase.Open) { fail TransportError { kind: TransportErrorKind.NotOpen } }
+    if frame.len() > MAX_FRAME_BYTES { fail TransportError { kind: TransportErrorKind.FrameTooLarge } }
+    let copy: Vec<u8> = []
+    copy.push_bytes(frame)
+    t.inbound.push(copy)
+}
+
+pub fn MockTransport.recv(mut t: MockTransport, timeout: bool) -> Option<Vec<u8>> fails { TransportError } {
+    if !(t.phase is TransportPhase.Open) { fail TransportError { kind: TransportErrorKind.NotOpen } }
+    if t.inbound.is_empty() {
+        if timeout { fail TransportError { kind: TransportErrorKind.Timeout } }
+        return .None
+    }
+    let frame: Vec<u8> = []
+    frame.push_bytes(t.inbound[0u64])
+    let rest: Vec<Vec<u8>> = []
+    for i in 1..t.inbound.len() {
+        let item: Vec<u8> = []
+        item.push_bytes(t.inbound[i])
+        rest.push(move item)
+    }
+    t.inbound = rest
+    step(mut t, TransportEvent.Recv)?
+    .Some(move frame)
+}
+
+pub fn MockTransport.close(mut t: MockTransport) fails { TransportError } {
+    if !(t.phase is TransportPhase.Open) { fail TransportError { kind: TransportErrorKind.InvalidState } }
+    step(mut t, TransportEvent.Close)?
+    step(mut t, TransportEvent.Closed)?
+    t.closed_cleanly = true
+}
+
+pub fn MockTransport.socket_lost(mut t: MockTransport) fails { TransportError } {
+    step(mut t, TransportEvent.SocketLost)?
+}
+
+pub fn MockTransport.reset(mut t: MockTransport) fails { TransportError } {
+    step(mut t, TransportEvent.Reset)?
+    t.closed_cleanly = false
+}
+
+pub fn MockTransport.take_outbound(mut t: MockTransport) -> Option<Vec<u8>> {
+    if t.outbound.is_empty() { return .None }
+    let frame: Vec<u8> = []
+    frame.push_bytes(t.outbound[0u64])
+    let rest: Vec<Vec<u8>> = []
+    for i in 1..t.outbound.len() {
+        let item: Vec<u8> = []
+        item.push_bytes(t.outbound[i])
+        rest.push(move item)
+    }
+    t.outbound = rest
+    .Some(move frame)
+}
+
+pub fn MockTransport.phase(t: MockTransport) -> TransportPhase { t.phase }

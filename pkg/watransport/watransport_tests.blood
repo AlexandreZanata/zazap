@@ -1,0 +1,144 @@
+/// Transport contract, mock state machine and reconnect policy tests (M5).
+namespace watransport
+
+priv fn expected_transport_phase(p: TransportPhase, e: TransportEvent) -> Option<TransportPhase> {
+    match p {
+        TransportPhase.Disconnected => match e {
+            TransportEvent.Connect => .Some(TransportPhase.Resolving),
+            _ => .None,
+        },
+        TransportPhase.Resolving => match e {
+            TransportEvent.Resolved => .Some(TransportPhase.Connecting),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Some(TransportPhase.Failed),
+            _ => .None,
+        },
+        TransportPhase.Connecting => match e {
+            TransportEvent.Connected => .Some(TransportPhase.TlsHandshake),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Some(TransportPhase.Failed),
+            _ => .None,
+        },
+        TransportPhase.TlsHandshake => match e {
+            TransportEvent.TlsReady => .Some(TransportPhase.WsOpening),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Some(TransportPhase.Failed),
+            _ => .None,
+        },
+        TransportPhase.WsOpening => match e {
+            TransportEvent.WsOpened => .Some(TransportPhase.Open),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Some(TransportPhase.Failed),
+            _ => .None,
+        },
+        TransportPhase.Open => match e {
+            TransportEvent.Send | TransportEvent.Recv => .Some(TransportPhase.Open),
+            TransportEvent.Close => .Some(TransportPhase.Closing),
+            TransportEvent.SocketLost => .Some(TransportPhase.Failed),
+            _ => .None,
+        },
+        TransportPhase.Closing => match e {
+            TransportEvent.Closed => .Some(TransportPhase.Closed),
+            TransportEvent.Timeout => .Some(TransportPhase.Failed),
+            _ => .None,
+        },
+        TransportPhase.Closed => match e {
+            TransportEvent.Reset => .Some(TransportPhase.Disconnected),
+            _ => .None,
+        },
+        TransportPhase.Failed => match e {
+            TransportEvent.Reset => .Some(TransportPhase.Disconnected),
+            _ => .None,
+        },
+    }
+}
+
+test "transport connection contract covers all 108 state-event pairs against oracle" {
+    let phases = all_transport_phases()
+    let events = all_transport_events()
+    assert phases.len() == 9u64 && events.len() == 12u64
+    let valid = 0u64
+    let invalid = 0u64
+    for p in phases {
+        for e in events {
+            let want = expected_transport_phase(p, e)
+            match transport_phase_step(p, e) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; invalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; valid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 108u64
+    assert valid == 21u64 && invalid == 87u64
+    assert transport_phase_step(TransportPhase.Closed, TransportEvent.Reset) is .Ok(TransportPhase.Disconnected)
+    assert transport_phase_step(TransportPhase.Open, TransportEvent.Reset) is .Err(TransportTransitionError.InvalidTransition)
+}
+
+test "mock transport enforces open-before-send, recv timeout, clean close and recoverable failures" {
+    let t = MockTransport.new()
+    let err_early = try { MockTransport.send(mut t, [1u8, 2u8])?; TransportErrorKind.InvalidState } catch { e => e.kind }
+    assert err_early is TransportErrorKind.NotOpen
+    assert MockTransport.phase(t) is TransportPhase.Disconnected
+
+    let timed = MockTransport.new()
+    let err_to = try { MockTransport.connect(mut timed, true)?; TransportErrorKind.InvalidState } catch { e => e.kind }
+    assert err_to is TransportErrorKind.Timeout
+    assert MockTransport.phase(timed) is TransportPhase.Failed
+    MockTransport.reset(mut timed)?
+    assert MockTransport.phase(timed) is TransportPhase.Disconnected
+
+    let fail = MockTransport.new()
+    fail.fail_next_connect = true
+    let err_io = try { MockTransport.connect(mut fail, false)?; TransportErrorKind.InvalidState } catch { e => e.kind }
+    assert err_io is TransportErrorKind.Io
+    assert MockTransport.phase(fail) is TransportPhase.Failed
+    MockTransport.reset(mut fail)?
+    MockTransport.connect(mut fail, false)?
+    assert MockTransport.phase(fail) is TransportPhase.Open
+
+    let conn = MockTransport.new()
+    MockTransport.connect(mut conn, false)?
+    MockTransport.send(mut conn, [9u8, 8u8])?
+    assert conn.outbound.len() == 1u64 && conn.outbound[0u64].len() == 2u64
+    assert MockTransport.recv(mut conn, false)? is .None
+    let err_timeout = try { let _ = MockTransport.recv(mut conn, true)?; TransportErrorKind.InvalidState } catch { e => e.kind }
+    assert err_timeout is TransportErrorKind.Timeout
+    MockTransport.push_inbound(mut conn, [7u8, 6u8])?
+    let got = MockTransport.recv(mut conn, false)?
+    match got {
+        .Some(f) => assert f.len() == 2u64 && f[0] == 7u8,
+        .None => assert false,
+    }
+    let big = Vec.filled(MAX_FRAME_BYTES + 1u64, 0u8)
+    let err_big = try { MockTransport.send(mut conn, big)?; TransportErrorKind.InvalidState } catch { e => e.kind }
+    assert err_big is TransportErrorKind.FrameTooLarge
+    MockTransport.close(mut conn)?
+    assert MockTransport.phase(conn) is TransportPhase.Closed && conn.closed_cleanly
+    let err_closed = try { MockTransport.send(mut conn, [1u8])?; TransportErrorKind.InvalidState } catch { e => e.kind }
+    assert err_closed is TransportErrorKind.Closed
+
+    let drop = MockTransport.new()
+    MockTransport.connect(mut drop, false)?
+    MockTransport.socket_lost(mut drop)?
+    assert MockTransport.phase(drop) is TransportPhase.Failed
+}
+
+test "reconnect backoff is bounded and retry count is enforced" {
+    let p = BackoffPolicy.default()
+    assert p.base_ms == 1000u64 && p.max_ms == 60_000u64 && p.max_attempts == 8u32
+    assert BackoffPolicy.delay_ms(p, 0u32) == 1000u64
+    assert BackoffPolicy.delay_ms(p, 1u32) == 2000u64
+    assert BackoffPolicy.delay_ms(p, 5u32) == 32_000u64
+    assert BackoffPolicy.delay_ms(p, 6u32) == 60_000u64
+    assert BackoffPolicy.delay_ms(p, 100u32) == 60_000u64
+    assert BackoffPolicy.should_retry(p, 0u32)
+    assert BackoffPolicy.should_retry(p, 7u32)
+    assert !BackoffPolicy.should_retry(p, 8u32)
+    let tiny = BackoffPolicy { base_ms: 1u64, max_ms: 5u64, max_attempts: 2u32 }
+    assert BackoffPolicy.delay_ms(tiny, 0u32) == 1u64
+    assert BackoffPolicy.delay_ms(tiny, 1u32) == 2u64
+    assert BackoffPolicy.delay_ms(tiny, 2u32) == 4u64
+    assert BackoffPolicy.delay_ms(tiny, 3u32) == 5u64
+}

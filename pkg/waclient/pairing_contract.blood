@@ -1,0 +1,107 @@
+/// Finite state/event contract for WhatsApp companion pairing/login.
+namespace waclient
+
+@derive(Copy, Eq, Show)
+pub enum PairingPhase {
+    Unpaired,
+    QrShown,
+    AwaitingPairCode,
+    Linking,
+    Linked,
+    LoggedOut,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PairingEvent {
+    RequestQr,
+    QrRefresh,
+    QrScanned,
+    RequestPairCode,
+    PairCodeReady,
+    CompanionRegistered,
+    LinkSucceeded,
+    LinkFailed,
+    PeerDisconnected,
+    Logout,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PairingTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_pairing_phases() -> Vec<PairingPhase> {
+    let out: Vec<PairingPhase> = []
+    out.push(PairingPhase.Unpaired)
+    out.push(PairingPhase.QrShown)
+    out.push(PairingPhase.AwaitingPairCode)
+    out.push(PairingPhase.Linking)
+    out.push(PairingPhase.Linked)
+    out.push(PairingPhase.LoggedOut)
+    out
+}
+
+pub fn all_pairing_events() -> Vec<PairingEvent> {
+    let out: Vec<PairingEvent> = []
+    out.push(PairingEvent.RequestQr)
+    out.push(PairingEvent.QrRefresh)
+    out.push(PairingEvent.QrScanned)
+    out.push(PairingEvent.RequestPairCode)
+    out.push(PairingEvent.PairCodeReady)
+    out.push(PairingEvent.CompanionRegistered)
+    out.push(PairingEvent.LinkSucceeded)
+    out.push(PairingEvent.LinkFailed)
+    out.push(PairingEvent.PeerDisconnected)
+    out.push(PairingEvent.Logout)
+    out.push(PairingEvent.Reset)
+    out
+}
+
+pub fn pairing_phase_step(phase: PairingPhase, event: PairingEvent) -> Result<PairingPhase, PairingTransitionError> {
+    match phase {
+        PairingPhase.Unpaired => match event {
+            PairingEvent.RequestQr => .Ok(PairingPhase.QrShown),
+            PairingEvent.RequestPairCode => .Ok(PairingPhase.AwaitingPairCode),
+            _ => .Err(PairingTransitionError.InvalidTransition),
+        },
+        PairingPhase.QrShown => match event {
+            PairingEvent.QrRefresh => .Ok(PairingPhase.QrShown),
+            PairingEvent.QrScanned => .Ok(PairingPhase.Linking),
+            PairingEvent.LinkSucceeded => .Ok(PairingPhase.Linked),
+            PairingEvent.LinkFailed | PairingEvent.PeerDisconnected => .Ok(PairingPhase.Unpaired),
+            _ => .Err(PairingTransitionError.InvalidTransition),
+        },
+        PairingPhase.AwaitingPairCode => match event {
+            PairingEvent.PairCodeReady => .Ok(PairingPhase.AwaitingPairCode),
+            PairingEvent.CompanionRegistered => .Ok(PairingPhase.Linking),
+            PairingEvent.LinkSucceeded => .Ok(PairingPhase.Linked),
+            PairingEvent.LinkFailed | PairingEvent.PeerDisconnected => .Ok(PairingPhase.Unpaired),
+            _ => .Err(PairingTransitionError.InvalidTransition),
+        },
+        PairingPhase.Linking => match event {
+            PairingEvent.LinkSucceeded => .Ok(PairingPhase.Linked),
+            PairingEvent.LinkFailed | PairingEvent.PeerDisconnected => .Ok(PairingPhase.Unpaired),
+            _ => .Err(PairingTransitionError.InvalidTransition),
+        },
+        PairingPhase.Linked => match event {
+            PairingEvent.Logout => .Ok(PairingPhase.LoggedOut),
+            _ => .Err(PairingTransitionError.InvalidTransition),
+        },
+        PairingPhase.LoggedOut => match event {
+            PairingEvent.Reset => .Ok(PairingPhase.Unpaired),
+            _ => .Err(PairingTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn pairing_phase_label(p: PairingPhase) -> str {
+    match p {
+        PairingPhase.Unpaired => "unpaired",
+        PairingPhase.QrShown => "qr-shown",
+        PairingPhase.AwaitingPairCode => "awaiting-pair-code",
+        PairingPhase.Linking => "linking",
+        PairingPhase.Linked => "linked",
+        PairingPhase.LoggedOut => "logged-out",
+    }
+}

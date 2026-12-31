@@ -345,7 +345,7 @@ priv fn decode_at(data: [u8], start: u64) -> DecodedNode fails { CodecError } {
     DecodedNode { node, next: pos }
 }
 
-priv fn decode_node(data: [u8]) -> Node fails { CodecError } {
+pub fn decode_node(data: [u8]) -> Node fails { CodecError } {
     let decoded = decode_at(data, 0u64)?
     if decoded.next != data.len() {
         fail CodecError { kind: CodecErrorKind.TrailingBytes }
@@ -363,7 +363,7 @@ priv fn decode_many(data: [u8]) -> Vec<Node> fails { CodecError } {
     out
 }
 
-priv fn decode_frame(data: [u8]) -> Node fails { CodecError } {
+pub fn decode_frame(data: [u8]) -> Node fails { CodecError } {
     if data.len() == 0u64 {
         fail CodecError { kind: CodecErrorKind.Truncated }
     }
@@ -662,13 +662,13 @@ priv fn encode_node_into(node: Node, mut out: Vec<u8>, depth: u64) -> () fails {
     }
 }
 
-priv fn encode_node(node: Node) -> Vec<u8> fails { CodecError } {
+pub fn encode_node(node: Node) -> Vec<u8> fails { CodecError } {
     let out: Vec<u8> = []
     encode_node_into(node, mut out, 0u64)?
     out
 }
 
-priv fn encode_frame(node: Node) -> Vec<u8> fails { CodecError } {
+pub fn encode_frame(node: Node) -> Vec<u8> fails { CodecError } {
     let out: Vec<u8> = []
     out.push_byte(0u8)
     encode_node_into(node, mut out, 0u64)?

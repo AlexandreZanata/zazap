@@ -461,3 +461,24 @@ pub fn Store.register_auth_atomic(mut s: Store, auth: AuthRecord, move prekeys: 
     }
     done = true
 }
+
+/// Clears all account secrets and sessions on logout (auth, prekeys, sessions, outbox).
+pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    exec_sql(mut s.db, "BEGIN IMMEDIATE")?
+    let done = false
+    defer {
+        if !done {
+            let _ = try { bsqlite.Database.exec(mut s.db, "ROLLBACK")?; true } catch { e => { let _ = e; false } }
+        }
+    }
+    let _ = exec_params(mut s.db, "DELETE FROM auth", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM prekeys", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM sessions", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM outbox", [])?
+    try {
+        let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+    done = true
+}

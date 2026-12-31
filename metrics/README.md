@@ -48,6 +48,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | UI | native UI library + four themes + deterministic demo + captures/benchmark | opencode-go/deepseek-v4.1-flash | — | 49/49 | 0 | — | — |
 | M3 | wacrypto AES-256-CBC/HMAC/XEdDSA + wanoise Noise XX + vectors | opencode-go/deepseek-v4.1-flash | — | 58/58 | 0 | — | — |
 | M4 | wasignal X3DH/Double Ratchet + wastore SQLite migrations/CRUD | opencode-go/deepseek-v4.1-flash | — | 64/64 | 0 | — | — |
+| M5 | watransport + pairing/login + CLI + beta 0.1 policy/dependabol/perf audit | opencode-go/deepseek-v4.1-flash | — | 72/72 | 0 | — | — |
 
 ## Files
 

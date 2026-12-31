@@ -1,5 +1,16 @@
+/// Zazap client core: lifecycle/pairing contracts, deterministic credential and QR/pair-code
+/// generation, scripted Noise+WABinary pairing over the mock transport, and CLI store operations.
 Package {
     name: "waclient"
     version: "0.1.0"
-    caps: []
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Env, .Process]
+    deps: [
+        Dep { name: "wabinary", source: .Path { path: "../wabinary" } }
+        Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+        Dep { name: "wanoise", source: .Path { path: "../wanoise" } }
+        Dep { name: "wasignal", source: .Path { path: "../wasignal" } }
+        Dep { name: "wastore", source: .Path { path: "../wastore" }, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "watransport", source: .Path { path: "../watransport" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
 }

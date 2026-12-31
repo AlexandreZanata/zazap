@@ -1,6 +1,9 @@
 Package {
     name: "zazap"
-    version: "0.3.0"
+    version: "0.1.001-12-30-2026"
     entry: "zazap.main"
-    caps: [.Stdio]
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "waclient", source: .Path { path: "../../pkg/waclient" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
 }
