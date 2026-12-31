@@ -182,3 +182,127 @@ pub fn save_diagnostic_report(path: str, report: str) needs { std.sys.Fs } fails
     }
     try { std.sys.write_text(path, "${report}\n")? } catch { e => fail desk_err_io(e) }
 }
+
+// ---------------------------------------------------------------------------
+// Follow-up F4/F5: crash log/update manifest/report-bug and settings update
+// ---------------------------------------------------------------------------
+
+fn desk_crash_err(e: wadesk.DeskError) -> ClientError {
+    ClientError { kind: ClientErrorKind.InvalidInput }
+}
+
+pub fn append_crash_record(path: str, record: wadesk.CrashRecord, max_entries: u32) needs { std.sys.Fs } fails { ClientError } {
+    if path.is_empty() || path.len() > 1024u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let existing = read_crash_log(path)
+    let updated = try { wadesk.crash_log_add(existing, record, max_entries)? } catch { e => fail desk_crash_err(e) }
+    let text = try { wadesk.crash_log_encode(updated)? } catch { e => fail desk_crash_err(e) }
+    if std.path.parent_view(path) is .Some(pv) {
+        let parent = pv.to_owned()
+        if parent.len() > 0u64 && parent != "." && parent != "/" {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail desk_err_io(e) }
+        }
+    }
+    try { std.sys.write_text(path, text)? } catch { e => fail desk_err_io(e) }
+}
+
+pub fn read_crash_log(path: str) -> Vec<wadesk.CrashRecord> needs { std.sys.Fs } {
+    if path.is_empty() || path.len() > 1024u64 { return [] }
+    let exists = try { std.sys.Fs.exists(path)? } catch { e => { let _ = e; false } }
+    if !exists { return [] }
+    let text = try { std.sys.Fs.read_text(path)? } catch { e => { let _ = e; "" } }
+    wadesk.crash_log_decode(text)
+}
+
+pub fn load_update_manifest(path: str) -> Option<wadesk.UpdateManifest> needs { std.sys.Fs } {
+    if path.is_empty() || path.len() > 1024u64 { return .None }
+    let exists = try { std.sys.Fs.exists(path)? } catch { e => { let _ = e; false } }
+    if !exists { return .None }
+    let text = try { std.sys.Fs.read_text(path)? } catch { e => { let _ = e; "" } }
+    wadesk.parse_update_manifest(text)
+}
+
+/// Privacy-safe bug report JSON: standard diagnostics plus newest sanitized crash record only.
+pub fn bug_report(db_path: str, platform: str, version: str, timestamp: i64, crash_log_path: str) -> str needs { std.sys.Fs } fails { ClientError } {
+    let diag = diagnostic_report(db_path, platform, version, timestamp)?
+    let base = diag[0..diag.len() - 1u64]
+    let crashes = read_crash_log(crash_log_path)
+    let crash_text = if crashes.len() == 0u64 {
+        "none"
+    } else {
+        let last = crashes[crashes.len() - 1u64]
+        match (try { wadesk.format_crash_record(last)? } catch { wadesk.DeskError { .. } => "none" }) {
+            t => t,
+        }
+    }
+    "${base},\"last_crash\":\"${crash_text}\"}"
+}
+
+pub fn update_desktop_setting(path: str, key: str, value: str) -> wadesk.DesktopSettings needs { std.sys.Fs } fails { ClientError } {
+    let s = load_desktop_settings(path)
+    if key == "theme" {
+        match wadesk.theme_choice_from_key(value) {
+            .Some(t) => s.theme = t,
+            .None => fail ClientError { kind: ClientErrorKind.InvalidInput },
+        }
+    } else if key == "locale" {
+        match wadesk.locale_choice_from_key(value) {
+            .Some(l) => s.locale = l,
+            .None => fail ClientError { kind: ClientErrorKind.InvalidInput },
+        }
+    } else if key == "zoom" {
+        let n = try { std.num.parse_u32(value)? } catch { std.Malformed { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput }, std.Overflow { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        if !wadesk.valid_zoom(n) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        s.zoom_percent = n
+    } else if key == "profile" {
+        if !wadesk.valid_profile_name(value) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        s.profile_name = "${value}"
+    } else if key == "dnd" || key == "previews" || key == "notifications" || key == "privacy_blur" || key == "autostart" || key == "spellcheck" || key == "single_instance" {
+        if value != "1" && value != "0" && value != "true" && value != "false" { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        let b = value == "1" || value == "true"
+        if key == "dnd" { s.dnd = b }
+        else if key == "previews" { s.notification_previews = b }
+        else if key == "notifications" { s.desktop_notifications = b }
+        else if key == "privacy_blur" { s.privacy_blur = b }
+        else if key == "autostart" { s.autostart = b }
+        else if key == "spellcheck" { s.spellcheck = b }
+        else { s.single_instance = b }
+    } else if key == "proxy" {
+        if value == "direct" {
+            s.proxy = wadesk.default_proxy()
+        } else {
+            let parts = std.text.split(value, "|")
+            if parts.len() != 3u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+            let mode = match wadesk.proxy_mode_from_label(parts[0]) { .Some(m) => m, .None => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+            let port = try { std.num.parse_u16(parts[2])? } catch { std.Malformed { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput }, std.Overflow { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+            s.proxy = wadesk.ProxyConfig { mode, host: "${parts[1]}", port, username: "", password: "" }
+        }
+    } else if key == "proxy_mode" {
+        match wadesk.proxy_mode_from_label(value) {
+            .Some(m) => s.proxy.mode = m,
+            .None => fail ClientError { kind: ClientErrorKind.InvalidInput },
+        }
+    } else if key == "proxy_host" {
+        s.proxy.host = "${value}"
+    } else if key == "proxy_port" {
+        let n = try { std.num.parse_u16(value)? } catch { std.Malformed { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput }, std.Overflow { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        s.proxy.port = n
+    } else if key == "memory_budget_mb" {
+        let n = try { std.num.parse_u32(value)? } catch { std.Malformed { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput }, std.Overflow { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        if n < wadesk.MIN_MEMORY_MB || n > wadesk.MAX_MEMORY_MB { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        s.memory_budget_mb = n
+    } else if key == "lock_after_idle" {
+        let n = try { std.num.parse_u32(value)? } catch { std.Malformed { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput }, std.Overflow { .. } => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        if n > 86_400u32 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        s.lock_after_idle_seconds = n
+    } else {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if !wadesk.validate_settings(s) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    save_desktop_settings(path, s)?
+    s
+}
+
+pub fn format_desktop_summary(s: wadesk.DesktopSettings) -> str {
+    let mode = wadesk.proxy_mode_label(s.proxy.mode)
+    "profile=${s.profile_name} theme=${wadesk.theme_choice_key(s.theme)} locale=${wadesk.locale_choice_key(s.locale)} zoom=${s.zoom_percent} dnd=${if s.dnd { "1" } else { "0" }} privacy_blur=${if s.privacy_blur { "1" } else { "0" }} proxy=${mode}"
+}

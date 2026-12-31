@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 8u32
+pub const SCHEMA_VERSION: u32 = 9u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -96,6 +96,26 @@ pub struct ChatRecord {
     pub name: str,
     pub last_ts: i64,
     pub unread: u32,
+}
+
+pub struct ContactRecord {
+    pub jid: str,
+    pub push_name: str,
+    pub about: str,
+    pub phone: str,
+    pub profile_photo_id: str,
+    pub business_jid: str,
+    pub blocked: bool,
+    pub updated_at: i64,
+}
+
+pub struct ChatSettingsRecord {
+    pub chat_jid: str,
+    pub pinned: bool,
+    pub archived: bool,
+    pub muted: bool,
+    pub favorite: bool,
+    pub updated_at: i64,
 }
 
 pub struct BusinessProfileRecord {
@@ -504,6 +524,9 @@ fn migration_sql(version: u32) -> str {
     if version == 5u32 {
         return "CREATE TABLE media(id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, filename TEXT NOT NULL, caption TEXT NOT NULL, file_size INTEGER NOT NULL, encrypted_size INTEGER NOT NULL, file_sha256 BLOB NOT NULL, file_enc_sha256 BLOB NOT NULL, media_key BLOB NOT NULL, direct_path TEXT NOT NULL, thumbnail BLOB NOT NULL, progressive INTEGER NOT NULL DEFAULT 0, view_once INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_accessed INTEGER NOT NULL, cache_enc TEXT NOT NULL DEFAULT '', cache_plain TEXT NOT NULL DEFAULT ''); CREATE INDEX media_status ON media(status); CREATE INDEX media_last_accessed ON media(last_accessed); CREATE INDEX media_chat ON media(chat);"
     }
+    if version == 9u32 {
+        return "CREATE TABLE contacts(jid TEXT PRIMARY KEY, push_name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', profile_photo_id TEXT NOT NULL DEFAULT '', business_jid TEXT NOT NULL DEFAULT '', blocked INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE TABLE chat_settings(chat_jid TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE UNIQUE INDEX contacts_phone ON contacts(phone) WHERE phone <> ''; CREATE INDEX chat_settings_archived ON chat_settings(archived, pinned);"
+    }
     if version == 8u32 {
         return "CREATE TABLE business_profiles(business_jid TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL, address TEXT NOT NULL, website TEXT NOT NULL, email TEXT NOT NULL, hours TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, away_enabled INTEGER NOT NULL DEFAULT 0, away_message TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE products(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, price_minor INTEGER NOT NULL, currency TEXT NOT NULL, media_id TEXT NOT NULL DEFAULT '', availability TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE quick_replies(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, shortcut TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE labels(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, name TEXT NOT NULL, color INTEGER NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE chat_labels(chat_jid TEXT NOT NULL, label_id TEXT NOT NULL, assigned_at INTEGER NOT NULL, PRIMARY KEY(chat_jid, label_id)); CREATE TABLE orders(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, customer_jid TEXT NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL, total_minor INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE order_items(order_id TEXT NOT NULL, product_id TEXT NOT NULL, quantity INTEGER NOT NULL, unit_price_minor INTEGER NOT NULL, PRIMARY KEY(order_id, product_id)); CREATE INDEX products_business ON products(business_jid, id); CREATE INDEX quick_replies_business ON quick_replies(business_jid, shortcut); CREATE INDEX labels_business ON labels(business_jid, id); CREATE INDEX orders_business ON orders(business_jid, created_at); CREATE INDEX order_items_order ON order_items(order_id);"
     }
@@ -829,6 +852,8 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
     let _ = exec_params(mut s.db, "DELETE FROM quick_replies", [])?
     let _ = exec_params(mut s.db, "DELETE FROM products", [])?
     let _ = exec_params(mut s.db, "DELETE FROM business_profiles", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM contacts", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM chat_settings", [])?
     try {
         let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
     } catch {
@@ -1822,4 +1847,115 @@ pub fn Store.count_order_items(mut s: Store, order_id: str) -> u64 needs { std.s
     let rs = query_params(mut s.db, "SELECT COUNT(*) FROM order_items WHERE order_id = ?", [bsqlite.OwnedVal.text(order_id)])?
     if rs.len() == 0u64 { return 0u64 }
     cell_u64(rs, 0u64, 0u64)?
+}
+
+// ---------------------------------------------------------------------------
+// F1/F2: contacts/blocklist and chat settings/search helpers
+// ---------------------------------------------------------------------------
+
+fn contact_from_row(rs: bsqlite.RowSet, i: u64) -> ContactRecord fails { StoreError } {
+    ContactRecord {
+        jid: cell_text(rs, i, 0u64)?, push_name: cell_text(rs, i, 1u64)?, about: cell_text(rs, i, 2u64)?,
+        phone: cell_text(rs, i, 3u64)?, profile_photo_id: cell_text(rs, i, 4u64)?, business_jid: cell_text(rs, i, 5u64)?,
+        blocked: cell_i64(rs, i, 6u64)? != 0i64, updated_at: cell_i64(rs, i, 7u64)?,
+    }
+}
+
+pub fn Store.upsert_contact(mut s: Store, c: ContactRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO contacts(jid, push_name, about, phone, profile_photo_id, business_jid, blocked, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(c.jid), bsqlite.OwnedVal.text(c.push_name), bsqlite.OwnedVal.text(c.about),
+        bsqlite.OwnedVal.text(c.phone), bsqlite.OwnedVal.text(c.profile_photo_id), bsqlite.OwnedVal.text(c.business_jid),
+        bsqlite.OwnedVal.Int(if c.blocked { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(c.updated_at),
+    ])?
+}
+
+pub fn Store.load_contact(mut s: Store, jid: str) -> Option<ContactRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, push_name, about, phone, profile_photo_id, business_jid, blocked, updated_at FROM contacts WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(contact_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_contacts(mut s: Store) -> Vec<ContactRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, push_name, about, phone, profile_photo_id, business_jid, blocked, updated_at FROM contacts ORDER BY jid", [])?
+    let out: Vec<ContactRecord> = []
+    for i in 0..rs.len() { out.push(contact_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.set_contact_blocked(mut s: Store, jid: str, blocked: bool, updated_at: i64) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE contacts SET blocked = ?, updated_at = ? WHERE jid = ?", [
+        bsqlite.OwnedVal.Int(if blocked { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(updated_at), bsqlite.OwnedVal.text(jid),
+    ])?
+    changed > 0i64
+}
+
+pub fn Store.delete_contact(mut s: Store, jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM contacts WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    changed > 0i64
+}
+
+fn chat_settings_from_row(rs: bsqlite.RowSet, i: u64) -> ChatSettingsRecord fails { StoreError } {
+    ChatSettingsRecord {
+        chat_jid: cell_text(rs, i, 0u64)?, pinned: cell_i64(rs, i, 1u64)? != 0i64, archived: cell_i64(rs, i, 2u64)? != 0i64,
+        muted: cell_i64(rs, i, 3u64)? != 0i64, favorite: cell_i64(rs, i, 4u64)? != 0i64, updated_at: cell_i64(rs, i, 5u64)?,
+    }
+}
+
+pub fn Store.upsert_chat_settings(mut s: Store, c: ChatSettingsRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO chat_settings(chat_jid, pinned, archived, muted, favorite, updated_at) VALUES(?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(c.chat_jid), bsqlite.OwnedVal.Int(if c.pinned { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if c.archived { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(if c.muted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if c.favorite { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(c.updated_at),
+    ])?
+}
+
+pub fn Store.load_chat_settings(mut s: Store, chat_jid: str) -> Option<ChatSettingsRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT chat_jid, pinned, archived, muted, favorite, updated_at FROM chat_settings WHERE chat_jid = ?", [bsqlite.OwnedVal.text(chat_jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(chat_settings_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_chat_settings(mut s: Store) -> Vec<ChatSettingsRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT chat_jid, pinned, archived, muted, favorite, updated_at FROM chat_settings ORDER BY chat_jid", [])?
+    let out: Vec<ChatSettingsRecord> = []
+    for i in 0..rs.len() { out.push(chat_settings_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.set_chat_unread(mut s: Store, chat_jid: str, unread: u32, updated_at: i64) needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, last_ts, unread FROM chats WHERE jid = ?", [bsqlite.OwnedVal.text(chat_jid)])?
+    if rs.len() == 0u64 {
+        let _ = exec_params(mut s.db, "INSERT INTO chats(jid, name, last_ts, unread) VALUES(?, '', ?, ?)", [
+            bsqlite.OwnedVal.text(chat_jid), bsqlite.OwnedVal.Int(updated_at), bsqlite.OwnedVal.Int(unread.to_i64()),
+        ])?
+    } else {
+        let _ = exec_params(mut s.db, "UPDATE chats SET unread = ?, last_ts = ? WHERE jid = ?", [
+            bsqlite.OwnedVal.Int(unread.to_i64()), bsqlite.OwnedVal.Int(updated_at), bsqlite.OwnedVal.text(chat_jid),
+        ])?
+    }
+}
+
+pub fn Store.delete_messages(mut s: Store, chat_jid: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM messages WHERE chat = ?", [bsqlite.OwnedVal.text(chat_jid)])?
+    if changed < 0i64 { 0u64 } else { changed.to_u64() }
+}
+
+pub fn Store.delete_chat(mut s: Store, chat_jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "DELETE FROM messages WHERE chat = ?", [bsqlite.OwnedVal.text(chat_jid)])?
+    let _ = exec_params(mut s.db, "DELETE FROM chat_settings WHERE chat_jid = ?", [bsqlite.OwnedVal.text(chat_jid)])?
+    let _ = exec_params(mut s.db, "DELETE FROM chats WHERE jid = ?", [bsqlite.OwnedVal.text(chat_jid)])?
+    true
+}
+
+pub fn Store.list_all_messages(mut s: Store) -> Vec<StoredMessage> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, chat, sender, from_me, timestamp, kind, body, status, wire_id FROM messages ORDER BY timestamp, id", [])?
+    let out: Vec<StoredMessage> = []
+    for i in 0..rs.len() {
+        out.push(StoredMessage {
+            id: cell_u64(rs, i, 0u64)?, chat: cell_text(rs, i, 1u64)?, sender: cell_text(rs, i, 2u64)?,
+            from_me: cell_i64(rs, i, 3u64)? != 0i64, timestamp: cell_i64(rs, i, 4u64)?, kind: cell_text(rs, i, 5u64)?,
+            body: cell_blob(rs, i, 6u64)?, status: cell_text(rs, i, 7u64)?, wire_id: cell_text(rs, i, 8u64)?,
+        })
+    }
+    out
 }

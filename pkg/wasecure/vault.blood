@@ -1,0 +1,112 @@
+/// Versioned encrypted secret vault envelope: ZSV1 magic, iterations, salt, nonce, AES-GCM.
+namespace wasecure
+
+@derive(Copy, Eq, Show)
+pub enum SecureErrorKind {
+    InvalidMagic,
+    InvalidFormat,
+    WeakPassphrase,
+    InvalidPassphrase,
+    Empty,
+    TooLarge,
+    InvalidIterations,
+}
+
+@derive(Copy, Eq, Show)
+pub struct SecureError {
+    pub kind: SecureErrorKind,
+}
+
+pub fn secure_error(kind: SecureErrorKind) -> SecureError {
+    SecureError { kind }
+}
+
+pub const MIN_PASSPHRASE_LEN: u64 = 8u64
+pub const MAX_PASSPHRASE_LEN: u64 = 128u64
+pub const MIN_ITERATIONS: u32 = 10_000u32
+pub const MAX_ITERATIONS: u32 = 1_000_000u32
+pub const MAX_PLAINTEXT_BYTES: u64 = 1_048_576u64
+pub const HEADER_LEN: u64 = 4u64 + 4u64 + 16u64 + 12u64
+
+fn valid_passphrase(p: str) -> bool {
+    p.len() >= MIN_PASSPHRASE_LEN && p.len() <= MAX_PASSPHRASE_LEN
+}
+
+fn put_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v / 16_777_216u32 % 256u32).to_u8())
+    out.push((v / 65_536u32 % 256u32).to_u8())
+    out.push((v / 256u32 % 256u32).to_u8())
+    out.push((v % 256u32).to_u8())
+}
+
+fn get_u32(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() * 16_777_216u32 + data[at + 1u64].to_u32() * 65_536u32
+        + data[at + 2u64].to_u32() * 256u32 + data[at + 3u64].to_u32()
+}
+
+fn derive_key(passphrase: str, salt: [u8; 16], iterations: u32) -> Vec<u8> fails { SecureError } {
+    if !valid_passphrase(passphrase) { fail SecureError { kind: SecureErrorKind.WeakPassphrase } }
+    if iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS { fail SecureError { kind: SecureErrorKind.InvalidIterations } }
+    let salt_bytes: Vec<u8> = []
+    for b in salt { salt_bytes.push(b) }
+    try {
+        std.crypto.pbkdf2_hmac_sha256(std.bytes.of_str(passphrase), salt_bytes, iterations, 32u64)?
+    } catch {
+        std.crypto.Pbkdf2Error.InvalidIterations | std.crypto.Pbkdf2Error.EmptyOutput | std.crypto.Pbkdf2Error.OutputTooLong => { fail SecureError { kind: SecureErrorKind.InvalidIterations } }
+    }
+}
+
+/// Encrypt an entry with caller-provided deterministic salt/nonce (tests inject fixtures).
+pub fn vault_seal(plaintext: [u8], passphrase: str, salt: [u8; 16], nonce: [u8; 12], iterations: u32) -> Vec<u8> fails { SecureError } {
+    if plaintext.len() == 0u64 { fail SecureError { kind: SecureErrorKind.Empty } }
+    if plaintext.len() > MAX_PLAINTEXT_BYTES { fail SecureError { kind: SecureErrorKind.TooLarge } }
+    let key = derive_key(passphrase, salt, iterations)?
+    let out = std.bytes.Bytes.with_capacity(plaintext.len() + 16u64)
+    try {
+        std.crypto.aes_gcm_seal(key, nonce, b"ZazapSecretVaultV1", plaintext, mut out)?
+    } catch {
+        std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength | std.crypto.AeadError.InputTooLong => { fail SecureError { kind: SecureErrorKind.InvalidFormat } }
+    }
+    let sealed = std.bytes.Bytes.into_vec(move out)
+    let blob: Vec<u8> = []
+    blob.push(90u8)
+    blob.push(83u8)
+    blob.push(86u8)
+    blob.push(49u8)
+    put_u32(mut blob, iterations)
+    for b in salt { blob.push(b) }
+    for b in nonce { blob.push(b) }
+    blob.push_bytes(sealed)
+    blob
+}
+
+/// Authenticate and decrypt a vault blob; any header/tag/ciphertext tamper fails closed.
+pub fn vault_open(blob: [u8], passphrase: str) -> Vec<u8> fails { SecureError } {
+    if blob.len() < HEADER_LEN + 16u64 { fail SecureError { kind: SecureErrorKind.InvalidFormat } }
+    if blob[0] != 90u8 || blob[1] != 83u8 || blob[2] != 86u8 || blob[3] != 49u8 {
+        fail SecureError { kind: SecureErrorKind.InvalidMagic }
+    }
+    if !valid_passphrase(passphrase) { fail SecureError { kind: SecureErrorKind.WeakPassphrase } }
+    let iterations = get_u32(blob, 4u64)
+    if iterations < MIN_ITERATIONS || iterations > MAX_ITERATIONS { fail SecureError { kind: SecureErrorKind.InvalidIterations } }
+    let salt_vec: Vec<u8> = []
+    salt_vec.push_bytes(blob[8..24])
+    let nonce_vec: Vec<u8> = []
+    nonce_vec.push_bytes(blob[24..36])
+    let salt: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { salt[i] = salt_vec[i] }
+    let nonce: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { nonce[i] = nonce_vec[i] }
+    let sealed_len = blob.len() - HEADER_LEN
+    if sealed_len < 16u64 { fail SecureError { kind: SecureErrorKind.InvalidFormat } }
+    let sealed: Vec<u8> = []
+    sealed.push_bytes(blob[HEADER_LEN..blob.len()])
+    let key = derive_key(passphrase, salt, iterations)?
+    let out = std.bytes.Bytes.with_capacity(sealed.len() - 16u64)
+    try {
+        std.crypto.aes_gcm_open(key, nonce, b"ZazapSecretVaultV1", sealed, mut out)?
+    } catch {
+        std.crypto.AeadError.BadTag | std.crypto.AeadError.InvalidKeyLength | std.crypto.AeadError.InvalidNonceLength | std.crypto.AeadError.InputTooLong => { fail SecureError { kind: SecureErrorKind.InvalidPassphrase } }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

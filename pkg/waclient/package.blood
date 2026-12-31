@@ -12,6 +12,7 @@ Package {
         Dep { name: "wacall", source: .Path { path: "../wacall" } }
         Dep { name: "wabiz", source: .Path { path: "../wabiz" } }
         Dep { name: "wadesk", source: .Path { path: "../wadesk" } }
+        Dep { name: "wasecure", source: .Path { path: "../wasecure" } }
         Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
         Dep { name: "wanoise", source: .Path { path: "../wanoise" } }
         Dep { name: "wasignal", source: .Path { path: "../wasignal" } }

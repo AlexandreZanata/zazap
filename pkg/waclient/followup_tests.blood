@@ -1,0 +1,166 @@
+/// Follow-up F1-F5 tests: contacts/blocklist, chat management/search, vault file,
+/// crash/update diagnostics and settings update helpers.
+namespace waclient
+
+priv fn fu_contact(jid: str, name: str, phone: str, ts: i64) -> ContactSpec {
+    ContactSpec { jid: jid.clone(), push_name: name.clone(), about: "Dev", phone: phone.clone(), profile_photo_id: "photo1", business_jid: "", timestamp: ts }
+}
+
+test "follow-up F1/F2: contacts, blocklist, chat settings, unread, clear/delete and message search" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_fu_contacts_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "contacts.db")
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+        let c1 = save_contact(db, fu_contact(alice, "Alice Silva", "+55 11 99999", 100i64))?
+        assert c1.jid == alice && !c1.blocked
+        let _ = save_contact(db, fu_contact(bob, "Bob Souza", "+55 22 88888", 101i64))?
+        assert list_contacts(db, false)?.len() == 2u64
+        assert search_contacts(db, "alice")?.len() == 1u64
+        assert search_contacts(db, "dev")?.len() == 2u64
+        assert search_contacts(db, "22 888")?.len() == 1u64
+        assert search_contacts(db, "")?.len() == 0u64
+        assert block_contact(db, alice, 102i64)?
+        assert is_contact_blocked(db, alice)? && !is_contact_blocked(db, bob)?
+        assert list_contacts(db, true)?.len() == 1u64
+        // Profile update preserves blocked flag.
+        let c1b = save_contact(db, fu_contact(alice, "Alice Atualizada", "+55 11 99999", 103i64))?
+        assert c1b.blocked && c1b.push_name == "Alice Atualizada"
+        assert unblock_contact(db, alice, 104i64)?
+        assert !is_contact_blocked(db, alice)?
+        let e_missing = try { let _ = block_contact(db, "missing@s.whatsapp.net", 105i64)?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_missing is ClientErrorKind.NotFound
+        let e_bad = try { let _ = save_contact(db, fu_contact("bad", "X", "1", 1i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad is ClientErrorKind.InvalidInput
+        let e_phone = try { let _ = save_contact(db, fu_contact(alice, "X", "abc", 1i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_phone is ClientErrorKind.InvalidInput
+        assert delete_contact(db, bob)? && !delete_contact(db, bob)?
+
+        // Seed chats/messages through the store for chat-management/search checks.
+        let store = wastore.Store.open(db)?
+        defer wastore.Store.close(move store)
+        let _ = wastore.Store.upsert_chat(mut store, wastore.ChatRecord { jid: "chat1@s.whatsapp.net", name: "Chat 1", last_ts: 200i64, unread: 1u32 })?
+        let _ = wastore.Store.upsert_chat(mut store, wastore.ChatRecord { jid: "chat2@s.whatsapp.net", name: "Chat 2", last_ts: 201i64, unread: 0u32 })?
+        let _ = wastore.Store.insert_message_wire(mut store, "chat1@s.whatsapp.net", alice, false, 200i64, "text", std.bytes.of_str("Olá mundo Hello"), "received", "m1")?
+        let _ = wastore.Store.insert_message_wire(mut store, "chat2@s.whatsapp.net", bob, true, 201i64, "text", std.bytes.of_str("Outro HELLO teste"), "pending", "m2")?
+
+        let p = pin_chat(db, "chat1@s.whatsapp.net", true, 300i64)?
+        assert p.pinned && !p.archived && !p.muted
+        let a = archive_chat(db, "chat1@s.whatsapp.net", true, 301i64)?
+        assert a.pinned && a.archived
+        let m = mute_chat(db, "chat1@s.whatsapp.net", true, 302i64)?
+        assert m.muted && m.archived && m.pinned
+        let f = favorite_chat(db, "chat1@s.whatsapp.net", true, 303i64)?
+        assert f.favorite && f.muted
+        let g = get_chat_settings(db, "chat1@s.whatsapp.net")?
+        assert g.pinned && g.archived && g.muted && g.favorite && g.updated_at == 303i64
+        assert list_chat_settings(db)?.len() == 1u64
+        assert set_chat_unread(db, "chat1@s.whatsapp.net", 7u32, 304i64)?
+        let hits = search_messages(db, "hello", "")?
+        assert hits.len() == 2u64 && hits[0u64].wire_id == "m1" && hits[1u64].wire_id == "m2"
+        let one = search_messages(db, "hello", "chat2@s.whatsapp.net")?
+        assert one.len() == 1u64 && one[0u64].chat_jid == "chat2@s.whatsapp.net"
+        assert search_messages(db, "", "")?.len() == 0u64
+        assert clear_chat(db, "chat1@s.whatsapp.net")? == 1u64
+        assert search_messages(db, "hello", "chat1@s.whatsapp.net")?.len() == 0u64
+        assert delete_chat(db, "chat2@s.whatsapp.net")?
+        let s3 = wastore.Store.open(db)?
+        defer wastore.Store.close(move s3)
+        assert wastore.Store.load_chat(mut s3, "chat2@s.whatsapp.net")? is .None
+        let e_chat = try { let _ = get_chat_settings(db, "bad")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_chat is ClientErrorKind.InvalidInput
+        let e_unread = try { let _ = set_chat_unread(db, "chat1@s.whatsapp.net", 10000u32, 1i64)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_unread is ClientErrorKind.InvalidInput
+    }
+}
+
+test "follow-up F3: secret vault file encrypt/decrypt, wrong passphrase, tamper and missing file" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_fu_vault_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "secrets.vault")
+        let salt: [u8; 16] = [1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+        let nonce: [u8; 12] = [9u8, 8u8, 7u8, 6u8, 5u8, 4u8, 3u8, 2u8, 1u8, 0u8, 11u8, 12u8]
+        let secret: Vec<u8> = []
+        secret.push_bytes(b"proxy-pass=segredo")
+        save_secret_vault(path, "strong passphrase", secret, salt, nonce, 10_000u32)?
+        assert load_secret_vault(path, "strong passphrase")? == secret
+        let e_wrong = try { let _ = load_secret_vault(path, "wrong passphrase")?; ClientErrorKind.Crypto } catch { e => e.kind }
+        assert e_wrong is ClientErrorKind.Crypto
+        let e_weak = try { let _ = load_secret_vault(path, "short")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_weak is ClientErrorKind.InvalidInput
+        let blob = std.sys.Fs.read(path)?
+        let tampered: Vec<u8> = []
+        tampered.push_bytes(blob)
+        let last = tampered.len() - 1u64
+        tampered[last] ^= 1u8
+        std.sys.Fs.write(path, tampered)?
+        let e_tamper = try { let _ = load_secret_vault(path, "strong passphrase")?; ClientErrorKind.Crypto } catch { e => e.kind }
+        assert e_tamper is ClientErrorKind.Crypto
+        let e_missing = try { let _ = load_secret_vault(std.path.join(td.path(), "missing.vault"), "strong passphrase")?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_missing is ClientErrorKind.NotFound
+        let e_path = try { let _ = load_secret_vault("", "strong passphrase")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_path is ClientErrorKind.InvalidInput
+    }
+}
+
+test "follow-up F4/F5: crash ring buffer, bug report, update manifest compare and settings CLI helpers" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_fu_diag_")?
+        defer std.r#test.TempDir.close(move td)?
+        let crash_path = std.path.join(td.path(), "crashes.log")
+        let r1 = wadesk.CrashRecord { app_version: "0.1.012-12-31-2026", platform: "Linux", component: "decoder", error_kind: "Bounds", timestamp: 1i64 }
+        append_crash_record(crash_path, r1, 3u32)?
+        let r2 = wadesk.CrashRecord { app_version: "0.1.012-12-31-2026", platform: "Linux", component: "store", error_kind: "Io", timestamp: 2i64 }
+        let r3 = wadesk.CrashRecord { app_version: "0.1.012-12-31-2026", platform: "Linux", component: "ui", error_kind: "Layout", timestamp: 3i64 }
+        let r4 = wadesk.CrashRecord { app_version: "0.1.012-12-31-2026", platform: "Linux", component: "net", error_kind: "Timeout", timestamp: 4i64 }
+        append_crash_record(crash_path, r2, 3u32)?
+        append_crash_record(crash_path, r3, 3u32)?
+        append_crash_record(crash_path, r4, 3u32)?
+        let log = read_crash_log(crash_path)
+        assert log.len() == 3u64 && log[0u64].timestamp == 2i64 && log[2u64].timestamp == 4i64
+        let bad_crash = wadesk.CrashRecord { app_version: "bad version", platform: "Linux", component: "x", error_kind: "y", timestamp: 1i64 }
+        let e_crash = try { append_crash_record(crash_path, bad_crash, 3u32)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_crash is ClientErrorKind.InvalidInput
+        let bug = bug_report(std.path.join(td.path(), "missing.db"), "Linux", "0.1.012-12-31-2026", 99i64, crash_path)?
+        assert bug.contains("last_crash") && bug.contains("component=net") && bug.contains("\"message_content\":false")
+        assert !bug.contains("segredo") && !bug.contains("top-secret")
+        let no_crash = bug_report(std.path.join(td.path(), "missing.db"), "Linux", "0.1.012-12-31-2026", 99i64, std.path.join(td.path(), "none.log"))?
+        assert no_crash.contains("last_crash\":\"none")
+
+        assert wadesk.compare_versions("0.1.013-12-31-2026", "0.1.012-12-31-2026") > 0i32
+        assert wadesk.compare_versions("0.1.012-12-31-2026", "0.1.012-12-31-2026") == 0i32
+        assert wadesk.compare_versions("0.1.011", "0.1.012") < 0i32
+        assert wadesk.update_available("0.1.012-12-31-2026", "0.1.013-12-31-2026")
+        assert !wadesk.update_available("0.1.013-12-31-2026", "0.1.013-12-31-2026")
+        let manifest_path = std.path.join(td.path(), "manifest.txt")
+        let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        std.sys.write_text(manifest_path, "channel=beta\nversion=0.1.013-12-31-2026\nurl=https://example.com/zazap\nsha256=${sha}\nnotes=fixes\n")?
+        let manifest = match load_update_manifest(manifest_path) { .Some(m) => m, .None => { assert false; fail ClientError { kind: ClientErrorKind.InvalidState } } }
+        assert manifest.version == "0.1.013-12-31-2026" && manifest.channel == "beta" && manifest.notes == "fixes"
+        assert wadesk.update_available("0.1.012-12-31-2026", manifest.version)
+        std.sys.write_text(manifest_path, "channel=bad\nversion=x\nurl=http://x\nsha256=zzz\n")?
+        assert load_update_manifest(manifest_path) is .None
+
+        let settings_path = std.path.join(td.path(), "settings.conf")
+        let s1 = update_desktop_setting(settings_path, "zoom", "125")?
+        assert s1.zoom_percent == 125u32
+        let s2 = update_desktop_setting(settings_path, "theme", "system")?
+        assert s2.theme is wadesk.ThemeChoice.FollowSystem
+        let s3 = update_desktop_setting(settings_path, "dnd", "1")?
+        assert s3.dnd
+        let s4 = update_desktop_setting(settings_path, "privacy_blur", "true")?
+        assert s4.privacy_blur
+        let s7 = update_desktop_setting(settings_path, "proxy", "http|proxy.example|8080")?
+        assert s7.proxy.mode is wadesk.ProxyMode.Http && s7.proxy.host == "proxy.example" && s7.proxy.port == 8080u16
+        let summary = format_desktop_summary(s7)
+        assert summary.contains("zoom=125") && summary.contains("theme=system") && summary.contains("proxy=http")
+        let loaded = load_desktop_settings(settings_path)
+        assert loaded.zoom_percent == 125u32 && loaded.privacy_blur && loaded.proxy.port == 8080u16
+        let e_zoom = try { let _ = update_desktop_setting(settings_path, "zoom", "999")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_zoom is ClientErrorKind.InvalidInput
+        let e_key = try { let _ = update_desktop_setting(settings_path, "unknown", "1")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_key is ClientErrorKind.InvalidInput
+    }
+}

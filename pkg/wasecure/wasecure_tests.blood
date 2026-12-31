@@ -1,0 +1,69 @@
+/// M14-F3 secret vault tests: PBKDF2+AES-GCM round-trip, deterministic inputs, tamper/truncation
+/// fail-closed and bounds validation.
+namespace wasecure
+
+priv fn v_salt() -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = i.to_u8() + 1u8 }
+    out
+}
+
+priv fn v_nonce() -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { out[i] = i.to_u8() + 101u8 }
+    out
+}
+
+test "vault round-trip, deterministic fixture, wrong passphrase and tamper/truncation fail closed" {
+    let secret: Vec<u8> = []
+    secret.push_bytes(b"proxy-password=super-secret")
+    let blob = vault_seal(secret, "correct horse battery", v_salt(), v_nonce(), 10_000u32)?
+    assert blob.len() > 16u64 + HEADER_LEN
+    let opened = vault_open(blob, "correct horse battery")?
+    assert opened == secret
+    let blob2 = vault_seal(secret, "correct horse battery", v_salt(), v_nonce(), 10_000u32)?
+    assert blob2 == blob
+    let e_pass = try { let _ = vault_open(blob, "wrong passphrase")?; SecureErrorKind.InvalidFormat } catch { e => e.kind }
+    assert e_pass is SecureErrorKind.InvalidPassphrase
+    let e_magic = try { let _ = vault_open(b"XXXX", "correct horse battery")?; SecureErrorKind.InvalidMagic } catch { e => e.kind }
+    assert e_magic is SecureErrorKind.InvalidMagic || e_magic is SecureErrorKind.InvalidFormat
+    let mut_magic = blob.clone()
+    mut_magic[0] = 88u8
+    let e_magic2 = try { let _ = vault_open(mut_magic, "correct horse battery")?; SecureErrorKind.InvalidMagic } catch { e => e.kind }
+    assert e_magic2 is SecureErrorKind.InvalidMagic
+    let mut_iter = blob.clone()
+    mut_iter[7] = 1u8
+    let e_iter = try { let _ = vault_open(mut_iter, "correct horse battery")?; SecureErrorKind.InvalidIterations } catch { e => e.kind }
+    assert e_iter is SecureErrorKind.InvalidIterations
+    let mut_ct = blob.clone()
+    let last = mut_ct.len() - 1u64
+    mut_ct[last] ^= 1u8
+    let e_tamper = try { let _ = vault_open(mut_ct, "correct horse battery")?; SecureErrorKind.InvalidFormat } catch { e => e.kind }
+    assert e_tamper is SecureErrorKind.InvalidPassphrase
+    let trunc: Vec<u8> = []
+    trunc.push_bytes(blob[0..HEADER_LEN + 4u64])
+    let e_trunc = try { let _ = vault_open(trunc, "correct horse battery")?; SecureErrorKind.InvalidFormat } catch { e => e.kind }
+    assert e_trunc is SecureErrorKind.InvalidFormat
+    let mut_salt = blob.clone()
+    mut_salt[8] ^= 1u8
+    let e_salt = try { let _ = vault_open(mut_salt, "correct horse battery")?; SecureErrorKind.InvalidFormat } catch { e => e.kind }
+    assert e_salt is SecureErrorKind.InvalidPassphrase
+    let mut_nonce = blob.clone()
+    mut_nonce[24] ^= 1u8
+    let e_nonce = try { let _ = vault_open(mut_nonce, "correct horse battery")?; SecureErrorKind.InvalidFormat } catch { e => e.kind }
+    assert e_nonce is SecureErrorKind.InvalidPassphrase
+}
+
+test "vault bounds reject weak passphrase, empty/oversized plaintext and invalid iterations" {
+    let empty: Vec<u8> = []
+    let e_empty = try { let _ = vault_seal(empty, "correct horse battery", v_salt(), v_nonce(), 10_000u32)?; SecureErrorKind.Empty } catch { e => e.kind }
+    assert e_empty is SecureErrorKind.Empty
+    let e_pass = try { let _ = vault_seal([1u8, 2u8], "short", v_salt(), v_nonce(), 10_000u32)?; SecureErrorKind.WeakPassphrase } catch { e => e.kind }
+    assert e_pass is SecureErrorKind.WeakPassphrase
+    let e_iter = try { let _ = vault_seal([1u8, 2u8], "correct horse battery", v_salt(), v_nonce(), 999u32)?; SecureErrorKind.InvalidIterations } catch { e => e.kind }
+    assert e_iter is SecureErrorKind.InvalidIterations
+    let e_iter2 = try { let _ = vault_seal([1u8, 2u8], "correct horse battery", v_salt(), v_nonce(), 1_000_001u32)?; SecureErrorKind.InvalidIterations } catch { e => e.kind }
+    assert e_iter2 is SecureErrorKind.InvalidIterations
+    let e_open_weak = try { let _ = vault_open([1u8, 2u8], "short")?; SecureErrorKind.InvalidFormat } catch { e => e.kind }
+    assert e_open_weak is SecureErrorKind.InvalidFormat
+}

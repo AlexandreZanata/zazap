@@ -318,7 +318,16 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M13 tests: 3 waclient security tests (fuzz, truncation, secret hygiene). Workspace total **127/127**, 0 lint.
 - Beta 0.1 exit remains **NOT met** (live companion pairing #9, live account validation, native platform media/portal adapters and independent crypto audit pending).
 
-## 17. Planned contracts (to implement with each milestone)
+## 17. Follow-up phases F1–F5 (contacts/chats/vault/diagnostics/CLI)
+
+- **F1 contacts:** `wastore` schema **v9** `contacts` table (JID PK, push name/about/phone/photo/business/blocked/updated_at, unique non-empty phone); `waclient/contacts_chats.blood` `save_contact` (validation, preserves blocked), load/list, block/unblock/is_blocked, delete, case-insensitive search across name/about/phone (limit 50).
+- **F2 chats:** schema v9 `chat_settings` table; `get_chat_settings`/pin/archive/mute/favorite (partial updates, timestamp), `list_chat_settings`, `set_chat_unread` (validated max 9999), `clear_chat` (delete messages count), `delete_chat` (messages+settings+row), `search_messages` across all chats or one filter (case-insensitive, bound 100 hits, invalid UTF-8 rows skipped safely).
+- **F3 vault:** `pkg/wasecure` (`caps: []`) ZSV1 envelope: 4-byte magic + iterations + 16-byte salt + 12-byte nonce + AES-256-GCM sealed data; PBKDF2-HMAC-SHA256 32-byte key with 10k..1M iterations, passphrase 8..128 bytes, plaintext 1..1 MiB; tamper/wrong passphrase/truncation fail closed; `waclient` vault file save/load maps errors (`InvalidPassphrase`→Crypto, weak/empty/iterations→InvalidInput, missing→NotFound).
+- **F4 diagnostics/update:** `wadesk` sanitized crash records (allow-listed tokens, ring buffer latest 1..64, pipe-line codec), update manifest parser (beta/stable/nightly, https URL, 64-hex SHA256, notes <=512), numeric version compare and `update_available`; `waclient` crash file append/read, manifest load, privacy-safe `bug_report` JSON adding only newest sanitized crash line.
+- **F5 CLI:** `--profile NAME` isolated DB under `config_dir/zazap/profiles/<name>/zazap.db`; `settings --file PATH [--set KEY=VALUE]` updates validated keys (theme/locale/zoom/profile/booleans/proxy tuple/memory/idle); `report-bug [--crash-log PATH]`; `update-check --manifest PATH` offline only.
+- Tests: 2 `wasecure` tests (round-trip/determinism/tamper/truncation; bounds) + 3 `waclient/followup_tests.blood` tests (contacts/chats/search; vault file; crash/update/settings). Workspace total **132/132**, 0 lint. Wastore migration tests assert v1→v9.
+
+## 18. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -352,7 +361,7 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 18. Windows parity rule for contracts
+## 19. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

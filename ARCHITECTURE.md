@@ -211,6 +211,8 @@ M12 adds pure `pkg/wadesk` (lock/notification contracts, settings/prefs, theme/i
 
 M13 adds deterministic fuzz/truncation and secret-hygiene security tests, `SECURITY.md`, `docs/SECURITY_AUDIT.md`, `docs/RELEASE_CHECKLIST.md`, release asset/size verifier integrated in the release workflow, toolchain caches and final benchmark summary; local release binary ~5.95 MiB. Workspace total after M13: **127/127 tests, 0 lint**; beta 0.1 exit criteria remain unmet pending live #9/account validation and external audit.
 
+Follow-up phases F1–F5 add wastore schema v9 contacts/chat_settings, waclient contacts/chats/search helpers, pure `pkg/wasecure` PBKDF2+AES-GCM vault and file helpers, sanitized crash log/update manifest/bug-report diagnostics, and CLI `--profile`/`settings`/`report-bug`/`update-check`. Workspace total after F1–F5: **132/132 tests, 0 lint**.
+
 ## 8. Rust-grade engineering practices in Blood
 
 Blood already provides ownership/borrowing, explicit effects and typed failures; Zazap applies the engineering discipline of high-quality Rust crates on top of it:
