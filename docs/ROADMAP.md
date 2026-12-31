@@ -15,7 +15,7 @@ not fake success.
 
 ## Planned phases (queued in order)
 
-- [ ] **M6 — 1:1 text send/receive, receipts, watch, reconnect**: extend waproto with message envelope /
+- [x] **M6 — 1:1 text send/receive, receipts, watch, reconnect** (local protocol core/CLI/tests/benchmark; live account smoke remains gated by #9): extend waproto with message envelope /
   SignalMessage/PreKeySignalMessage wire mapping; wire `wasignal` sessions and `waclient` to the live
   Noise transport; outbox retry/backoff; inbound dispatch; CLI `send`, `watch`, reconnect policy; offline
   tests + gated live smoke; benchmark + telemetry.

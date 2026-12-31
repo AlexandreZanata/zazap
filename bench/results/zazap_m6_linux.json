@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "zazap_m6_mock_roundtrip",
+  "captured_at_utc": "2026-12-31T10:52:34Z",
+  "environment": {
+    "platform": "Linux-7.3.9-76070309-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python": "3.12.2",
+    "binary_sha256": "a4b21b55dd2277ce2b8b01f2b43aec2ee7f9e69b97fb908ef606473fcdb5cab8",
+    "binary_bytes": 5605952
+  },
+  "protocol": {
+    "iterations_per_run": 100,
+    "workload": "send_text (prekey first, then normal Signal msg) + receive_wire + delivery receipt wire + receive_wire receipt; real SQLite files in temp dir; no network",
+    "runs": 3
+  },
+  "runs": [
+    {
+      "kind": "zazap_m6_mock_roundtrip",
+      "iterations": 100,
+      "elapsed_ms": 5856.165663,
+      "avg_ms": 58.561656629999995,
+      "rss_mib": 7.92578125,
+      "run": 1
+    },
+    {
+      "kind": "zazap_m6_mock_roundtrip",
+      "iterations": 100,
+      "elapsed_ms": 3753.778616,
+      "avg_ms": 37.53778616,
+      "rss_mib": 7.8984375,
+      "run": 2
+    },
+    {
+      "kind": "zazap_m6_mock_roundtrip",
+      "iterations": 100,
+      "elapsed_ms": 10988.508074,
+      "avg_ms": 109.88508073999999,
+      "rss_mib": 7.9765625,
+      "run": 3
+    }
+  ],
+  "summary": {
+    "elapsed_ms": {
+      "median": 5856.1657,
+      "range": [
+        3753.7786,
+        10988.5081
+      ]
+    },
+    "avg_ms": {
+      "median": 58.5617,
+      "range": [
+        37.5378,
+        109.8851
+      ]
+    },
+    "rss_mib": {
+      "median": 7.9258,
+      "range": [
+        7.8984,
+        7.9766
+      ]
+    }
+  }
+}

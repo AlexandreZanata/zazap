@@ -81,7 +81,7 @@ priv struct MessageKey {
 }
 
 @derive(Eq, Show)
-priv struct ExtendedTextMessage {
+pub struct ExtendedTextMessage {
     pub text: Option<str>,
     pub matched_text: Option<str>,
     pub description: Option<str>,
@@ -93,7 +93,7 @@ priv struct ExtendedTextMessage {
 }
 
 @derive(Eq, Show)
-priv struct Message {
+pub struct Message {
     pub conversation: Option<str>,
     pub extended_text_message: Option<ExtendedTextMessage>,
 }
@@ -152,7 +152,7 @@ priv struct ClientPayload {
 }
 
 @derive(Eq, Show)
-priv struct PreKeySignalMessage {
+pub struct PreKeySignalMessage {
     pub pre_key_id: Option<u32>,
     pub base_key: Option<Vec<u8>>,
     pub identity_key: Option<Vec<u8>>,
@@ -164,14 +164,14 @@ priv struct PreKeySignalMessage {
 }
 
 @derive(Eq, Show)
-priv struct PreKeyRecordStructure {
+pub struct PreKeyRecordStructure {
     pub id: Option<u32>,
     pub public_key: Option<Vec<u8>>,
     pub private_key: Option<Vec<u8>>,
 }
 
 @derive(Eq, Show)
-priv struct SignedPreKeyRecordStructure {
+pub struct SignedPreKeyRecordStructure {
     pub id: Option<u32>,
     pub public_key: Option<Vec<u8>>,
     pub private_key: Option<Vec<u8>>,
@@ -183,7 +183,7 @@ priv fn default_message_key() -> MessageKey {
     MessageKey { remote_jid: .None, from_me: .None, id: .None, participant: .None }
 }
 
-priv fn default_extended_text_message() -> ExtendedTextMessage {
+pub fn default_extended_text_message() -> ExtendedTextMessage {
     ExtendedTextMessage {
         text: .None,
         matched_text: .None,
@@ -196,7 +196,7 @@ priv fn default_extended_text_message() -> ExtendedTextMessage {
     }
 }
 
-priv fn default_message() -> Message {
+pub fn default_message() -> Message {
     Message { conversation: .None, extended_text_message: .None }
 }
 
@@ -251,7 +251,7 @@ priv fn default_client_payload() -> ClientPayload {
     }
 }
 
-priv fn default_pre_key_signal_message() -> PreKeySignalMessage {
+pub fn default_pre_key_signal_message() -> PreKeySignalMessage {
     PreKeySignalMessage {
         pre_key_id: .None,
         base_key: .None,
@@ -264,11 +264,11 @@ priv fn default_pre_key_signal_message() -> PreKeySignalMessage {
     }
 }
 
-priv fn default_pre_key_record_structure() -> PreKeyRecordStructure {
+pub fn default_pre_key_record_structure() -> PreKeyRecordStructure {
     PreKeyRecordStructure { id: .None, public_key: .None, private_key: .None }
 }
 
-priv fn default_signed_pre_key_record_structure() -> SignedPreKeyRecordStructure {
+pub fn default_signed_pre_key_record_structure() -> SignedPreKeyRecordStructure {
     SignedPreKeyRecordStructure {
         id: .None,
         public_key: .None,
@@ -331,7 +331,7 @@ priv fn decode_message_key(data: [u8]) -> MessageKey fails { WireError } {
 // ExtendedTextMessage
 // ---------------------------------------------------------------------------
 
-priv fn encode_extended_text_message(m: ExtendedTextMessage) -> Vec<u8> fails { WireError } {
+pub fn encode_extended_text_message(m: ExtendedTextMessage) -> Vec<u8> fails { WireError } {
     let out: Vec<u8> = []
     match m.text {
         .Some(v) => write_string_field(mut out, 1u64, v)?,
@@ -368,7 +368,7 @@ priv fn encode_extended_text_message(m: ExtendedTextMessage) -> Vec<u8> fails { 
     out
 }
 
-priv fn decode_extended_text_message(data: [u8]) -> ExtendedTextMessage fails { WireError } {
+pub fn decode_extended_text_message(data: [u8]) -> ExtendedTextMessage fails { WireError } {
     let out = default_extended_text_message()
     let pos = 0u64
     while pos < data.len() {
@@ -408,7 +408,7 @@ priv fn decode_extended_text_message(data: [u8]) -> ExtendedTextMessage fails { 
 // Message
 // ---------------------------------------------------------------------------
 
-priv fn encode_message(m: Message) -> Vec<u8> fails { WireError } {
+pub fn encode_message(m: Message) -> Vec<u8> fails { WireError } {
     let out: Vec<u8> = []
     match m.conversation {
         .Some(v) => write_string_field(mut out, 1u64, v)?,
@@ -424,7 +424,7 @@ priv fn encode_message(m: Message) -> Vec<u8> fails { WireError } {
     out
 }
 
-priv fn decode_message(data: [u8]) -> Message fails { WireError } {
+pub fn decode_message(data: [u8]) -> Message fails { WireError } {
     let out = default_message()
     let pos = 0u64
     while pos < data.len() {
@@ -793,11 +793,77 @@ priv fn decode_client_payload(data: [u8]) -> ClientPayload fails { WireError } {
     out
 }
 
+
+// ---------------------------------------------------------------------------
+// SignalMessage
+// ---------------------------------------------------------------------------
+
+pub struct SignalMessage {
+    pub ratchet_key: Option<Vec<u8>>,
+    pub counter: Option<u32>,
+    pub previous_counter: Option<u32>,
+    pub ciphertext: Option<Vec<u8>>,
+}
+
+pub fn default_signal_message() -> SignalMessage {
+    SignalMessage {
+        ratchet_key: .None,
+        counter: .None,
+        previous_counter: .None,
+        ciphertext: .None,
+    }
+}
+
+pub fn encode_signal_message(m: SignalMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.ratchet_key {
+        .Some(v) => write_bytes_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match m.counter {
+        .Some(v) => write_varint_field(mut out, 2u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.previous_counter {
+        .Some(v) => write_varint_field(mut out, 3u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.ciphertext {
+        .Some(v) => write_bytes_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+pub fn decode_signal_message(data: [u8]) -> SignalMessage fails { WireError } {
+    let out = default_signal_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.ratchet_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 0u8)?
+            out.counter = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 0u8)?
+            out.previous_counter = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.ciphertext = .Some(read_bytes_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // PreKeySignalMessage
 // ---------------------------------------------------------------------------
 
-priv fn encode_pre_key_signal_message(m: PreKeySignalMessage) -> Vec<u8> fails { WireError } {
+pub fn encode_pre_key_signal_message(m: PreKeySignalMessage) -> Vec<u8> fails { WireError } {
     let out: Vec<u8> = []
     match m.pre_key_id {
         .Some(v) => write_varint_field(mut out, 1u64, v.to_u64())?,
@@ -834,7 +900,7 @@ priv fn encode_pre_key_signal_message(m: PreKeySignalMessage) -> Vec<u8> fails {
     out
 }
 
-priv fn decode_pre_key_signal_message(data: [u8]) -> PreKeySignalMessage fails { WireError } {
+pub fn decode_pre_key_signal_message(data: [u8]) -> PreKeySignalMessage fails { WireError } {
     let out = default_pre_key_signal_message()
     let pos = 0u64
     while pos < data.len() {
@@ -874,7 +940,7 @@ priv fn decode_pre_key_signal_message(data: [u8]) -> PreKeySignalMessage fails {
 // PreKeyRecordStructure
 // ---------------------------------------------------------------------------
 
-priv fn encode_pre_key_record_structure(r: PreKeyRecordStructure) -> Vec<u8> fails { WireError } {
+pub fn encode_pre_key_record_structure(r: PreKeyRecordStructure) -> Vec<u8> fails { WireError } {
     let out: Vec<u8> = []
     match r.id {
         .Some(v) => write_varint_field(mut out, 1u64, v.to_u64())?,
@@ -891,7 +957,7 @@ priv fn encode_pre_key_record_structure(r: PreKeyRecordStructure) -> Vec<u8> fai
     out
 }
 
-priv fn decode_pre_key_record_structure(data: [u8]) -> PreKeyRecordStructure fails { WireError } {
+pub fn decode_pre_key_record_structure(data: [u8]) -> PreKeyRecordStructure fails { WireError } {
     let out = default_pre_key_record_structure()
     let pos = 0u64
     while pos < data.len() {
@@ -916,7 +982,7 @@ priv fn decode_pre_key_record_structure(data: [u8]) -> PreKeyRecordStructure fai
 // SignedPreKeyRecordStructure
 // ---------------------------------------------------------------------------
 
-priv fn encode_signed_pre_key_record_structure(r: SignedPreKeyRecordStructure) -> Vec<u8> fails { WireError } {
+pub fn encode_signed_pre_key_record_structure(r: SignedPreKeyRecordStructure) -> Vec<u8> fails { WireError } {
     let out: Vec<u8> = []
     match r.id {
         .Some(v) => write_varint_field(mut out, 1u64, v.to_u64())?,
@@ -941,7 +1007,7 @@ priv fn encode_signed_pre_key_record_structure(r: SignedPreKeyRecordStructure) -
     out
 }
 
-priv fn decode_signed_pre_key_record_structure(data: [u8]) -> SignedPreKeyRecordStructure fails { WireError } {
+pub fn decode_signed_pre_key_record_structure(data: [u8]) -> SignedPreKeyRecordStructure fails { WireError } {
     let out = default_signed_pre_key_record_structure()
     let pos = 0u64
     while pos < data.len() {

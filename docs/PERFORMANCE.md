@@ -13,6 +13,16 @@ that did not exist are labelled "unmeasured"; nothing here is presented as a mea
 - M3/M4 test execution exercises pure-Blood AES/XEdDSA/Noise/Signal and bsqlite migrations; no formal
   throughput harness yet (gap below).
 
+## M6 mock messaging benchmark
+
+`bench/m6_protocol_bench.py` runs `zazap bench --dir <tmp> --iterations 100` three times; raw data is in
+`bench/results/zazap_m6_linux.json`. Measured on Linux: 100 mock roundtrips (send_text + receive_wire +
+delivery receipt + receive receipt, each writing real SQLite) median 5856 ms, range 3754–10989 ms,
+avg 58.6 ms/roundtrip, RSS ~7.9 MiB. The wide run-to-run spread and ~40–100 ms/op point directly at the
+store-open/SQL-parse cost per call (each API call opens a fresh writer and bsqlite performs admission/lease
+work): this is the highest-priority M6 performance gap — keep a single long-lived Store in client/watch loops,
+add prepared statement caching, and batch message+session+outbox writes in one transaction.
+
 ## Prioritized gaps
 
 | Area | Gap / hot path | Proposed optimization | Status |

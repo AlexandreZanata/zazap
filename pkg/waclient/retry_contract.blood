@@ -1,0 +1,91 @@
+/// Reconnect/outbox retry policy state contract (M6).
+namespace waclient
+
+@derive(Copy, Eq, Show)
+pub enum RetryState {
+    Connected,
+    TransientFailure,
+    RetryScheduled,
+    Exhausted,
+    LoggedOut,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RetryEvent {
+    AttemptSuccess,
+    AttemptFail,
+    TimerFired,
+    Cancel,
+    Logout,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RetryTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_retry_states() -> Vec<RetryState> {
+    let out: Vec<RetryState> = []
+    out.push(RetryState.Connected)
+    out.push(RetryState.TransientFailure)
+    out.push(RetryState.RetryScheduled)
+    out.push(RetryState.Exhausted)
+    out.push(RetryState.LoggedOut)
+    out
+}
+
+pub fn all_retry_events() -> Vec<RetryEvent> {
+    let out: Vec<RetryEvent> = []
+    out.push(RetryEvent.AttemptSuccess)
+    out.push(RetryEvent.AttemptFail)
+    out.push(RetryEvent.TimerFired)
+    out.push(RetryEvent.Cancel)
+    out.push(RetryEvent.Logout)
+    out.push(RetryEvent.Reset)
+    out
+}
+
+pub fn retry_state_step(state: RetryState, event: RetryEvent) -> Result<RetryState, RetryTransitionError> {
+    match state {
+        RetryState.Connected => match event {
+            RetryEvent.AttemptFail => .Ok(RetryState.TransientFailure),
+            RetryEvent.Logout => .Ok(RetryState.LoggedOut),
+            _ => .Err(RetryTransitionError.InvalidTransition),
+        },
+        RetryState.TransientFailure => match event {
+            RetryEvent.AttemptFail => .Ok(RetryState.RetryScheduled),
+            RetryEvent.AttemptSuccess => .Ok(RetryState.Connected),
+            RetryEvent.Cancel => .Ok(RetryState.Connected),
+            RetryEvent.Logout => .Ok(RetryState.LoggedOut),
+            _ => .Err(RetryTransitionError.InvalidTransition),
+        },
+        RetryState.RetryScheduled => match event {
+            RetryEvent.TimerFired => .Ok(RetryState.Connected),
+            RetryEvent.AttemptFail => .Ok(RetryState.Exhausted),
+            RetryEvent.AttemptSuccess => .Ok(RetryState.Connected),
+            RetryEvent.Cancel => .Ok(RetryState.Connected),
+            RetryEvent.Logout => .Ok(RetryState.LoggedOut),
+            _ => .Err(RetryTransitionError.InvalidTransition),
+        },
+        RetryState.Exhausted => match event {
+            RetryEvent.Reset => .Ok(RetryState.Connected),
+            RetryEvent.Logout => .Ok(RetryState.LoggedOut),
+            _ => .Err(RetryTransitionError.InvalidTransition),
+        },
+        RetryState.LoggedOut => match event {
+            RetryEvent.Reset => .Ok(RetryState.Connected),
+            _ => .Err(RetryTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn retry_state_label(s: RetryState) -> str {
+    match s {
+        RetryState.Connected => "connected",
+        RetryState.TransientFailure => "transient-failure",
+        RetryState.RetryScheduled => "retry-scheduled",
+        RetryState.Exhausted => "exhausted",
+        RetryState.LoggedOut => "logged-out",
+    }
+}

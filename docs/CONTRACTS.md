@@ -202,7 +202,7 @@ Session lifecycle contract (`pkg/wasignal/contract.blood`): **5 phases** `Empty`
 
 Tests (`pkg/wastore/wastore_tests.blood`): v0->v2 migration, 0600 permission check, auth/prekey/session/message/outbox CRUD, atomic transaction rollback, legacy v1->v2 migration with data retained, newer schema refusal, corrupt file refusal.
 
-Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace total **64/64**, 0 lint.
+Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace total **64/64**, 0 lint. (wastore schema advanced to v3 in M6; migration tests now assert v1→v3.)
 
 ## 8. Implemented contract: watransport + waclient pairing (M5)
 
@@ -224,7 +224,17 @@ Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace tot
 
 Known live limitation: real companion QR/pair-code approval against the WhatsApp service needs the owner's phone/account; the live network transport smoke is validated, while the complete pairing exchange is validated against the deterministic mock transport and real filesystem/SQLite persistence.
 
-## 9. Planned contracts (to implement with each milestone)
+## 9. Implemented contract: M6 1:1 messaging (`pkg/waproto`, `pkg/wastore`, `pkg/waclient`, CLI)
+
+- `waproto` public wire mapping: `Message`/`ExtendedTextMessage` (text envelope `conversation` field), `PreKeySignalMessage` and new `SignalMessage` proto fields (`ratchet_key=1`, `counter=2`, `previous_counter=3`, `ciphertext=4`) with public encode/decode; `WireError`/`WireErrorKind` public so callers can map malformed wire data.
+- `wastore` schema **v3**: migration 3 adds `messages.wire_id`, `outbox.wire_id` and indexes `messages_wire`/`outbox_wire`; existing v1/v2 databases migrate through v2 to v3. New/updated methods: `insert_message_wire`, `update_message_status_by_wire`, `enqueue_outbox_wire`, `bump_outbox_attempt`, `delete_outbox_by_wire`; `StoredMessage`/`OutboxItem` carry `wire_id`; existing CRUD remains compatible.
+- `waclient/messaging.blood`: `establish_session` verifies the signed prekey bundle signature (XEdDSA) before `Session.initiator` and persists the serialized session; `send_text` encrypts `waproto.Message.conversation` via `wasignal` (first message `pkmsg` prekey envelope, later `msg`, clearing pending prekey), writes a WABinary `<message>` with `<enc v=2 type=pkmsg|msg>` content, stores the outbound message (`pending`) and enqueues the exact wire bytes in outbox; `receive_wire` decrypts `pkmsg` via `Session.accept` (consuming the one-time prekey only on success) or existing `msg` session, atomically updates the session/message store, and returns text; tampered ciphertext/decrypt failure leaves stored session/messages intact; `receive_receipt` maps `delivery`/`read`/`sent` receipts to `delivered`/`read`/`sent`, updates by `wire_id` and deletes the matching outbox row on delivery/read; `send_secure_wire`/`recv_secure_wire` seal/open WABinary wire bytes over an established `wanoise.Transport` and `watransport.MockTransport`; `receive_wire_default` derives the CLI ratchet seed from stored identity; `outbox_delay_s`/`outbox_due`/`outbox_exhausted` implement bounded exponential retry (`BackoffPolicy`).
+- Retry/reconnect contract (`retry_contract.blood`): **5 states** `Connected`, `TransientFailure`, `RetryScheduled`, `Exhausted`, `LoggedOut`; **6 events** `AttemptSuccess`, `AttemptFail`, `TimerFired`, `Cancel`, `Logout`, `Reset`. All **30 pairs** match an independent oracle: **14 valid, 16 invalid**; `Reset` only from `Exhausted`/`LoggedOut`; bounded retries stop at `Exhausted`.
+- CLI: `send --to JID --text TEXT` encrypts/enqueues to outbox; `watch --wire-file PATH` dispatches one inbound message or receipt via the default ratchet seed; `bench --dir PATH [--iterations N]` runs the deterministic two-store mock roundtrip benchmark.
+- M6 tests (`pkg/waclient/messaging_tests.blood`): retry contract 30 pairs; waproto envelope/SignalMessage public roundtrip; full Alice→Bob prekey bootstrap (real `waproto` parse of wire prekey), Bob normal reply, delivery/read receipts updating status and removing outbox, prekey consumption, tampered ciphertext atomic failure + valid retry; full Noise_XX handshake + framed encrypted mock-transport exchange of a prekey message and delivery receipt; outbox backoff/due/exhausted/delete-by-wire. Workspace total **77/77**, 0 lint.
+- Live-network boundary: real companion account pairing is still the owner-phone follow-up (#9). M6 full protocol tests use real Noise/WABinary/wasignal/SQLite over deterministic mock transport; `ZA_LIVE=1` remains the gate for real network operations.
+
+## 10. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -239,11 +249,12 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Store schema/migrations~~ | ~~M4~~ | **Implemented** — see §7 | | |
 | ~~Transport connection~~ | ~~M5~~ | **Implemented** — see §8 | | |
 | ~~Pairing/login~~ | ~~M5~~ | **Implemented** — see §8 | | |
+| ~~M6 1:1 messaging/receipts/outbox~~ | ~~M6~~ | **Implemented** — see §9 | | |
+| ~~Reconnect/retry policy~~ | ~~M5/M6~~ | **Implemented** — see §9 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
-| Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 10. Windows parity rule for contracts
+## 11. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

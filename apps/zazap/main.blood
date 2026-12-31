@@ -1,7 +1,7 @@
 /// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.1.002-12-30-2026"
+pub const VERSION: str = "0.1.003-12-31-2026"
 
 priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -33,6 +33,9 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  version                 show version")
     let _ = say("  login --mock [--pair-code]  deterministic local demo pairing (no network)")
     let _ = say("  login --live            live transport smoke gated by ZA_LIVE=1")
+    let _ = say("  send --to JID --text TEXT  encrypt one 1:1 text into the outbox")
+    let _ = say("  watch --wire-file PATH  dispatch one inbound wire frame (message or receipt)")
+    let _ = say("  bench --dir PATH [--iterations N]  run deterministic mock message benchmark")
     let _ = say("  status                  show persisted link status")
     let _ = say("  logout                  wipe persisted credentials and sessions")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
@@ -97,6 +100,99 @@ priv fn client_error_name(k: waclient.ClientErrorKind) -> str {
     }
 }
 
+priv fn now_s() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+priv fn cmd_send(db_path: str, to: str, text: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if to.is_empty() || text.is_empty() {
+        let _ = say("send: --to JID and --text TEXT are required")
+        return 2u8
+    }
+    let sent = try {
+        waclient.send_text(db_path, to, text, now_s())?
+    } catch {
+        e => {
+            let _ = say("send: failed (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    let mode = if sent.prekey { "pkmsg" } else { "msg" }
+    let _ = say("send: queued wire_id=${sent.wire_id} kind=${mode} status=${sent.status} bytes=${sent.wire_bytes.len()}")
+    0u8
+}
+
+priv fn cmd_watch(db_path: str, wire_file: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if wire_file.is_empty() {
+        let _ = say("watch: --wire-file PATH is required (live watch requires real companion pairing; see docs/BETA.md)")
+        return 2u8
+    }
+    let bytes = try {
+        std.sys.Fs.read(wire_file)?
+    } catch {
+        std.sys.IoError { .. } => {
+            let _ = say("watch: failed to read wire file")
+            return 1u8
+        }
+    }
+    let ev = try {
+        waclient.receive_wire_default(db_path, bytes, now_s())?
+    } catch {
+        e => {
+            let _ = say("watch: failed (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    match ev {
+        waclient.InboundEvent.Message(m) => {
+            let _ = say("watch: message id=${m.wire_id} from=${m.from} text=${m.text}")
+        }
+        waclient.InboundEvent.Receipt(r) => {
+            let _ = say("watch: receipt id=${r.wire_id} status=${r.status} updated=${r.updated}")
+        }
+    }
+    0u8
+}
+
+priv fn cmd_bench(dir: str, iterations: u32) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if dir.is_empty() {
+        let _ = say("bench: --dir PATH is required")
+        return 2u8
+    }
+    let alice_db = std.path.join(dir, "alice.db")
+    let bob_db = std.path.join(dir, "bob.db")
+    let alice_profile = waclient.AccountProfile { jid: "5511999999999:12@s.whatsapp.net", lid: "111@lid", platform: "linux", push_name: "Bench Alice" }
+    let bob_profile = waclient.AccountProfile { jid: "5511888888888:9@s.whatsapp.net", lid: "222@lid", platform: "linux", push_name: "Bench Bob" }
+    let ts = 1_700_000_000i64
+    let seed_a = fixed32(0x11u8)
+    let seed_b = fixed32(0x22u8)
+    let server_seed = fixed32(0x33u8)
+    let _ = try { waclient.mock_pair_qr(alice_db, seed_a, server_seed, "REF-A", alice_profile, ts)? } catch { e => { let _ = say("bench: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let _ = try { waclient.mock_pair_qr(bob_db, seed_b, server_seed, "REF-B", bob_profile, ts)? } catch { e => { let _ = say("bench: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let bob_creds = try { waclient.generate_credentials(seed_b, ts)? } catch { e => { let _ = say("bench: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let bundle = waclient.bundle_from_credentials(bob_creds)
+    let _ = try { waclient.establish_session(alice_db, bob_profile.jid, bundle, fixed32(0x44u8), ts)? } catch { e => { let _ = say("bench: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let ratchet_seed = fixed32(0x55u8)
+    let start_ns = std.perf.now_ns()
+    let i = 0u32
+    while i < iterations {
+        let t = 1_700_000_100i64 + i.to_i64()
+        let text = "bench-${i}"
+        let sent = try { waclient.send_text(alice_db, bob_profile.jid, text, t)? } catch { e => { let _ = say("bench: send failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let got = try { waclient.receive_wire(bob_db, sent.wire_bytes, ratchet_seed, t)? } catch { e => { let _ = say("bench: recv failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let receipt = try { waclient.make_receipt_node(waclient.ReceiptSpec { wire_id: sent.wire_id.clone(), from_jid: bob_profile.jid.clone(), to_jid: alice_profile.jid.clone(), kind: "delivered" })? } catch { e => { let _ = say("bench: receipt failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.receive_wire(alice_db, receipt, ratchet_seed, t)? } catch { e => { let _ = say("bench: receipt recv failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = got
+        i += 1u32
+    }
+    let elapsed_ns = std.perf.now_ns() - start_ns
+    let elapsed_ms = elapsed_ns.to_f64() / 1_000_000.0
+    let avg_ms = elapsed_ms / std.num.max<f64>(1.0, iterations.to_f64())
+    let rss = std.perf.rss_bytes() ?? 0u64
+    let _ = say("{\"kind\":\"zazap_m6_mock_roundtrip\",\"iterations\":${iterations},\"elapsed_ms\":${elapsed_ms},\"avg_ms\":${avg_ms},\"rss_mib\":${rss.to_f64() / 1_048_576.0}}")
+    0u8
+}
+
 priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let status = try {
         waclient.link_status(db_path)?
@@ -132,7 +228,7 @@ priv fn cmd_logout(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0u8
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     let db_path = default_db_path()
     let cmd = ""
@@ -140,11 +236,41 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let code_mode = false
     let live = false
     let help = false
+    let to = ""
+    let text = ""
+    let wire_file = ""
+    let bench_dir = ""
+    let iterations = 200u32
     let i = 0u64
     while i < args.len() {
         let a = args[i]
         if a == "--db" && i + 1u64 < args.len() {
             db_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--to" && i + 1u64 < args.len() {
+            to = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--text" && i + 1u64 < args.len() {
+            text = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--wire-file" && i + 1u64 < args.len() {
+            wire_file = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--dir" && i + 1u64 < args.len() {
+            bench_dir = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--iterations" && i + 1u64 < args.len() {
+            iterations = (std.num.parse_u32(args[i + 1u64]) ?? 200u32)
             i += 2u64
             continue
         }
@@ -165,6 +291,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 0u8
     }
     if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
+    if cmd == "send" { return cmd_send(db_path, to, text) }
+    if cmd == "watch" { return cmd_watch(db_path, wire_file) }
+    if cmd == "bench" { return cmd_bench(bench_dir, iterations) }
     if cmd == "status" { return cmd_status(db_path) }
     if cmd == "logout" { return cmd_logout(db_path) }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")

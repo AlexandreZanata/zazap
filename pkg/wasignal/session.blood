@@ -259,3 +259,6 @@ pub fn Session.decrypt(mut s: Session, data: [u8]) -> Vec<u8> fails { SignalErro
     s.receiver_chains.push(updated_chain)
     plaintext
 }
+
+pub fn Session.has_pending_prekey(s: Session) -> bool { s.has_pending_prekey }
+pub fn Session.clear_pending_prekey(mut s: Session) { s.has_pending_prekey = false }

@@ -1,0 +1,315 @@
+/// M6 messaging tests: wire mapping, 1:1 Signal exchange, receipts, outbox retry and tamper.
+namespace waclient
+
+priv fn seedn(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v }
+    out
+}
+
+priv fn expected_retry_state(s: RetryState, e: RetryEvent) -> Option<RetryState> {
+    match s {
+        RetryState.Connected => match e {
+            RetryEvent.AttemptFail => .Some(RetryState.TransientFailure),
+            RetryEvent.Logout => .Some(RetryState.LoggedOut),
+            _ => .None,
+        },
+        RetryState.TransientFailure => match e {
+            RetryEvent.AttemptFail => .Some(RetryState.RetryScheduled),
+            RetryEvent.AttemptSuccess | RetryEvent.Cancel => .Some(RetryState.Connected),
+            RetryEvent.Logout => .Some(RetryState.LoggedOut),
+            _ => .None,
+        },
+        RetryState.RetryScheduled => match e {
+            RetryEvent.TimerFired | RetryEvent.AttemptSuccess | RetryEvent.Cancel => .Some(RetryState.Connected),
+            RetryEvent.AttemptFail => .Some(RetryState.Exhausted),
+            RetryEvent.Logout => .Some(RetryState.LoggedOut),
+            _ => .None,
+        },
+        RetryState.Exhausted => match e {
+            RetryEvent.Reset => .Some(RetryState.Connected),
+            RetryEvent.Logout => .Some(RetryState.LoggedOut),
+            _ => .None,
+        },
+        RetryState.LoggedOut => match e {
+            RetryEvent.Reset => .Some(RetryState.Connected),
+            _ => .None,
+        },
+    }
+}
+
+test "reconnect/retry contract covers all 30 state-event pairs" {
+    let states = all_retry_states()
+    let events = all_retry_events()
+    assert states.len() == 5u64 && events.len() == 6u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in states {
+        for ev in events {
+            let want = expected_retry_state(st, ev)
+            match retry_state_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; invalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; valid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert states.len() * events.len() == 30u64
+    assert valid == 14u64 && invalid == 16u64
+    assert retry_state_step(RetryState.LoggedOut, RetryEvent.Reset) is .Ok(RetryState.Connected)
+}
+
+test "waproto public message envelope and SignalMessage wire mapping round-trip" {
+    let msg = waproto.Message { conversation: .Some("olá"), extended_text_message: .None }
+    let encoded = waproto.encode_message(msg)?
+    let decoded = waproto.decode_message(encoded)?
+    assert decoded.conversation is .Some(v) && v == "olá"
+    let sig = waproto.SignalMessage {
+        ratchet_key: .Some([1u8, 2u8, 3u8]),
+        counter: .Some(7u32),
+        previous_counter: .Some(2u32),
+        ciphertext: .Some([9u8, 8u8]),
+    }
+    let sig_bytes = waproto.encode_signal_message(sig)?
+    let sig_dec = waproto.decode_signal_message(sig_bytes)?
+    match sig_dec.counter {
+        .Some(c) => assert c == 7u32,
+        .None => assert false,
+    }
+    match sig_dec.ciphertext {
+        .Some(c) => assert c.len() == 2u64 && c[0] == 9u8,
+        .None => assert false,
+    }
+}
+
+priv fn extract_enc(wire: [u8]) -> (str, Vec<u8>) fails { ClientError } {
+    let node = try { wabinary.decode_node(wire)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } } }
+    let children = match node.content {
+        wabinary.NodeContent.Children(c) => c,
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    for child in children {
+        if child.tag == "enc" {
+            let kind = attr_of(child, "type")
+            match child.content {
+                wabinary.NodeContent.Bytes(data) => {
+                    let out: Vec<u8> = []
+                    out.push_bytes(data)
+                    return (kind, out)
+                }
+                _ => {}
+            }
+        }
+    }
+    fail ClientError { kind: ClientErrorKind.Protocol }
+}
+
+test "1:1 text send/receive: prekey bootstrap, normal reply, receipts, outbox ack, tamper atomicity" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_m6_")?
+        defer std.r#test.TempDir.close(move td)?
+        let alice_db = std.path.join(td.path(), "alice.db")
+        let bob_db = std.path.join(td.path(), "bob.db")
+        let alice_profile = AccountProfile { jid: "5511999999999:12@s.whatsapp.net", lid: "111@lid", platform: "linux", push_name: "Alice" }
+        let bob_profile = AccountProfile { jid: "5511888888888:9@s.whatsapp.net", lid: "222@lid", platform: "linux", push_name: "Bob" }
+        let ts = 1_700_000_000i64
+        let seed_a = seedn(0x11u8)
+        let seed_b = seedn(0x22u8)
+        let server_seed = seedn(0x33u8)
+        let _ = mock_pair_qr(alice_db, seed_a, server_seed, "REF-A", alice_profile, ts)?
+        let _ = mock_pair_qr(bob_db, seed_b, server_seed, "REF-B", bob_profile, ts)?
+        let alice_creds = generate_credentials(seed_a, ts)?
+        let bob_creds = generate_credentials(seed_b, ts)?
+        let bundle = bundle_from_credentials(bob_creds)
+        let msg_seed = seedn(0x44u8)
+        let ratchet_seed = seedn(0x55u8)
+        establish_session(alice_db, bob_profile.jid, bundle, msg_seed, ts)?
+
+        // Bad bundle signature is rejected before touching sessions.
+        let mut_bundle = bundle
+        mut_bundle.signed_pre_key_signature[0] ^= 1u8
+        let err_bundle = try { establish_session(alice_db, bob_profile.jid, mut_bundle, msg_seed, ts)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_bundle is ClientErrorKind.Crypto
+
+        let sent = send_text(alice_db, bob_profile.jid, "Olá Bob", 1_700_000_100i64)?
+        assert sent.prekey && sent.status == "pending"
+        let (kind, cipher) = extract_enc(sent.wire_bytes)?
+        assert kind == "pkmsg"
+        assert cipher[0] == 0x33u8
+        let pre = waproto.decode_pre_key_signal_message(cipher[1..cipher.len()])?
+        match pre.registration_id {
+            .Some(v) => assert v == alice_creds.registration_id,
+            .None => assert false,
+        }
+        match pre.base_key {
+            .Some(k) => assert k.len() == 33u64,
+            .None => assert false,
+        }
+        match pre.identity_key {
+            .Some(k) => assert k.len() == 33u64,
+            .None => assert false,
+        }
+        assert pre.message is .Some(_)
+
+        let event = receive_wire(bob_db, sent.wire_bytes, ratchet_seed, 1_700_000_100i64)?
+        match event {
+            InboundEvent.Message(msg) => {
+                assert msg.text == "Olá Bob"
+                assert msg.from == alice_profile.jid
+            }
+            _ => assert false,
+        }
+        let bstore = wastore.Store.open(bob_db)?
+        defer wastore.Store.close(move bstore)
+        assert wastore.Store.prekey_count(mut bstore)? == 0u64
+        let bob_msgs = wastore.Store.load_messages(mut bstore, alice_profile.jid)?
+        assert bob_msgs.len() == 1u64 && bob_msgs[0u64].from_me == false && bob_msgs[0u64].status == "received"
+        assert bob_msgs[0u64].wire_id == sent.wire_id
+
+        // Delivery receipt updates Alice outbound message and removes its outbox entry.
+        let receipt = make_receipt_node(ReceiptSpec { wire_id: sent.wire_id.clone(), from_jid: bob_profile.jid.clone(), to_jid: alice_profile.jid.clone(), kind: "delivered" })?
+        match receive_wire(alice_db, receipt, ratchet_seed, 1_700_000_101i64)? {
+            InboundEvent.Receipt(r) => { assert r.updated && r.status == "delivered" && r.wire_id == sent.wire_id }
+            _ => assert false,
+        }
+        let astore = wastore.Store.open(alice_db)?
+        defer wastore.Store.close(move astore)
+        let alice_msgs = wastore.Store.load_messages(mut astore, bob_profile.jid)?
+        assert alice_msgs[0u64].status == "delivered" && alice_msgs[0u64].from_me
+        assert wastore.Store.next_outbox(mut astore)? is .None
+
+        // Bob replies on the established session (normal msg, no prekey) and Alice sends read receipt.
+        let reply = send_text(bob_db, alice_profile.jid, "Oi Alice", 1_700_000_102i64)?
+        assert !reply.prekey
+        let (rkind, _rcipher) = extract_enc(reply.wire_bytes)?
+        assert rkind == "msg"
+        match receive_wire(alice_db, reply.wire_bytes, ratchet_seed, 1_700_000_102i64)? {
+            InboundEvent.Message(m) => assert m.text == "Oi Alice" && m.from == bob_profile.jid,
+            _ => assert false,
+        }
+        let read_receipt = make_receipt_node(ReceiptSpec { wire_id: reply.wire_id.clone(), from_jid: alice_profile.jid.clone(), to_jid: bob_profile.jid.clone(), kind: "read" })?
+        match receive_wire(bob_db, read_receipt, ratchet_seed, 1_700_000_103i64)? {
+            InboundEvent.Receipt(r) => assert r.updated && r.status == "read",
+            _ => assert false,
+        }
+        let bob_msgs2 = wastore.Store.load_messages(mut bstore, alice_profile.jid)?
+        assert bob_msgs2.len() == 2u64
+        assert bob_msgs2[1u64].status == "read"
+
+        // Tampered ciphertext fails without corrupting stored messages/session; valid retry still opens.
+        let second = send_text(alice_db, bob_profile.jid, "segunda", 1_700_000_104i64)?
+        let bad = second.wire_bytes.clone()
+        bad[bad.len() - 1u64] ^= 1u8
+        let err_tamper = try { let _ = receive_wire(bob_db, bad, ratchet_seed, 1_700_000_104i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_tamper is ClientErrorKind.Crypto || err_tamper is ClientErrorKind.Protocol
+        let before = wastore.Store.load_messages(mut bstore, alice_profile.jid)?
+        assert before.len() == 2u64
+        match receive_wire(bob_db, second.wire_bytes, ratchet_seed, 1_700_000_104i64)? {
+            InboundEvent.Message(m) => assert m.text == "segunda",
+            _ => assert false,
+        }
+        let after = wastore.Store.load_messages(mut bstore, alice_profile.jid)?
+        assert after.len() == 3u64
+    }
+}
+
+test "outbox retry scheduling is bounded and delete-by-wire works" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_outbox_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "outbox.db")
+        let store = wastore.Store.open(db)?
+        defer wastore.Store.close(move store)
+        let _ = wastore.Store.enqueue_outbox_wire(mut store, "chat", [1u8, 2u8], 1000i64, "w-1")?
+        let policy = watransport.BackoffPolicy.default()
+        let item0 = match wastore.Store.next_outbox(mut store)? { .Some(i) => i, .None => { assert false; wastore.OutboxItem { id: 0u64, chat: "", payload: [], created_at: 0i64, attempts: 0u32, wire_id: "" } } }
+        assert item0.wire_id == "w-1" && item0.attempts == 0u32
+        assert outbox_due(item0, 1000i64, policy)
+        let a1 = wastore.Store.bump_outbox_attempt(mut store, item0.id)?
+        assert a1 == 1u32
+        let item1 = match wastore.Store.next_outbox(mut store)? { .Some(i) => i, .None => { assert false; item0 } }
+        assert !outbox_due(item1, 1999i64, policy)
+        assert outbox_due(item1, 2000i64, policy)
+        let attempts = 1u32
+        let it = item1
+        while attempts < policy.max_attempts {
+            let _ = wastore.Store.bump_outbox_attempt(mut store, item1.id)?
+            attempts += 1u32
+        }
+        let exhausted = match wastore.Store.next_outbox(mut store)? { .Some(i) => i, .None => it }
+        assert exhausted.attempts == policy.max_attempts
+        assert outbox_exhausted(exhausted, policy)
+        assert !outbox_due(exhausted, 9999999999i64, policy)
+        assert wastore.Store.delete_outbox_by_wire(mut store, "w-1")?
+        assert wastore.Store.next_outbox(mut store)? is .None
+    }
+}
+
+test "Noise-framed mock transport carries 1:1 message and delivery receipt" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_m6_noise_")?
+        defer std.r#test.TempDir.close(move td)?
+        let alice_db = std.path.join(td.path(), "alice.db")
+        let bob_db = std.path.join(td.path(), "bob.db")
+        let alice_profile = AccountProfile { jid: "5511999999999:12@s.whatsapp.net", lid: "111@lid", platform: "linux", push_name: "Alice" }
+        let bob_profile = AccountProfile { jid: "5511888888888:9@s.whatsapp.net", lid: "222@lid", platform: "linux", push_name: "Bob" }
+        let ts = 1_700_000_000i64
+        let seed_a = seedn(0x11u8)
+        let seed_b = seedn(0x22u8)
+        let server_seed = seedn(0x33u8)
+        let _ = mock_pair_qr(alice_db, seed_a, server_seed, "REF-A", alice_profile, ts)?
+        let _ = mock_pair_qr(bob_db, seed_b, server_seed, "REF-B", bob_profile, ts)?
+        let bob_creds = generate_credentials(seed_b, ts)?
+        let bundle = bundle_from_credentials(bob_creds)
+        let ratchet_seed = seedn(0x55u8)
+        establish_session(alice_db, bob_profile.jid, bundle, seedn(0x44u8), ts)?
+
+        let client_hs = wanoise.Handshake.new(wanoise.Role.Initiator, seedn(0x61u8), seedn(0x62u8), wanoise.WA_CONN_HEADER)?
+        let server_hs = wanoise.Handshake.new(wanoise.Role.Responder, seedn(0x63u8), seedn(0x64u8), wanoise.WA_CONN_HEADER)?
+        let m1 = wanoise.Handshake.write_message(mut client_hs, b"client-hello")?
+        let _ = wanoise.Handshake.read_message(mut server_hs, m1)?
+        let m2 = wanoise.Handshake.write_message(mut server_hs, b"server-hello")?
+        let _ = wanoise.Handshake.read_message(mut client_hs, m2)?
+        let m3 = wanoise.Handshake.write_message(mut client_hs, b"client-finish")?
+        let _ = wanoise.Handshake.read_message(mut server_hs, m3)?
+        let ct = wanoise.Handshake.into_transport(mut client_hs)?
+        let st = wanoise.Handshake.into_transport(mut server_hs)?
+
+        let mock_a = watransport.MockTransport.new()
+        let mock_b = watransport.MockTransport.new()
+        watransport.MockTransport.connect(mut mock_a, false)?
+        watransport.MockTransport.connect(mut mock_b, false)?
+
+        let sent = send_text(alice_db, bob_profile.jid, "via noise", 1_700_000_100i64)?
+        send_secure_wire(mut ct, mut mock_a, sent.wire_bytes)?
+        let sealed = match watransport.MockTransport.take_outbound(mut mock_a) {
+            .Some(f) => f,
+            .None => { assert false; Vec<u8>.new() }
+        }
+        watransport.MockTransport.push_inbound(mut mock_b, sealed)?
+        let opened = recv_secure_wire(mut st, mut mock_b)?
+        assert opened.len() == sent.wire_bytes.len()
+        match receive_wire(bob_db, opened, ratchet_seed, 1_700_000_100i64)? {
+            InboundEvent.Message(m) => assert m.text == "via noise" && m.wire_id == sent.wire_id,
+            _ => assert false,
+        }
+
+        let receipt = make_receipt_node(ReceiptSpec { wire_id: sent.wire_id, from_jid: bob_profile.jid, to_jid: alice_profile.jid, kind: "delivered" })?
+        send_secure_wire(mut st, mut mock_b, receipt)?
+        let sealed_ack = match watransport.MockTransport.take_outbound(mut mock_b) {
+            .Some(f) => f,
+            .None => { assert false; Vec<u8>.new() }
+        }
+        watransport.MockTransport.push_inbound(mut mock_a, sealed_ack)?
+        let opened_ack = recv_secure_wire(mut ct, mut mock_a)?
+        match receive_wire(alice_db, opened_ack, ratchet_seed, 1_700_000_101i64)? {
+            InboundEvent.Receipt(r) => assert r.updated && r.status == "delivered",
+            _ => assert false,
+        }
+    }
+}
