@@ -1,0 +1,463 @@
+/// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
+namespace wastore
+
+pub const SCHEMA_VERSION: u32 = 2u32
+
+@derive(Copy, Eq, Show)
+pub enum StoreErrorKind {
+    Io,
+    Migrate,
+    UnsupportedSchema,
+    Corrupt,
+    NotFound,
+    Constraint,
+    InvalidInput,
+}
+
+@derive(Copy, Eq, Show)
+pub struct StoreError {
+    pub kind: StoreErrorKind,
+}
+
+pub fn store_error(kind: StoreErrorKind) -> StoreError {
+    StoreError { kind }
+}
+
+pub struct AuthRecord {
+    pub jid: str,
+    pub lid: str,
+    pub registration_id: u32,
+    pub identity_public: Vec<u8>,
+    pub identity_private: Vec<u8>,
+    pub noise_public: Vec<u8>,
+    pub noise_private: Vec<u8>,
+    pub adv_secret: Vec<u8>,
+    pub signed_pre_key_id: u32,
+    pub signed_pre_key_public: Vec<u8>,
+    pub signed_pre_key_private: Vec<u8>,
+    pub signed_pre_key_signature: Vec<u8>,
+    pub signed_pre_key_timestamp: i64,
+    pub platform: str,
+    pub push_name: str,
+}
+
+pub struct StoredPreKey {
+    pub id: u32,
+    pub public_key: Vec<u8>,
+    pub private_key: Vec<u8>,
+    pub uploaded: bool,
+}
+
+pub struct StoredMessage {
+    pub id: u64,
+    pub chat: str,
+    pub sender: str,
+    pub from_me: bool,
+    pub timestamp: i64,
+    pub kind: str,
+    pub body: Vec<u8>,
+    pub status: str,
+}
+
+pub struct OutboxItem {
+    pub id: u64,
+    pub chat: str,
+    pub payload: Vec<u8>,
+    pub created_at: i64,
+    pub attempts: u32,
+}
+
+pub linear struct Store {
+    priv db: bsqlite.Database,
+}
+
+fn map_db_error(e: bsqlite.Error) -> StoreError {
+    match e {
+        bsqlite.Error.Constraint => StoreError { kind: StoreErrorKind.Constraint },
+        bsqlite.Error.NotFound => StoreError { kind: StoreErrorKind.NotFound },
+        bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader | bsqlite.Error.Truncated => StoreError { kind: StoreErrorKind.Corrupt },
+        bsqlite.Error.Unsupported => StoreError { kind: StoreErrorKind.UnsupportedSchema },
+        _ => StoreError { kind: StoreErrorKind.Io },
+    }
+}
+
+fn fail_db(e: bsqlite.Error) -> StoreError {
+    map_db_error(e)
+}
+
+fn ensure_parent(path: str) needs { std.sys.Fs } fails { StoreError } {
+    if std.path.parent_view(path) is .Some(pv) {
+        let parent = pv.to_owned()
+        if parent.len() > 0u64 && parent != "." && parent != "/" {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { _ => { fail StoreError { kind: StoreErrorKind.Io } } }
+        }
+    }
+}
+
+fn open_secure_db(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { StoreError } {
+    if path.is_empty() { fail StoreError { kind: StoreErrorKind.InvalidInput } }
+    ensure_parent(path)?
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => { fail StoreError { kind: StoreErrorKind.Io } } }
+    if !exists {
+        let fd = try {
+            std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o600u32)?
+        } catch {
+            _ => { fail StoreError { kind: StoreErrorKind.Io } }
+        }
+        try { std.sys.Fs.close(fd)? } catch { _ => { fail StoreError { kind: StoreErrorKind.Io } } }
+    }
+    try {
+        bsqlite.Database.open_writer(path, "")?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+}
+
+fn exec_sql(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        let _ = bsqlite.Database.exec(mut db, sql)?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+}
+
+fn exec_params(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> i64 needs { std.sys.Fs } fails { StoreError } {
+    try {
+        bsqlite.Database.exec_params(mut db, sql, params)?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+}
+
+fn query_params(mut db: bsqlite.Database, sql: str, params: [bsqlite.OwnedVal]) -> bsqlite.RowSet needs { std.sys.Fs } fails { StoreError } {
+    try {
+        bsqlite.Database.query_params(mut db, sql, params)?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+}
+
+fn cell_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 fails { StoreError } {
+    match bsqlite.RowSet.cell(rs, row, col) {
+        .Some(v) => match v {
+            .Int(n) => n,
+            _ => { fail StoreError { kind: StoreErrorKind.Corrupt } }
+        },
+        .None => { fail StoreError { kind: StoreErrorKind.Corrupt } }
+    }
+}
+
+fn cell_u64(rs: bsqlite.RowSet, row: u64, col: u64) -> u64 fails { StoreError } {
+    let n = cell_i64(rs, row, col)?
+    if n < 0i64 { fail StoreError { kind: StoreErrorKind.Corrupt } }
+    n.to_u64()
+}
+
+fn cell_text(rs: bsqlite.RowSet, row: u64, col: u64) -> str fails { StoreError } {
+    match bsqlite.RowSet.cell(rs, row, col) {
+        .Some(v) => match v {
+            .Text(b) => {
+                try { std.bytes.to_str(b)? } catch { _ => { fail StoreError { kind: StoreErrorKind.Corrupt } } }
+            },
+            _ => { fail StoreError { kind: StoreErrorKind.Corrupt } }
+        },
+        .None => { fail StoreError { kind: StoreErrorKind.Corrupt } }
+    }
+}
+
+fn cell_blob(rs: bsqlite.RowSet, row: u64, col: u64) -> Vec<u8> fails { StoreError } {
+    match bsqlite.RowSet.cell(rs, row, col) {
+        .Some(v) => match v {
+            .Blob(b) => {
+                let out: Vec<u8> = []
+                out.push_bytes(b)
+                out
+            },
+            .Text(b) => {
+                let out: Vec<u8> = []
+                out.push_bytes(b)
+                out
+            },
+            _ => { fail StoreError { kind: StoreErrorKind.Corrupt } }
+        },
+        .None => { fail StoreError { kind: StoreErrorKind.Corrupt } }
+    }
+}
+
+fn schema_version(mut db: bsqlite.Database) -> u32 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut db, "SELECT value FROM meta WHERE key = 'schema_version'", [])?
+    if rs.len() == 0u64 { return 0u32 }
+    let s = cell_text(rs, 0u64, 0u64)?
+    let parsed = try { std.num.parse_u32(s)? } catch {
+        std.Malformed { .. } => 0u32,
+        std.Overflow { .. } => 0u32,
+    }
+    parsed
+}
+
+fn set_schema_version(mut db: bsqlite.Database, version: u32) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut db, "INSERT OR REPLACE INTO meta(key, value) VALUES('schema_version', ?)", [bsqlite.OwnedVal.text("${version}")])?
+}
+
+fn migration_sql(version: u32) -> str {
+    if version == 1u32 {
+        return "CREATE TABLE auth(jid TEXT PRIMARY KEY, lid TEXT NOT NULL, registration_id INTEGER NOT NULL, identity_public BLOB NOT NULL, identity_private BLOB NOT NULL, noise_public BLOB NOT NULL, noise_private BLOB NOT NULL, adv_secret BLOB NOT NULL, signed_pre_key_id INTEGER NOT NULL, signed_pre_key_public BLOB NOT NULL, signed_pre_key_private BLOB NOT NULL, signed_pre_key_signature BLOB NOT NULL, signed_pre_key_timestamp INTEGER NOT NULL, platform TEXT NOT NULL, push_name TEXT NOT NULL); CREATE TABLE prekeys(id INTEGER PRIMARY KEY, public_key BLOB NOT NULL, private_key BLOB NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0); CREATE TABLE sessions(address TEXT PRIMARY KEY, session_blob BLOB NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, sender TEXT NOT NULL, from_me INTEGER NOT NULL, timestamp INTEGER NOT NULL, kind TEXT NOT NULL, body BLOB NOT NULL, status TEXT NOT NULL); CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, payload BLOB NOT NULL, created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);"
+    }
+    if version == 2u32 {
+        return "CREATE INDEX messages_chat_ts ON messages(chat, timestamp); CREATE INDEX outbox_chat ON outbox(chat); CREATE INDEX sessions_updated ON sessions(updated_at);"
+    }
+    ""
+}
+
+fn migrate(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    exec_sql(mut s.db, "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")?
+    let from = schema_version(mut s.db)?
+    if from > SCHEMA_VERSION { fail StoreError { kind: StoreErrorKind.UnsupportedSchema } }
+    if from == SCHEMA_VERSION { return () }
+    exec_sql(mut s.db, "BEGIN IMMEDIATE")?
+    let ok = false
+    defer {
+        if !ok {
+            let _ = try { bsqlite.Database.exec(mut s.db, "ROLLBACK")?; true } catch { e => { let _ = e; false } }
+        }
+    }
+    let v = from
+    while v < SCHEMA_VERSION {
+        let next = v + 1u32
+        let applied = try {
+            exec_sql(mut s.db, migration_sql(next))?
+            set_schema_version(mut s.db, next)?
+            true
+        } catch {
+            StoreError { .. } => false
+        }
+        if !applied {
+            fail StoreError { kind: StoreErrorKind.Migrate }
+        }
+        v = next
+    }
+    try {
+        let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+    ok = true
+}
+
+/// Open (creating if needed) a private SQLite store and apply pending migrations atomically.
+pub fn Store.open(path: str) -> Store needs { std.sys.Fs } fails { StoreError } {
+    let db = open_secure_db(path)?
+    let store = Store { db }
+    let err = StoreError { kind: StoreErrorKind.InvalidInput }
+    let failed = false
+    try {
+        migrate(mut store)?
+    } catch {
+        e => { err = e; failed = true }
+    }
+    if failed {
+        Store.close(move store)
+        fail err
+    }
+    store
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { db } = s
+    bsqlite.Database.close(move db)
+}
+
+pub fn Store.schema_version(mut s: Store) -> u32 needs { std.sys.Fs } fails { StoreError } {
+    schema_version(mut s.db)?
+}
+
+fn now_unix_s() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1_000_000_000i64
+}
+
+/// Atomically persist the account identity and its initial signed prekey.
+pub fn Store.save_auth(mut s: Store, auth: AuthRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO auth(jid, lid, registration_id, identity_public, identity_private, noise_public, noise_private, adv_secret, signed_pre_key_id, signed_pre_key_public, signed_pre_key_private, signed_pre_key_signature, signed_pre_key_timestamp, platform, push_name) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(auth.jid),
+        bsqlite.OwnedVal.text(auth.lid),
+        bsqlite.OwnedVal.Int(auth.registration_id.to_i64()),
+        bsqlite.OwnedVal.blob(auth.identity_public),
+        bsqlite.OwnedVal.blob(auth.identity_private),
+        bsqlite.OwnedVal.blob(auth.noise_public),
+        bsqlite.OwnedVal.blob(auth.noise_private),
+        bsqlite.OwnedVal.blob(auth.adv_secret),
+        bsqlite.OwnedVal.Int(auth.signed_pre_key_id.to_i64()),
+        bsqlite.OwnedVal.blob(auth.signed_pre_key_public),
+        bsqlite.OwnedVal.blob(auth.signed_pre_key_private),
+        bsqlite.OwnedVal.blob(auth.signed_pre_key_signature),
+        bsqlite.OwnedVal.Int(auth.signed_pre_key_timestamp),
+        bsqlite.OwnedVal.text(auth.platform),
+        bsqlite.OwnedVal.text(auth.push_name),
+    ])?
+}
+
+pub fn Store.load_auth(mut s: Store) -> Option<AuthRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, lid, registration_id, identity_public, identity_private, noise_public, noise_private, adv_secret, signed_pre_key_id, signed_pre_key_public, signed_pre_key_private, signed_pre_key_signature, signed_pre_key_timestamp, platform, push_name FROM auth LIMIT 1", [])?
+    if rs.len() == 0u64 { return .None }
+    .Some(AuthRecord {
+        jid: cell_text(rs, 0u64, 0u64)?,
+        lid: cell_text(rs, 0u64, 1u64)?,
+        registration_id: cell_u64(rs, 0u64, 2u64)?.to_u32(),
+        identity_public: cell_blob(rs, 0u64, 3u64)?,
+        identity_private: cell_blob(rs, 0u64, 4u64)?,
+        noise_public: cell_blob(rs, 0u64, 5u64)?,
+        noise_private: cell_blob(rs, 0u64, 6u64)?,
+        adv_secret: cell_blob(rs, 0u64, 7u64)?,
+        signed_pre_key_id: cell_u64(rs, 0u64, 8u64)?.to_u32(),
+        signed_pre_key_public: cell_blob(rs, 0u64, 9u64)?,
+        signed_pre_key_private: cell_blob(rs, 0u64, 10u64)?,
+        signed_pre_key_signature: cell_blob(rs, 0u64, 11u64)?,
+        signed_pre_key_timestamp: cell_i64(rs, 0u64, 12u64)?,
+        platform: cell_text(rs, 0u64, 13u64)?,
+        push_name: cell_text(rs, 0u64, 14u64)?,
+    })
+}
+
+pub fn Store.clear_auth(mut s: Store) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "DELETE FROM auth", [])?
+}
+
+pub fn Store.put_prekey(mut s: Store, rec: StoredPreKey) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO prekeys(id, public_key, private_key, uploaded) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.Int(rec.id.to_i64()),
+        bsqlite.OwnedVal.blob(rec.public_key),
+        bsqlite.OwnedVal.blob(rec.private_key),
+        bsqlite.OwnedVal.Int(if rec.uploaded { 1i64 } else { 0i64 }),
+    ])?
+}
+
+pub fn Store.load_prekey(mut s: Store, id: u32) -> Option<StoredPreKey> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, public_key, private_key, uploaded FROM prekeys WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    if rs.len() == 0u64 { return .None }
+    .Some(StoredPreKey {
+        id: cell_u64(rs, 0u64, 0u64)?.to_u32(),
+        public_key: cell_blob(rs, 0u64, 1u64)?,
+        private_key: cell_blob(rs, 0u64, 2u64)?,
+        uploaded: cell_i64(rs, 0u64, 3u64)? != 0i64,
+    })
+}
+
+pub fn Store.remove_prekey(mut s: Store, id: u32) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM prekeys WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    changed > 0i64
+}
+
+pub fn Store.prekey_count(mut s: Store) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM prekeys", [])?
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.put_session(mut s: Store, address: str, blob: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO sessions(address, session_blob, updated_at) VALUES(?, ?, ?)", [
+        bsqlite.OwnedVal.text(address),
+        bsqlite.OwnedVal.blob(blob),
+        bsqlite.OwnedVal.Int(now_unix_s()),
+    ])?
+}
+
+pub fn Store.load_session(mut s: Store, address: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT session_blob FROM sessions WHERE address = ?", [bsqlite.OwnedVal.text(address)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(cell_blob(rs, 0u64, 0u64)?)
+}
+
+pub fn Store.delete_session(mut s: Store, address: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM sessions WHERE address = ?", [bsqlite.OwnedVal.text(address)])?
+    changed > 0i64
+}
+
+pub fn Store.insert_message(mut s: Store, chat: str, sender: str, from_me: bool, timestamp: i64, kind: str, body: [u8], status: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT INTO messages(chat, sender, from_me, timestamp, kind, body, status) VALUES(?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(chat),
+        bsqlite.OwnedVal.text(sender),
+        bsqlite.OwnedVal.Int(if from_me { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(timestamp),
+        bsqlite.OwnedVal.text(kind),
+        bsqlite.OwnedVal.blob(body),
+        bsqlite.OwnedVal.text(status),
+    ])?
+    let rs = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.load_messages(mut s: Store, chat: str) -> Vec<StoredMessage> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, chat, sender, from_me, timestamp, kind, body, status FROM messages WHERE chat = ? ORDER BY timestamp, id", [bsqlite.OwnedVal.text(chat)])?
+    let out: Vec<StoredMessage> = []
+    for i in 0..rs.len() {
+        out.push(StoredMessage {
+            id: cell_u64(rs, i, 0u64)?,
+            chat: cell_text(rs, i, 1u64)?,
+            sender: cell_text(rs, i, 2u64)?,
+            from_me: cell_i64(rs, i, 3u64)? != 0i64,
+            timestamp: cell_i64(rs, i, 4u64)?,
+            kind: cell_text(rs, i, 5u64)?,
+            body: cell_blob(rs, i, 6u64)?,
+            status: cell_text(rs, i, 7u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.update_message_status(mut s: Store, id: u64, status: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE messages SET status = ? WHERE id = ?", [
+        bsqlite.OwnedVal.text(status),
+        bsqlite.OwnedVal.Int(id.to_i64()),
+    ])?
+    changed > 0i64
+}
+
+pub fn Store.enqueue_outbox(mut s: Store, chat: str, payload: [u8], created_at: i64) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT INTO outbox(chat, payload, created_at, attempts) VALUES(?, ?, ?, 0)", [
+        bsqlite.OwnedVal.text(chat),
+        bsqlite.OwnedVal.blob(payload),
+        bsqlite.OwnedVal.Int(created_at),
+    ])?
+    let rs = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.next_outbox(mut s: Store) -> Option<OutboxItem> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, chat, payload, created_at, attempts FROM outbox ORDER BY id LIMIT 1", [])?
+    if rs.len() == 0u64 { return .None }
+    .Some(OutboxItem {
+        id: cell_u64(rs, 0u64, 0u64)?,
+        chat: cell_text(rs, 0u64, 1u64)?,
+        payload: cell_blob(rs, 0u64, 2u64)?,
+        created_at: cell_i64(rs, 0u64, 3u64)?,
+        attempts: cell_u64(rs, 0u64, 4u64)?.to_u32(),
+    })
+}
+
+pub fn Store.delete_outbox(mut s: Store, id: u64) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM outbox WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    changed > 0i64
+}
+
+/// Persist an auth record and initial prekeys atomically; either both commit or neither does.
+pub fn Store.register_auth_atomic(mut s: Store, auth: AuthRecord, move prekeys: Vec<StoredPreKey>) needs { std.sys.Fs } fails { StoreError } {
+    exec_sql(mut s.db, "BEGIN IMMEDIATE")?
+    let done = false
+    defer {
+        if !done {
+            let _ = try { bsqlite.Database.exec(mut s.db, "ROLLBACK")?; true } catch { e => { let _ = e; false } }
+        }
+    }
+    Store.save_auth(mut s, auth)?
+    for pk in prekeys {
+        if pk.public_key.is_empty() || pk.private_key.is_empty() {
+            fail StoreError { kind: StoreErrorKind.InvalidInput }
+        }
+        Store.put_prekey(mut s, pk)?
+    }
+    try {
+        let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
+    } catch {
+        e => { fail map_db_error(e) }
+    }
+    done = true
+}

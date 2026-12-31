@@ -1,0 +1,261 @@
+/// X3DH session establishment and Double Ratchet state machine (classic Signal v3 suite).
+namespace wasignal
+
+pub struct SkippedKey {
+    pub counter: u32,
+    pub keys: MessageKeys,
+}
+
+pub struct ReceiverChain {
+    pub ratchet_key: [u8; 32],
+    pub chain_key: [u8; 32],
+    pub index: u32,
+    pub skipped: Vec<SkippedKey>,
+}
+
+pub struct Session {
+    pub local_identity: [u8; 32],
+    pub remote_identity: [u8; 32],
+    pub root_key: [u8; 32],
+    pub sender_ratchet_private: [u8; 32],
+    pub sender_ratchet_public: [u8; 32],
+    pub sender_chain_key: [u8; 32],
+    pub sender_chain_index: u32,
+    pub previous_counter: u32,
+    pub receiver_chains: Vec<ReceiverChain>,
+    pub seed: [u8; 32],
+    pub seed_counter: u32,
+    pub remote_registration_id: u32,
+    pub has_pending_prekey: bool,
+    pub pending_base_key: [u8; 32],
+    pub pending_identity_key: [u8; 32],
+    pub pending_registration_id: u32,
+    pub pending_signed_pre_key_id: u32,
+    pub pending_pre_key_id: u32,
+    pub pending_has_pre_key_id: bool,
+}
+
+fn clone_keys(k: MessageKeys) -> MessageKeys {
+    MessageKeys {
+        cipher_key: k.cipher_key,
+        mac_key: k.mac_key,
+        iv: k.iv,
+        counter: k.counter,
+    }
+}
+
+fn clone_chain(c: ReceiverChain) -> ReceiverChain {
+    let skipped: Vec<SkippedKey> = []
+    for i in 0..c.skipped.len() {
+        let sk = c.skipped[i]
+        skipped.push(SkippedKey { counter: sk.counter, keys: clone_keys(sk.keys) })
+    }
+    ReceiverChain { ratchet_key: c.ratchet_key, chain_key: c.chain_key, index: c.index, skipped }
+}
+
+/// Establish the initiator side from an authenticated pre-key bundle. Randomness is the
+/// explicit 32-byte `seed`; base/identity keys are injected by the caller.
+pub fn Session.initiator(our_identity: KeyPair, their_identity_public: [u8; 32], their_signed_prekey_public: [u8; 32], their_one_time_public: Option<[u8; 32]>, base_private: [u8; 32], seed: [u8; 32], signed_pre_key_id: u32, pre_key_id: Option<u32>, local_registration_id: u32, remote_registration_id: u32) -> Session fails { SignalError } {
+    let derived = x3dh_initiator_secret(our_identity.private, base_private, their_identity_public, their_signed_prekey_public, their_one_time_public)?
+    let sender_kp = derive_ratchet_key(seed, 0u32)
+    let sending = root_create_chain(derived.root_key, their_signed_prekey_public, sender_kp.private)?
+    let receivers: Vec<ReceiverChain> = []
+    receivers.push(ReceiverChain {
+        ratchet_key: their_signed_prekey_public,
+        chain_key: derived.chain_key,
+        index: 0u32,
+        skipped: [],
+    })
+    let has_prekey = false
+    let prekey_id = 0u32
+    match pre_key_id {
+        .Some(v) => { has_prekey = true; prekey_id = v }
+        .None => {}
+    }
+    Session {
+        local_identity: our_identity.public,
+        remote_identity: their_identity_public,
+        root_key: sending.root_key,
+        sender_ratchet_private: sender_kp.private,
+        sender_ratchet_public: sender_kp.public,
+        sender_chain_key: sending.chain_key,
+        sender_chain_index: 0u32,
+        previous_counter: 0u32,
+        receiver_chains: receivers,
+        seed,
+        seed_counter: 1u32,
+        remote_registration_id,
+        has_pending_prekey: true,
+        pending_base_key: std.crypto.x25519_public(base_private),
+        pending_identity_key: our_identity.public,
+        pending_registration_id: local_registration_id,
+        pending_signed_pre_key_id: signed_pre_key_id,
+        pending_pre_key_id: prekey_id,
+        pending_has_pre_key_id: has_prekey,
+    }
+}
+
+pub fn Session.encrypt(mut s: Session, plaintext: [u8]) -> Vec<u8> fails { SignalError } {
+    let ck = s.sender_chain_key
+    let counter = s.sender_chain_index
+    let keys = chain_message_keys(ck, counter)?
+    s.sender_chain_key = chain_next(ck)
+    s.sender_chain_index = counter + 1u32
+    encrypt_signal(plaintext, keys, s.sender_ratchet_public, counter, s.previous_counter, s.local_identity, s.remote_identity)?
+}
+
+/// Encrypt and wrap in a PreKeySignalMessage while the session is still pending.
+pub fn Session.encrypt_prekey(mut s: Session, plaintext: [u8]) -> Vec<u8> fails { SignalError } {
+    if !s.has_pending_prekey { fail SignalError { kind: SignalErrorKind.InvalidState } }
+    let inner = Session.encrypt(mut s, plaintext)?
+    let pk: Option<u32> = if s.pending_has_pre_key_id { .Some(s.pending_pre_key_id) } else { .None }
+    encode_prekey(s.pending_base_key, s.pending_identity_key, inner, s.pending_registration_id, pk, s.pending_signed_pre_key_id)
+}
+
+/// Accept an incoming PreKeySignalMessage, derive the recipient session and decrypt its inner
+/// message exactly once. Pre-keys are not consumed here; the caller removes them only on success.
+pub fn Session.accept(our_identity: KeyPair, our_signed_prekey: SignedPreKeyRecord, our_one_time: Option<PreKeyRecord>, seed: [u8; 32], prekey_bytes: [u8]) -> (Session, Vec<u8>) fails { SignalError } {
+    let parsed = parse_prekey(prekey_bytes)?
+    if parsed.signed_pre_key_id != our_signed_prekey.id {
+        fail SignalError { kind: SignalErrorKind.UnknownSignedPreKey }
+    }
+    if std.crypto.x25519_public(our_signed_prekey.private_key) != our_signed_prekey.public_key {
+        fail SignalError { kind: SignalErrorKind.InvalidKey }
+    }
+    let one_priv: Option<[u8; 32]> = .None
+    match parsed.pre_key_id {
+        .Some(id) => {
+            match our_one_time {
+                .Some(rec) => {
+                    if rec.id != id { fail SignalError { kind: SignalErrorKind.UnknownPreKey } }
+                    if std.crypto.x25519_public(rec.private_key) != rec.public_key {
+                        fail SignalError { kind: SignalErrorKind.InvalidKey }
+                    }
+                    one_priv = .Some(rec.private_key)
+                }
+                .None => { fail SignalError { kind: SignalErrorKind.UnknownPreKey } }
+            }
+        }
+        .None => {}
+    }
+    let derived = x3dh_recipient_secret(our_identity.private, our_signed_prekey.private_key, one_priv, parsed.identity_key, parsed.base_key)?
+    let receivers: Vec<ReceiverChain> = []
+    let session = Session {
+        local_identity: our_identity.public,
+        remote_identity: parsed.identity_key,
+        root_key: derived.root_key,
+        sender_ratchet_private: our_signed_prekey.private_key,
+        sender_ratchet_public: our_signed_prekey.public_key,
+        sender_chain_key: derived.chain_key,
+        sender_chain_index: 0u32,
+        previous_counter: 0u32,
+        receiver_chains: receivers,
+        seed,
+        seed_counter: 0u32,
+        remote_registration_id: parsed.registration_id,
+        has_pending_prekey: false,
+        pending_base_key: [0u8; 32],
+        pending_identity_key: [0u8; 32],
+        pending_registration_id: 0u32,
+        pending_signed_pre_key_id: 0u32,
+        pending_pre_key_id: 0u32,
+        pending_has_pre_key_id: false,
+    }
+    let mut_s = session
+    let plaintext = Session.decrypt(mut mut_s, parsed.message)?
+    (mut_s, plaintext)
+}
+
+fn clone_skipped_list(xs: [SkippedKey]) -> Vec<SkippedKey> {
+    let out: Vec<SkippedKey> = []
+    for i in 0..xs.len() {
+        let sk = xs[i]
+        out.push(SkippedKey { counter: sk.counter, keys: clone_keys(sk.keys) })
+    }
+    out
+}
+
+fn derive_chain_message_keys(chain: ReceiverChain, counter: u32) -> (ReceiverChain, MessageKeys) fails { SignalError } {
+    if counter < chain.index {
+        let found = false
+        let found_ix = 0u64
+        for i in 0..chain.skipped.len() {
+            if chain.skipped[i].counter == counter { found = true; found_ix = i; break }
+        }
+        if !found { fail SignalError { kind: SignalErrorKind.DuplicateMessage } }
+        let keys = clone_keys(chain.skipped[found_ix].keys)
+        let remaining: Vec<SkippedKey> = []
+        for i in 0..chain.skipped.len() {
+            if i != found_ix {
+                let sk = chain.skipped[i]
+                remaining.push(SkippedKey { counter: sk.counter, keys: clone_keys(sk.keys) })
+            }
+        }
+        let out = ReceiverChain { ratchet_key: chain.ratchet_key, chain_key: chain.chain_key, index: chain.index, skipped: remaining }
+        return (out, keys)
+    }
+    let gap = counter - chain.index
+    if gap > MAX_SKIP_KEYS { fail SignalError { kind: SignalErrorKind.TooManySkipped } }
+    if chain.skipped.len() + gap.to_u64() > MAX_SKIP_KEYS.to_u64() {
+        fail SignalError { kind: SignalErrorKind.TooManySkipped }
+    }
+    let skipped = clone_skipped_list(chain.skipped)
+    let ck = chain.chain_key
+    let idx = chain.index
+    while idx < counter {
+        let mk = chain_message_keys(ck, idx)?
+        skipped.push(SkippedKey { counter: idx, keys: mk })
+        ck = chain_next(ck)
+        idx += 1u32
+    }
+    let keys = chain_message_keys(ck, counter)?
+    let out = ReceiverChain {
+        ratchet_key: chain.ratchet_key,
+        chain_key: chain_next(ck),
+        index: counter + 1u32,
+        skipped,
+    }
+    (out, keys)
+}
+
+/// Decrypt one Signal message. Any authentication/decryption failure leaves the session
+/// (ratchet, chain and skipped-key cache) completely unchanged.
+pub fn Session.decrypt(mut s: Session, data: [u8]) -> Vec<u8> fails { SignalError } {
+    let parsed = parse_signal(data)?
+    let found = false
+    let found_ix = 0u64
+    for i in 0..s.receiver_chains.len() {
+        if s.receiver_chains[i].ratchet_key == parsed.ratchet_key {
+            found = true
+            found_ix = i
+            break
+        }
+    }
+    if found {
+        let local_chain = clone_chain(s.receiver_chains[found_ix])
+        let (updated_chain, keys) = derive_chain_message_keys(local_chain, parsed.counter)?
+        let plaintext = decrypt_signal(parsed, keys, s.remote_identity, s.local_identity)?
+        s.receiver_chains[found_ix] = updated_chain
+        return plaintext
+    }
+    let receiver_step = root_create_chain(s.root_key, parsed.ratchet_key, s.sender_ratchet_private)?
+    let new_sender_kp = derive_ratchet_key(s.seed, s.seed_counter)
+    let sender_step = root_create_chain(receiver_step.root_key, parsed.ratchet_key, new_sender_kp.private)?
+    let fresh_chain = ReceiverChain {
+        ratchet_key: parsed.ratchet_key,
+        chain_key: receiver_step.chain_key,
+        index: 0u32,
+        skipped: [],
+    }
+    let (updated_chain, keys) = derive_chain_message_keys(fresh_chain, parsed.counter)?
+    let plaintext = decrypt_signal(parsed, keys, s.remote_identity, s.local_identity)?
+    s.root_key = sender_step.root_key
+    s.previous_counter = s.sender_chain_index
+    s.sender_ratchet_private = new_sender_kp.private
+    s.sender_ratchet_public = new_sender_kp.public
+    s.sender_chain_key = sender_step.chain_key
+    s.sender_chain_index = 0u32
+    s.seed_counter += 1u32
+    s.receiver_chains.push(updated_chain)
+    plaintext
+}

@@ -1,0 +1,10 @@
+/// Pure Zazap Signal protocol primitives: X3DH, Double Ratchet, XEdDSA signed prekeys
+/// and Signal v3-style message envelopes (classic curve25519 AES-CBC/HMAC suite).
+Package {
+    name: "wasignal"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+    ]
+}

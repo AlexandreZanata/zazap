@@ -1,0 +1,161 @@
+/// Binary session serialization for wastore persistence and deterministic round-trips.
+namespace wasignal
+
+fn put_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v / 16_777_216u32 % 256u32).to_u8())
+    out.push((v / 65_536u32 % 256u32).to_u8())
+    out.push((v / 256u32 % 256u32).to_u8())
+    out.push((v % 256u32).to_u8())
+}
+
+fn put_arr32(mut out: Vec<u8>, a: [u8; 32]) {
+    for b in a { out.push(b) }
+}
+
+fn put_arr16(mut out: Vec<u8>, a: [u8; 16]) {
+    for b in a { out.push(b) }
+}
+
+fn get_u8(data: [u8], mut pos: u64) -> u8 fails { SignalError } {
+    if pos >= data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let b = data[pos]
+    pos += 1u64
+    b
+}
+
+fn get_u32(data: [u8], mut pos: u64) -> u32 fails { SignalError } {
+    if pos + 4u64 > data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let v = data[pos].to_u32() * 16_777_216u32
+        + data[pos + 1u64].to_u32() * 65_536u32
+        + data[pos + 2u64].to_u32() * 256u32
+        + data[pos + 3u64].to_u32()
+    pos += 4u64
+    v
+}
+
+fn get_arr32(data: [u8], mut pos: u64) -> [u8; 32] fails { SignalError } {
+    if pos + 32u64 > data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = data[pos + i] }
+    pos += 32u64
+    out
+}
+
+fn get_arr16(data: [u8], mut pos: u64) -> [u8; 16] fails { SignalError } {
+    if pos + 16u64 > data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = data[pos + i] }
+    pos += 16u64
+    out
+}
+
+pub fn Session.serialize(s: Session) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x5au8)
+    out.push(1u8)
+    put_arr32(mut out, s.local_identity)
+    put_arr32(mut out, s.remote_identity)
+    put_arr32(mut out, s.root_key)
+    put_arr32(mut out, s.sender_ratchet_private)
+    put_arr32(mut out, s.sender_ratchet_public)
+    put_arr32(mut out, s.sender_chain_key)
+    put_u32(mut out, s.sender_chain_index)
+    put_u32(mut out, s.previous_counter)
+    put_arr32(mut out, s.seed)
+    put_u32(mut out, s.seed_counter)
+    put_u32(mut out, s.remote_registration_id)
+    out.push(if s.has_pending_prekey { 1u8 } else { 0u8 })
+    put_arr32(mut out, s.pending_base_key)
+    put_arr32(mut out, s.pending_identity_key)
+    put_u32(mut out, s.pending_registration_id)
+    put_u32(mut out, s.pending_signed_pre_key_id)
+    put_u32(mut out, s.pending_pre_key_id)
+    out.push(if s.pending_has_pre_key_id { 1u8 } else { 0u8 })
+    put_u32(mut out, s.receiver_chains.len().to_u32())
+    for i in 0..s.receiver_chains.len() {
+        let c = s.receiver_chains[i]
+        put_arr32(mut out, c.ratchet_key)
+        put_arr32(mut out, c.chain_key)
+        put_u32(mut out, c.index)
+        put_u32(mut out, c.skipped.len().to_u32())
+        for j in 0..c.skipped.len() {
+            let sk = c.skipped[j]
+            put_u32(mut out, sk.counter)
+            put_arr32(mut out, sk.keys.cipher_key)
+            put_arr32(mut out, sk.keys.mac_key)
+            put_arr16(mut out, sk.keys.iv)
+            put_u32(mut out, sk.keys.counter)
+        }
+    }
+    out
+}
+
+pub fn Session.deserialize(data: [u8]) -> Session fails { SignalError } {
+    let pos = 0u64
+    if get_u8(data, mut pos)? != 0x5au8 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    if get_u8(data, mut pos)? != 1u8 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let local_identity = get_arr32(data, mut pos)?
+    let remote_identity = get_arr32(data, mut pos)?
+    let root_key = get_arr32(data, mut pos)?
+    let sender_ratchet_private = get_arr32(data, mut pos)?
+    let sender_ratchet_public = get_arr32(data, mut pos)?
+    let sender_chain_key = get_arr32(data, mut pos)?
+    let sender_chain_index = get_u32(data, mut pos)?
+    let previous_counter = get_u32(data, mut pos)?
+    let seed = get_arr32(data, mut pos)?
+    let seed_counter = get_u32(data, mut pos)?
+    let remote_registration_id = get_u32(data, mut pos)?
+    let has_pending_prekey = get_u8(data, mut pos)? != 0u8
+    let pending_base_key = get_arr32(data, mut pos)?
+    let pending_identity_key = get_arr32(data, mut pos)?
+    let pending_registration_id = get_u32(data, mut pos)?
+    let pending_signed_pre_key_id = get_u32(data, mut pos)?
+    let pending_pre_key_id = get_u32(data, mut pos)?
+    let pending_has_pre_key_id = get_u8(data, mut pos)? != 0u8
+    let chain_count = get_u32(data, mut pos)?
+    if chain_count > 64u32 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let receiver_chains: Vec<ReceiverChain> = []
+    let ci = 0u32
+    while ci < chain_count {
+        let ratchet_key = get_arr32(data, mut pos)?
+        let chain_key = get_arr32(data, mut pos)?
+        let index = get_u32(data, mut pos)?
+        let skipped_count = get_u32(data, mut pos)?
+        if skipped_count > MAX_SKIP_KEYS { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+        let skipped: Vec<SkippedKey> = []
+        let si = 0u32
+        while si < skipped_count {
+            let counter = get_u32(data, mut pos)?
+            let cipher_key = get_arr32(data, mut pos)?
+            let mac_key = get_arr32(data, mut pos)?
+            let iv = get_arr16(data, mut pos)?
+            let key_counter = get_u32(data, mut pos)?
+            skipped.push(SkippedKey { counter, keys: MessageKeys { cipher_key, mac_key, iv, counter: key_counter } })
+            si += 1u32
+        }
+        receiver_chains.push(ReceiverChain { ratchet_key, chain_key, index, skipped })
+        ci += 1u32
+    }
+    if pos != data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    Session {
+        local_identity,
+        remote_identity,
+        root_key,
+        sender_ratchet_private,
+        sender_ratchet_public,
+        sender_chain_key,
+        sender_chain_index,
+        previous_counter,
+        receiver_chains,
+        seed,
+        seed_counter,
+        remote_registration_id,
+        has_pending_prekey,
+        pending_base_key,
+        pending_identity_key,
+        pending_registration_id,
+        pending_signed_pre_key_id,
+        pending_pre_key_id,
+        pending_has_pre_key_id,
+    }
+}

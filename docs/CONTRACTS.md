@@ -1,6 +1,6 @@
 # Zazap — Logical contracts and state coverage
 
-**Status:** M3 — `ClientState` contract, WABinary codec, waproto wire/schema, Zazap UI shell/state, wacrypto and wanoise contracts implemented.
+**Status:** M4 — `ClientState`, WABinary, waproto, UI shell/state, wacrypto, wanoise, wasignal and wastore contracts implemented.
 
 Every state machine, persisted enum and protocol state transition in Zazap is specified as a **logical contract** and protected by tests that cover **all states and all inputs/events**.
 
@@ -177,7 +177,34 @@ Vectors/tests (`pkg/wanoise/wanoise_tests.blood`):
 
 Tests: 9 new M3 tests (4 wacrypto + 5 wanoise); workspace total **58/58**, 0 lint.
 
-## 7. Planned contracts (to implement with each milestone)
+## 7. Implemented contract: wasignal + wastore (M4)
+
+### `pkg/wasignal` (`caps: []`, depends only on pure `wacrypto`)
+
+- Classic Signal v3 suite (Curve25519 X3DH + Double Ratchet, AES-256-CBC/PKCS#7 + HMAC-SHA256, XEdDSA signed prekeys); post-quantum Kyber/SPQR is out of MVP scope and noted as pending.
+- `KeyPair`, serialized public keys (`0x05 || key`), `SignedPreKeyRecord`/`PreKeyRecord`/`PreKeyBundle`, `verify_signed_prekey`/`verify_prekey_bundle` using XEdDSA; signed-prekey signature covers `serialized_public(signed_pre_key)`.
+- KDFs: `chain_next` (HMAC-SHA256(CK, 0x02)), `chain_message_keys` (HMAC(CK, 0x01) then HKDF-SHA256(salt=zero, info="WhisperMessageKeys", 80) -> cipher32‖mac32‖iv16), `root_create_chain` (HKDF-SHA256(salt=RK, info="WhisperRatchet", 64)), X3DH `WhisperText` HKDF over `0xFF*32 || DH...` (DH4 optional).
+- `Session.initiator` / `Session.accept` (recipient), deterministic seed-based ratchet key derivation, `encrypt`/`encrypt_prekey`/`decrypt` with Signal v3 envelope (version 0x33, protobuf header fields, 8-byte truncated HMAC over sender/recipient serialized identities + signed body). Decrypt is atomic: MAC/AEAD/gap failures leave root, chains, skipped keys and counters untouched.
+- Double Ratchet: skipped-key cache bounded by `MAX_SKIP_KEYS = 1000`; duplicate delivery -> `DuplicateMessage`; excessive gaps -> `TooManySkipped`; unknown/used prekeys and signed prekeys fail closed; `Session.serialize`/`deserialize` round-trips state for persistence.
+
+Vectors/tests (`pkg/wasignal/wasignal_tests.blood`):
+- libsignal chain-key test vector exact (`seed` -> cipher/mac/iv/next chain key).
+- Independent Python X3DH vector exact (root/chain), initiator/recipient agreement, signed-prekey verification/tamper, bundle tamper.
+- Alice/Bob Double Ratchet conversation over two ratchet steps, out-of-order delivery with skipped keys, bad-MAC tamper preserving state/skipped keys, duplicate rejection, too-many-skipped rejection before state consumption, serialized-session continuation, bad ciphertext format, unknown prekey/signed-prekey ids.
+
+Session lifecycle contract (`pkg/wasignal/contract.blood`): **5 phases** `Empty`, `PrekeyPending`, `Established`, `RatchetAdvanced`, `Corrupted`; **9 events** `PrekeyBundle`, `OutgoingPrekey`, `IncomingPrekey`, `RatchetMessage`, `SkippedMessage`, `RatchetStep`, `Tamper`, `Corrupt`, `Reset`. All **45 pairs** match an independent oracle: **18 valid, 27 invalid**; all phases reachable from `Empty`; `Reset` only leaves `Corrupted`.
+
+### `pkg/wastore` (`caps: [.Clock, .Fs, .Random, .Stdio]`, depends on `bsqlite` with matching caps)
+
+- Pure-Blood SQLite store via `bsqlite` (no FFI), private DB file created with POSIX mode 0600.
+- Schema migrations: `SCHEMA_VERSION = 2`; v1 creates `meta`, `auth`, `prekeys`, `sessions`, `messages`, `outbox`; v2 adds indexes `messages_chat_ts`, `outbox_chat`, `sessions_updated`. Migration runs in `BEGIN IMMEDIATE` with rollback on failure; newer schema -> `UnsupportedSchema`; corrupt DB/header -> `Corrupt`; all errors redacted to a `StoreErrorKind` (no key material in errors).
+- CRUD: `save_auth`/`load_auth`/`clear_auth`; `put_prekey`/`load_prekey`/`remove_prekey`/`prekey_count`; `register_auth_atomic` (auth + prekeys in one transaction, rollback verified); `put_session`/`load_session`/`delete_session`; `insert_message`/`load_messages`/`update_message_status`; `enqueue_outbox`/`next_outbox`/`delete_outbox`.
+
+Tests (`pkg/wastore/wastore_tests.blood`): v0->v2 migration, 0600 permission check, auth/prekey/session/message/outbox CRUD, atomic transaction rollback, legacy v1->v2 migration with data retained, newer schema refusal, corrupt file refusal.
+
+Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace total **64/64**, 0 lint.
+
+## 8. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -188,15 +215,15 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~AES/HMAC/XEdDSA~~ | ~~M3~~ | **Implemented** — see §6 | | |
 | ~~Noise handshake~~ | ~~M3~~ | **Implemented** — see §6 | | |
 | ~~Noise transport framing~~ | ~~M3~~ | **Implemented** — see §6 | | |
-| Signal session | M4 | `Empty`, `PrekeyPending`, `Established`, `RatchetAdvanced`, `Corrupted` | prekey bundle, incoming prekey msg, ratchet msg, skipped-key, tamper | no decrypt in Empty; replay/skipped-key bounds; ratchet monotonic; tamper corrupts |
-| Store schema/migrations | M4 | schema versions `0..N`, `Migrating`, `Ready`, `Failed` | migrate vN→vN+1, open newer schema, corrupt DB, txn commit/rollback | atomic migrations; newer schema refused; no secret in errors; 0600/ACL |
+| ~~Signal session~~ | ~~M4~~ | **Implemented** — see §7 | | |
+| ~~Store schema/migrations~~ | ~~M4~~ | **Implemented** — see §7 | | |
 | Transport connection | M5 | `Disconnected`, `Resolving`, `Connecting`, `TlsHandshake`, `WsOpening`, `Open`, `Closing`, `Closed`, `Failed` | connect/opened/tls ok/lost/timeout/close/reset | no send before Open; reconnect backoff; clean close |
 | Pairing/login | M5 | `Unpaired`, `QrShown`, `AwaitingPairCode`, `Linking`, `Linked`, `LoggedOut` | qr refresh, code request, link ok/fail, logout, reset | credentials saved atomically before Linked; logout clears secrets |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 | Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 8. Windows parity rule for contracts
+## 9. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.
