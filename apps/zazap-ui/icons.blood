@@ -1,0 +1,559 @@
+/// Vector icons, avatars and wallpaper mosaics for the native Zazap UI.
+/// All drawing is code-driven; no reference PNG is embedded or used as a background.
+namespace zazap_ui_app
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    None,
+    ZMark,
+    Chat,
+    Status,
+    Broadcast,
+    People,
+    Archive,
+    Star,
+    Settings,
+    Compose,
+    DotsV,
+    DotsH,
+    Video,
+    ChevronDown,
+    Search,
+    Plus,
+    Smile,
+    Code,
+    Mic,
+    Copy,
+    Checks,
+    Pin,
+    Camera,
+    Back,
+    Close,
+    ThumbsUp,
+}
+
+fn col(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+priv fn stroke_style(c: u32, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink: col(c), caps: ui.CAP_ROUND }
+}
+
+priv fn seg(mut ctx: ui.canvas.Ctx, x1: f32, y1: f32, x2: f32, y2: f32, c: u32, width: f32) {
+    ctx.line(pt(x1, y1), pt(x2, y2), stroke_style(c, width))
+}
+
+priv fn arc_stroke(mut ctx: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, c: u32, width: f32) {
+    ctx.arc(pt(cx, cy), r, a0, a1, stroke_style(c, width))
+}
+
+priv fn tri_fill(mut ctx: ui.canvas.Ctx, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, c: u32) {
+    ctx.tri_solid(pt(ax, ay), pt(bx, by), pt(cx, cy), col(c), 0u32)
+}
+
+priv fn rect_fill(mut ctx: ui.canvas.Ctx, x: f32, y: f32, w: f32, h: f32, c: u32) {
+    tri_fill(mut ctx, x, y, x + w, y, x + w, y + h, c)
+    tri_fill(mut ctx, x, y, x + w, y + h, x, y + h, c)
+}
+
+priv fn circle_fill(mut ctx: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, c: u32) {
+    let n = 14u64
+    let i = 0u64
+    while i < n {
+        let a0 = 6.2831853 * i.to_f32() / n.to_f32()
+        let a1 = 6.2831853 * (i + 1u64).to_f32() / n.to_f32()
+        let x0 = cx + std.f32.cos(a0) * r
+        let y0 = cy + std.f32.sin(a0) * r
+        let x1 = cx + std.f32.cos(a1) * r
+        let y1 = cy + std.f32.sin(a1) * r
+        tri_fill(mut ctx, cx, cy, x0, y0, x1, y1, c)
+        i = i + 1u64
+    }
+}
+
+/// Filled circular sector (used for shoulders, hills and portrait masks).
+priv fn sector_fill(mut ctx: ui.canvas.Ctx, cx: f32, cy: f32, r: f32, a0: f32, a1: f32, origin_y: f32, c: u32) {
+    let n = 10u64
+    let i = 0u64
+    while i < n {
+        let t0 = a0 + (a1 - a0) * i.to_f32() / n.to_f32()
+        let t1 = a0 + (a1 - a0) * (i + 1u64).to_f32() / n.to_f32()
+        let x0 = cx + std.f32.cos(t0) * r
+        let y0 = cy + std.f32.sin(t0) * r
+        let x1 = cx + std.f32.cos(t1) * r
+        let y1 = cy + std.f32.sin(t1) * r
+        tri_fill(mut ctx, cx, origin_y, x0, y0, x1, y1, c)
+        i = i + 1u64
+    }
+}
+
+priv fn icon_scale(size: f32, v: f32) -> f32 { v * size / 24.0 }
+
+priv fn icon_line(mut ctx: ui.canvas.Ctx, size: f32, x1: f32, y1: f32, x2: f32, y2: f32, c: u32, w: f32) {
+    seg(mut ctx, icon_scale(size, x1), icon_scale(size, y1), icon_scale(size, x2), icon_scale(size, y2), c, w)
+}
+
+priv fn paint_icon(mut ctx: ui.canvas.Ctx, icon: Icon, size: f32, c: u32) {
+    let w = std.num.max<f32>(0.85, size * 0.085)
+    match icon {
+        Icon.None => {}
+        Icon.ZMark => {
+            icon_line(mut ctx, size, 7.0, 6.0, 17.0, 6.0, c, w * 1.9)
+            icon_line(mut ctx, size, 17.0, 6.0, 7.0, 18.0, c, w * 1.9)
+            icon_line(mut ctx, size, 7.0, 18.0, 17.0, 18.0, c, w * 1.9)
+        }
+        Icon.Chat => {
+            // Two overlapping chat bubbles.
+            let x0 = icon_scale(size, 4.0)
+            let y0 = icon_scale(size, 5.0)
+            let x1 = icon_scale(size, 17.0)
+            let y1 = icon_scale(size, 15.0)
+            icon_line(mut ctx, size, 4.0, 6.0, 17.0, 6.0, c, w)
+            icon_line(mut ctx, size, 4.0, 6.0, 4.0, 16.0, c, w)
+            icon_line(mut ctx, size, 4.0, 16.0, 7.0, 16.0, c, w)
+            icon_line(mut ctx, size, 7.0, 16.0, 7.0, 19.0, c, w)
+            icon_line(mut ctx, size, 7.0, 19.0, 11.0, 16.0, c, w)
+            icon_line(mut ctx, size, 11.0, 16.0, 17.0, 16.0, c, w)
+            icon_line(mut ctx, size, 17.0, 16.0, 17.0, 6.0, c, w)
+            icon_line(mut ctx, size, 13.0, 10.0, 20.0, 10.0, c, w)
+            icon_line(mut ctx, size, 20.0, 10.0, 20.0, 19.0, c, w)
+            icon_line(mut ctx, size, 20.0, 19.0, 17.0, 19.0, c, w)
+            let _ = x0; let _ = y0; let _ = x1; let _ = y1
+        }
+        Icon.Status => {
+            let r = icon_scale(size, 7.5)
+            for i in 0..8u64 {
+                let a0 = 6.2831853 * i.to_f32() / 8.0 + 0.10
+                let a1 = 6.2831853 * (i + 1u64).to_f32() / 8.0 - 0.10
+                arc_stroke(mut ctx, size * 0.5, size * 0.5, r, a0, a1, c, w)
+            }
+        }
+        Icon.Broadcast => {
+            let cx = size * 0.5
+            let cy = size * 0.5
+            circle_fill(mut ctx, cx, cy, size * 0.085, c)
+            arc_stroke(mut ctx, cx, cy, size * 0.25, -0.9, 0.9, c, w)
+            arc_stroke(mut ctx, cx, cy, size * 0.25, 2.24, 4.04, c, w)
+            arc_stroke(mut ctx, cx, cy, size * 0.40, -0.9, 0.9, c, w)
+            arc_stroke(mut ctx, cx, cy, size * 0.40, 2.24, 4.04, c, w)
+        }
+        Icon.People => {
+            let cx = size * 0.38
+            let cy = size * 0.38
+            circle_fill(mut ctx, cx, cy, size * 0.13, c)
+            circle_fill(mut ctx, size * 0.64, size * 0.34, size * 0.10, c)
+            arc_stroke(mut ctx, cx, size * 0.86, size * 0.27, 3.4, 5.9, c, w)
+            arc_stroke(mut ctx, size * 0.68, size * 0.82, size * 0.21, 3.5, 5.8, c, w)
+        }
+        Icon.Archive => {
+            icon_line(mut ctx, size, 4.0, 5.0, 20.0, 5.0, c, w)
+            icon_line(mut ctx, size, 5.0, 5.0, 5.0, 19.0, c, w)
+            icon_line(mut ctx, size, 19.0, 5.0, 19.0, 19.0, c, w)
+            icon_line(mut ctx, size, 5.0, 9.0, 19.0, 9.0, c, w)
+            icon_line(mut ctx, size, 5.0, 19.0, 19.0, 19.0, c, w)
+            icon_line(mut ctx, size, 9.0, 13.0, 15.0, 13.0, c, w)
+        }
+        Icon.Star => {
+            let cx = size * 0.5
+            let cy = size * 0.5
+            let r = size * 0.39
+            let inner = r * 0.45
+            let prev_x = 0.0
+            let prev_y = 0.0
+            for k in 0..11u64 {
+                let a = -1.5707963 + 6.2831853 * k.to_f32() / 10.0
+                let rr = if k % 2u64 == 0u64 { r } else { inner }
+                let x = cx + std.f32.cos(a) * rr
+                let y = cy + std.f32.sin(a) * rr
+                if k > 0u64 { seg(mut ctx, prev_x, prev_y, x, y, c, w) }
+                prev_x = x
+                prev_y = y
+            }
+        }
+        Icon.Settings => {
+            let cx = size * 0.5
+            let cy = size * 0.5
+            arc_stroke(mut ctx, cx, cy, size * 0.25, 0.0, 6.283185, c, w)
+            circle_fill(mut ctx, cx, cy, size * 0.075, c)
+            for i in 0..8u64 {
+                let a = 6.2831853 * i.to_f32() / 8.0
+                let x1 = cx + std.f32.cos(a) * size * 0.30
+                let y1 = cy + std.f32.sin(a) * size * 0.30
+                let x2 = cx + std.f32.cos(a) * size * 0.42
+                let y2 = cy + std.f32.sin(a) * size * 0.42
+                seg(mut ctx, x1, y1, x2, y2, c, w * 1.25)
+            }
+        }
+        Icon.Compose => {
+            icon_line(mut ctx, size, 5.0, 6.0, 5.0, 19.0, c, w)
+            icon_line(mut ctx, size, 5.0, 19.0, 16.0, 19.0, c, w)
+            icon_line(mut ctx, size, 5.0, 6.0, 13.0, 6.0, c, w)
+            icon_line(mut ctx, size, 11.0, 15.0, 20.0, 6.0, c, w)
+            icon_line(mut ctx, size, 14.0, 5.5, 18.0, 9.5, c, w)
+            icon_line(mut ctx, size, 11.0, 15.0, 12.0, 19.0, c, w)
+        }
+        Icon.DotsV => {
+            circle_fill(mut ctx, size * 0.5, size * 0.25, size * 0.075, c)
+            circle_fill(mut ctx, size * 0.5, size * 0.5, size * 0.075, c)
+            circle_fill(mut ctx, size * 0.5, size * 0.75, size * 0.075, c)
+        }
+        Icon.DotsH => {
+            circle_fill(mut ctx, size * 0.25, size * 0.5, size * 0.075, c)
+            circle_fill(mut ctx, size * 0.5, size * 0.5, size * 0.075, c)
+            circle_fill(mut ctx, size * 0.75, size * 0.5, size * 0.075, c)
+        }
+        Icon.Video => {
+            icon_line(mut ctx, size, 4.0, 7.0, 4.0, 17.0, c, w)
+            icon_line(mut ctx, size, 4.0, 7.0, 14.0, 7.0, c, w)
+            icon_line(mut ctx, size, 14.0, 7.0, 14.0, 17.0, c, w)
+            icon_line(mut ctx, size, 4.0, 17.0, 14.0, 17.0, c, w)
+            icon_line(mut ctx, size, 14.0, 10.5, 20.0, 7.5, c, w)
+            icon_line(mut ctx, size, 20.0, 7.5, 20.0, 16.5, c, w)
+            icon_line(mut ctx, size, 20.0, 16.5, 14.0, 13.5, c, w)
+        }
+        Icon.ChevronDown => {
+            icon_line(mut ctx, size, 7.0, 10.0, 12.0, 15.0, c, w)
+            icon_line(mut ctx, size, 12.0, 15.0, 17.0, 10.0, c, w)
+        }
+        Icon.Search => {
+            let cx = icon_scale(size, 10.5)
+            let cy = icon_scale(size, 10.5)
+            arc_stroke(mut ctx, cx, cy, icon_scale(size, 6.0), 0.0, 6.283185, c, w)
+            icon_line(mut ctx, size, 15.0, 15.0, 20.0, 20.0, c, w)
+        }
+        Icon.Plus => {
+            icon_line(mut ctx, size, 12.0, 5.0, 12.0, 19.0, c, w)
+            icon_line(mut ctx, size, 5.0, 12.0, 19.0, 12.0, c, w)
+        }
+        Icon.Smile => {
+            let cx = size * 0.5
+            let cy = size * 0.5
+            let r = size * 0.38
+            arc_stroke(mut ctx, cx, cy, r, 0.0, 6.283185, c, w)
+            circle_fill(mut ctx, cx - r * 0.35, cy - r * 0.18, size * 0.04, c)
+            circle_fill(mut ctx, cx + r * 0.35, cy - r * 0.18, size * 0.04, c)
+            arc_stroke(mut ctx, cx, cy + r * 0.06, r * 0.48, 0.35, 2.79, c, w)
+        }
+        Icon.Code => {
+            icon_line(mut ctx, size, 8.0, 7.0, 3.0, 12.0, c, w)
+            icon_line(mut ctx, size, 3.0, 12.0, 8.0, 17.0, c, w)
+            icon_line(mut ctx, size, 16.0, 7.0, 21.0, 12.0, c, w)
+            icon_line(mut ctx, size, 21.0, 12.0, 16.0, 17.0, c, w)
+            icon_line(mut ctx, size, 14.0, 5.0, 10.0, 19.0, c, w)
+        }
+        Icon.Mic => {
+            let cx = size * 0.5
+            arc_stroke(mut ctx, cx, size * 0.42, size * 0.17, 3.14159, 6.283185, c, w)
+            icon_line(mut ctx, size, 6.0, 11.0, 6.5, 14.0, c, w)
+            icon_line(mut ctx, size, 11.0, 6.5, 11.0, 12.0, c, w)
+            icon_line(mut ctx, size, 13.0, 6.5, 13.0, 12.0, c, w)
+            icon_line(mut ctx, size, 18.0, 11.0, 17.5, 14.0, c, w)
+            arc_stroke(mut ctx, cx, size * 0.50, size * 0.34, 0.0, 3.14159, c, w)
+            icon_line(mut ctx, size, 12.0, 16.0, 12.0, 20.0, c, w)
+            icon_line(mut ctx, size, 8.5, 20.0, 15.5, 20.0, c, w)
+        }
+        Icon.Copy => {
+            icon_line(mut ctx, size, 8.0, 4.0, 19.0, 4.0, c, w)
+            icon_line(mut ctx, size, 19.0, 4.0, 19.0, 15.0, c, w)
+            icon_line(mut ctx, size, 5.0, 8.0, 15.0, 8.0, c, w)
+            icon_line(mut ctx, size, 5.0, 8.0, 5.0, 20.0, c, w)
+            icon_line(mut ctx, size, 5.0, 20.0, 15.0, 20.0, c, w)
+            icon_line(mut ctx, size, 15.0, 20.0, 15.0, 11.0, c, w)
+        }
+        Icon.Checks => {
+            icon_line(mut ctx, size, 2.5, 12.5, 6.5, 16.5, c, w)
+            icon_line(mut ctx, size, 6.5, 16.5, 13.5, 8.0, c, w)
+            icon_line(mut ctx, size, 10.0, 12.5, 14.0, 16.5, c, w)
+            icon_line(mut ctx, size, 14.0, 16.5, 21.0, 8.0, c, w)
+        }
+        Icon.Pin => {
+            icon_line(mut ctx, size, 9.0, 5.0, 15.0, 5.0, c, w)
+            icon_line(mut ctx, size, 8.0, 8.0, 16.0, 8.0, c, w)
+            icon_line(mut ctx, size, 10.0, 8.0, 8.5, 15.0, c, w)
+            icon_line(mut ctx, size, 14.0, 8.0, 15.5, 15.0, c, w)
+            icon_line(mut ctx, size, 8.5, 15.0, 15.5, 15.0, c, w)
+            icon_line(mut ctx, size, 12.0, 15.0, 15.0, 20.0, c, w)
+        }
+        Icon.Camera => {
+            icon_line(mut ctx, size, 4.0, 8.0, 20.0, 8.0, c, w)
+            icon_line(mut ctx, size, 4.0, 8.0, 4.0, 18.0, c, w)
+            icon_line(mut ctx, size, 20.0, 8.0, 20.0, 18.0, c, w)
+            icon_line(mut ctx, size, 4.0, 18.0, 20.0, 18.0, c, w)
+            icon_line(mut ctx, size, 8.0, 8.0, 9.5, 5.5, c, w)
+            icon_line(mut ctx, size, 9.5, 5.5, 14.5, 5.5, c, w)
+            icon_line(mut ctx, size, 14.5, 5.5, 16.0, 8.0, c, w)
+            arc_stroke(mut ctx, size * 0.5, size * 13.0 / 24.0, size * 0.16, 0.0, 6.283185, c, w)
+        }
+        Icon.Back => {
+            icon_line(mut ctx, size, 19.0, 12.0, 5.0, 12.0, c, w)
+            icon_line(mut ctx, size, 5.0, 12.0, 11.0, 6.0, c, w)
+            icon_line(mut ctx, size, 5.0, 12.0, 11.0, 18.0, c, w)
+        }
+        Icon.Close => {
+            icon_line(mut ctx, size, 6.0, 6.0, 18.0, 18.0, c, w)
+            icon_line(mut ctx, size, 18.0, 6.0, 6.0, 18.0, c, w)
+        }
+        Icon.ThumbsUp => {
+            // Filled thumb silhouette.
+            let s = size / 24.0
+            let fg = c
+            let st = stroke_style(fg, 1.9 * s)
+            ctx.line(pt(5.0 * s, 11.0 * s), pt(8.5 * s, 11.0 * s), st)
+            ctx.line(pt(8.5 * s, 11.0 * s), pt(11.0 * s, 4.5 * s), st)
+            ctx.line(pt(11.0 * s, 4.5 * s), pt(13.5 * s, 4.5 * s), st)
+            ctx.line(pt(13.5 * s, 4.5 * s), pt(14.5 * s, 10.0 * s), st)
+            ctx.line(pt(14.5 * s, 10.0 * s), pt(19.5 * s, 10.0 * s), st)
+            ctx.line(pt(19.5 * s, 10.0 * s), pt(18.0 * s, 18.0 * s), st)
+            ctx.line(pt(18.0 * s, 18.0 * s), pt(8.5 * s, 18.0 * s), st)
+            ctx.line(pt(8.5 * s, 18.0 * s), pt(8.5 * s, 11.0 * s), st)
+            rect_fill(mut ctx, 5.0 * s, 11.0 * s, 3.5 * s, 7.0 * s, fg)
+        }
+    }
+}
+
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, kind: Icon, size: f32, color: u32) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut ctx| {
+        paint_icon(mut ctx, kind, size, color)
+    })
+}
+
+/// Coloured/grayscale vector avatar. People keep natural colours in every theme;
+/// group/brand/landscape avatars become grayscale in the minimal themes.
+pub fn avatar<Msg>(mut v: ui.View<Msg>, key: str, spec: zazap_ui.AvatarSpec, theme: zazap_ui.ThemeId, size: f32) {
+    let tones = zazap_ui.resolve_avatar_tone(
+        theme, spec,
+        zazap_ui.color(theme, zazap_ui.ColorRole.Canvas),
+        zazap_ui.color(theme, zazap_ui.ColorRole.Text),
+        zazap_ui.color(theme, zazap_ui.ColorRole.Received),
+    )
+    let natural = zazap_ui.avatar_uses_natural_color(theme, spec)
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut ctx| {
+        paint_avatar(mut ctx, spec, tones, natural, size)
+    })
+}
+
+priv fn paint_avatar(mut ctx: ui.canvas.Ctx, spec: zazap_ui.AvatarSpec, tones: [u32; 5], natural: bool, size: f32) {
+    let cx = size * 0.5
+    let cy = size * 0.5
+    let r = size * 0.48
+    match spec.kind {
+        zazap_ui.AvatarKind.Person => {
+            paint_person(mut ctx, spec.face, natural, size, tones[0], tones[2], tones[3], tones[4])
+        }
+        zazap_ui.AvatarKind.Group => {
+            circle_fill(mut ctx, cx, cy, r, tones[0])
+            paint_group_glyph(mut ctx, spec.glyph, size, tones[1], tones[0])
+        }
+        zazap_ui.AvatarKind.Brand => {
+            circle_fill(mut ctx, cx, cy, r, tones[0])
+            paint_group_glyph(mut ctx, spec.glyph, size, tones[1], tones[0])
+        }
+        zazap_ui.AvatarKind.Landscape => {
+            let sky = tones[0]
+            let sun = if natural { spec.accent } else { tones[1] }
+            let hill = tones[3]
+            let ground = tones[2]
+            circle_fill(mut ctx, cx, cy, r, sky)
+            circle_fill(mut ctx, size * 0.58, size * 0.36, size * 0.14, sun)
+            tri_fill(mut ctx, size * 0.02, size * 0.70, size * 0.42, size * 0.42, size * 0.82, size * 0.70, hill)
+            tri_fill(mut ctx, size * 0.30, size * 0.72, size * 0.68, size * 0.48, size * 0.98, size * 0.72, ground)
+            // Clip the lower edge into a circular foreground.
+            sector_fill(mut ctx, cx, cy, r, 0.0, 3.14159, cy + size * 0.10, hill)
+        }
+    }
+}
+
+priv fn paint_group_glyph(mut ctx: ui.canvas.Ctx, glyph: zazap_ui.AvatarGlyph, size: f32, fg: u32, bg: u32) {
+    match glyph {
+        zazap_ui.AvatarGlyph.FuelPump => {
+            let s = size / 24.0
+            let x0 = 8.0 * s
+            let y0 = 5.0 * s
+            let bw = 8.0 * s
+            let bh = 14.0 * s
+            rect_fill(mut ctx, x0 + 1.5 * s, y0, bw - 3.0 * s, bh, fg)
+            rect_fill(mut ctx, x0 + 3.2 * s, y0 + 2.2 * s, bw - 6.4 * s, 4.0 * s, bg)
+            seg(mut ctx, x0 + 1.5 * s, y0 + 1.5 * s, x0 + 4.0 * s, y0 + 1.5 * s, fg, 1.4 * s)
+            seg(mut ctx, x0 + bw - 1.5 * s, y0 - 0.8 * s, x0 + bw + 1.8 * s, y0 - 0.8 * s, fg, 1.4 * s)
+            seg(mut ctx, x0 + bw + 1.8 * s, y0 - 0.8 * s, x0 + bw + 3.6 * s, y0 + 2.0 * s, fg, 1.4 * s)
+            seg(mut ctx, x0 + bw + 3.6 * s, y0 + 2.0 * s, x0 + bw + 3.6 * s, y0 + 11.0 * s, fg, 1.4 * s)
+            seg(mut ctx, x0 + bw + 3.6 * s, y0 + 11.0 * s, x0 + bw + 2.0 * s, y0 + 12.0 * s, fg, 1.4 * s)
+            seg(mut ctx, x0 + bw + 3.6 * s, y0 + 7.0 * s, x0 + bw + 1.8 * s, y0 + 7.0 * s, fg, 1.4 * s)
+        }
+        zazap_ui.AvatarGlyph.ZMark => {
+            let s = size / 24.0
+            let st = stroke_style(fg, 3.1 * s)
+            ctx.line(pt(8.0 * s, 7.0 * s), pt(16.0 * s, 7.0 * s), st)
+            ctx.line(pt(16.0 * s, 7.0 * s), pt(8.0 * s, 17.0 * s), st)
+            ctx.line(pt(8.0 * s, 17.0 * s), pt(16.0 * s, 17.0 * s), st)
+        }
+        zazap_ui.AvatarGlyph.CodeBrackets => {
+            let s = size / 24.0
+            let st = stroke_style(fg, 2.0 * s)
+            ctx.line(pt(9.0 * s, 7.0 * s), pt(4.5 * s, 12.0 * s), st)
+            ctx.line(pt(4.5 * s, 12.0 * s), pt(9.0 * s, 17.0 * s), st)
+            ctx.line(pt(15.0 * s, 7.0 * s), pt(19.5 * s, 12.0 * s), st)
+            ctx.line(pt(19.5 * s, 12.0 * s), pt(15.0 * s, 17.0 * s), st)
+            ctx.line(pt(13.5 * s, 5.0 * s), pt(10.5 * s, 19.0 * s), st)
+        }
+        _ => {}
+    }
+}
+
+priv fn paint_person(mut ctx: ui.canvas.Ctx, face: zazap_ui.FaceVariant, natural: bool, size: f32, bg: u32, skin: u32, hair: u32, shirt: u32) {
+    let cx = size * 0.5
+    let cy = size * 0.5
+    let r = size * 0.48
+    let bg_c = bg
+    let skin_c = skin
+    let hair_c = hair
+    let shirt_c = shirt
+    circle_fill(mut ctx, cx, cy, r, bg_c)
+    // Shoulders / shirt inside the circle.
+    sector_fill(mut ctx, cx, cy, size * 0.455, 0.0, 3.14159, cy + size * 0.18, shirt_c)
+    // Hair volume behind the face.
+    let curly = face is zazap_ui.FaceVariant.Ana || face is zazap_ui.FaceVariant.Lucas || face is zazap_ui.FaceVariant.Profile;
+    let long_hair = face is zazap_ui.FaceVariant.Mariana || face is zazap_ui.FaceVariant.Camila;
+    circle_fill(mut ctx, cx, cy - size * 0.10, size * 0.37, hair_c)
+    if curly {
+        circle_fill(mut ctx, cx - size * 0.25, cy - size * 0.17, size * 0.16, hair_c)
+        circle_fill(mut ctx, cx + size * 0.25, cy - size * 0.17, size * 0.16, hair_c)
+        circle_fill(mut ctx, cx, cy - size * 0.32, size * 0.17, hair_c)
+    }
+    if long_hair {
+        circle_fill(mut ctx, cx - size * 0.24, cy + size * 0.04, size * 0.20, hair_c)
+        circle_fill(mut ctx, cx + size * 0.24, cy + size * 0.04, size * 0.20, hair_c)
+    }
+    // Face.
+    circle_fill(mut ctx, cx, cy + size * 0.02, size * 0.27, skin_c)
+    // Forehead hair fringe for short styles.
+    sector_fill(mut ctx, cx, cy - size * 0.02, size * 0.30, 3.14159, 6.283185, cy - size * 0.12, hair_c)
+    // Eyes.
+    let eye_y = cy + size * 0.02
+    circle_fill(mut ctx, cx - size * 0.095, eye_y, size * 0.026, 0x1A1512u32)
+    circle_fill(mut ctx, cx + size * 0.095, eye_y, size * 0.026, 0x1A1512u32)
+    // Smile.
+    arc_stroke(mut ctx, cx, cy + size * 0.085, size * 0.09, 0.35, 2.79, 0x5A2E22u32, size * 0.025)
+    if face is zazap_ui.FaceVariant.Mariana || face is zazap_ui.FaceVariant.Pedro {
+        let st = stroke_style(0x24211Du32, size * 0.022)
+        ctx.arc(pt(cx - size * 0.095, eye_y), size * 0.072, 0.0, 6.283185, st)
+        ctx.arc(pt(cx + size * 0.095, eye_y), size * 0.072, 0.0, 6.283185, st)
+        ctx.line(pt(cx - size * 0.025, eye_y), pt(cx + size * 0.025, eye_y), st)
+    }
+    if face is zazap_ui.FaceVariant.Pedro {
+        sector_fill(mut ctx, cx, cy + size * 0.20, size * 0.17, 3.3, 6.1, cy + size * 0.08, hair_c)
+    }
+    let _ = natural
+}
+
+/// Subtle classic wallpaper: a reusable doodle mosaic tile scheme. Minimal themes never call this.
+pub fn wallpaper<Msg>(mut v: ui.View<Msg>, width: f32, height: f32, theme: zazap_ui.ThemeId) {
+    if zazap_ui.wallpaper_mode(theme) is zazap_ui.WallpaperMode.None { return }
+    v.canvas_static("wallpaper", ui.Size { w: width, h: height }, |mut ctx| {
+        let canvas_c = zazap_ui.color(theme, zazap_ui.ColorRole.Canvas)
+        let ink_c = zazap_ui.color(theme, zazap_ui.ColorRole.Text)
+        let ink = ui.Color.over_srgb(col(canvas_c), col(ink_c), 0.11)
+        let tile_w = 92.0
+        let tile_h = 76.0
+        let cols = (width / tile_w).to_u64() + 1u64
+        let rows = (height / tile_h).to_u64() + 1u64
+        for row in 0..rows {
+            for col_ix in 0..cols {
+                let ox = col_ix.to_f32() * tile_w
+                let oy = row.to_f32() * tile_h
+                let pattern = (row * 3u64 + col_ix) % 6u64
+                draw_doodle(mut ctx, pattern, ox, oy, ink)
+            }
+        }
+    })
+}
+
+priv fn doodle_stroke(mut ctx: ui.canvas.Ctx, ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+}
+
+priv fn doodle_line(mut ctx: ui.canvas.Ctx, x1: f32, y1: f32, x2: f32, y2: f32, ink: ui.Color) {
+    ctx.line(pt(x1, y1), pt(x2, y2), doodle_stroke(mut ctx, ink, 0.95))
+}
+
+priv fn draw_doodle(mut ctx: ui.canvas.Ctx, kind: u64, ox: f32, oy: f32, ink: ui.Color) {
+    match kind {
+        0u64 => {
+            // Coffee cup and steam.
+            let x = ox + 28.0
+            let y = oy + 34.0
+            doodle_line(mut ctx, x, y, x + 18.0, y, ink)
+            doodle_line(mut ctx, x + 2.0, y, x + 4.0, y + 12.0, ink)
+            doodle_line(mut ctx, x + 16.0, y, x + 14.0, y + 12.0, ink)
+            doodle_line(mut ctx, x + 4.0, y + 12.0, x + 14.0, y + 12.0, ink)
+            doodle_line(mut ctx, x + 18.0, y + 2.0, x + 23.0, y + 2.0, ink)
+            doodle_line(mut ctx, x + 23.0, y + 2.0, x + 23.0, y + 8.0, ink)
+            doodle_line(mut ctx, x + 23.0, y + 8.0, x + 18.0, y + 8.0, ink)
+            doodle_line(mut ctx, x + 6.0, y - 3.0, x + 9.0, y - 7.0, ink)
+            doodle_line(mut ctx, x + 12.0, y - 3.0, x + 15.0, y - 8.0, ink)
+        }
+        1u64 => {
+            // Code brackets.
+            let x = ox + 40.0
+            let y = oy + 30.0
+            doodle_line(mut ctx, x, y, x - 8.0, y + 8.0, ink)
+            doodle_line(mut ctx, x - 8.0, y + 8.0, x, y + 16.0, ink)
+            doodle_line(mut ctx, x + 18.0, y, x + 26.0, y + 8.0, ink)
+            doodle_line(mut ctx, x + 26.0, y + 8.0, x + 18.0, y + 16.0, ink)
+            doodle_line(mut ctx, x + 13.0, y - 1.0, x + 6.0, y + 18.0, ink)
+        }
+        2u64 => {
+            // Paper plane.
+            let x = ox + 36.0
+            let y = oy + 36.0
+            doodle_line(mut ctx, x, y + 10.0, x + 26.0, y - 12.0, ink)
+            doodle_line(mut ctx, x + 26.0, y - 12.0, x + 16.0, y + 18.0, ink)
+            doodle_line(mut ctx, x + 16.0, y + 18.0, x + 9.0, y + 11.0, ink)
+            doodle_line(mut ctx, x + 9.0, y + 11.0, x, y + 10.0, ink)
+            doodle_line(mut ctx, x + 9.0, y + 11.0, x + 26.0, y - 12.0, ink)
+        }
+        3u64 => {
+            // Smiley.
+            let cx = ox + 64.0
+            let cy = oy + 40.0
+            ctx.arc(pt(cx, cy), 13.0, 0.0, 6.283185, doodle_stroke(mut ctx, ink, 0.95))
+            ctx.arc(pt(cx - 4.0, cy - 3.0), 1.3, 0.0, 6.283185, doodle_stroke(mut ctx, ink, 0.95))
+            ctx.arc(pt(cx + 4.0, cy - 3.0), 1.3, 0.0, 6.283185, doodle_stroke(mut ctx, ink, 0.95))
+            ctx.arc(pt(cx, cy + 1.0), 7.0, 0.35, 2.79, doodle_stroke(mut ctx, ink, 0.95))
+        }
+        4u64 => {
+            // Rocket.
+            let x = ox + 54.0
+            let y = oy + 58.0
+            doodle_line(mut ctx, x, y, x + 12.0, y - 20.0, ink)
+            doodle_line(mut ctx, x + 12.0, y - 20.0, x + 22.0, y - 12.0, ink)
+            doodle_line(mut ctx, x + 22.0, y - 12.0, x + 10.0, y + 3.0, ink)
+            doodle_line(mut ctx, x + 10.0, y + 3.0, x, y, ink)
+            doodle_line(mut ctx, x + 5.0, y + 1.0, x + 2.0, y + 9.0, ink)
+            doodle_line(mut ctx, x + 2.0, y + 9.0, x + 9.0, y + 6.0, ink)
+            doodle_line(mut ctx, x + 17.0, y - 8.0, x + 25.0, y - 2.0, ink)
+        }
+        _ => {
+            // Pointer cursor and nodes.
+            let x = ox + 82.0
+            let y = oy + 42.0
+            doodle_line(mut ctx, x, y, x, y + 16.0, ink)
+            doodle_line(mut ctx, x, y + 16.0, x + 5.0, y + 12.0, ink)
+            doodle_line(mut ctx, x + 5.0, y + 12.0, x + 10.0, y + 18.0, ink)
+            doodle_line(mut ctx, x + 10.0, y + 18.0, x + 13.0, y + 16.0, ink)
+            doodle_line(mut ctx, x + 13.0, y + 16.0, x + 8.0, y + 10.0, ink)
+            doodle_line(mut ctx, x + 8.0, y + 10.0, x + 13.0, y + 7.0, ink)
+            ctx.arc(pt(ox + 24.0, oy + 78.0), 2.2, 0.0, 6.283185, doodle_stroke(mut ctx, ink, 0.95))
+            ctx.arc(pt(ox + 95.0, oy + 30.0), 2.2, 0.0, 6.283185, doodle_stroke(mut ctx, ink, 0.95))
+            doodle_line(mut ctx, ox + 26.0, oy + 76.0, ox + 93.0, oy + 32.0, ink)
+        }
+    }
+}
+
+/// Wallpaper plus content overlay used by the chat body.
+pub fn chat_wallpaper<Msg>(mut v: ui.View<Msg>, l: zazap_ui.FrameLayout, theme: zazap_ui.ThemeId) {
+    if zazap_ui.wallpaper_mode(theme) is zazap_ui.WallpaperMode.None { return }
+    let body = zazap_ui.chat_body_rect(l)
+    wallpaper(mut v, body.w, body.h, theme)
+}

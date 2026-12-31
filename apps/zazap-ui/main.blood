@@ -1,0 +1,444 @@
+/// Native Zazap UI demo: platform adapter over pkg/ui + pure pkg/zazap_ui.
+namespace zazap_ui_app
+
+pub enum Msg {
+    None,
+    Theme(zazap_ui.ThemeId),
+    OpenSettings,
+    CloseSettings,
+    SelectChat(u64),
+    BackToList,
+    ResizeNarrow,
+    ResizeWide,
+    Resized(f32),
+    OpenSearch,
+    Escape,
+    SetFilter(zazap_ui.Filter),
+    SearchChanged(str),
+    ComposerChanged(str),
+    SendDraft,
+    InsertNewline,
+    InsertCodeBlock,
+    RequestCopyCode,
+    CopyResult(bool),
+    ScrollMessages(f32),
+    CodeScroll(i64),
+    MoveSelection(i64),
+}
+
+pub struct Demo {
+    pub app: zazap_ui.AppState,
+    pub win_w: f32,
+    pub win_h: f32,
+    pub prefs_dir: str,
+    pub prefs_path: str,
+    pub persist_pending: bool,
+}
+
+priv fn is_light(theme: zazap_ui.ThemeId) -> bool {
+    theme is zazap_ui.ThemeId.ClassicLight || theme is zazap_ui.ThemeId.MinimalLight
+}
+
+priv fn shell(d: Demo, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec.standard(d.win_w, d.win_h)
+    spec.theme = if is_light(d.app.theme) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    sh.window_with(ui.app.MAIN, "Zazap", spec)
+    sh.on_change(|info| Msg.Resized(info.w))
+}
+
+priv fn draw(_wid: ui.app.Main, d: Demo, mut v: ui.View<Msg>) {
+    screen(d.app, d.win_w, d.win_h, mut v)
+}
+
+priv fn update(mut d: Demo, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        Msg.None => {}
+        Msg.Theme(theme) => {
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.SetTheme(theme))
+            d.persist_pending = true
+        }
+        Msg.OpenSettings => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.OpenSettings),
+        Msg.CloseSettings => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.CloseSettings),
+        Msg.SelectChat(id) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.SelectChat(id)),
+        Msg.BackToList => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.BackToList),
+        Msg.ResizeNarrow => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.ResizeNarrow),
+        Msg.ResizeWide => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.ResizeWide),
+        Msg.Resized(w) => {
+            d.win_w = w
+            if w < zazap_ui.NARROW_BREAKPOINT {
+                zazap_ui.apply(mut d.app, zazap_ui.AppEvent.ResizeNarrow)
+            } else {
+                zazap_ui.apply(mut d.app, zazap_ui.AppEvent.ResizeWide)
+            }
+        }
+        Msg.OpenSearch => {
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.OpenSearch)
+            cmds.focus(search_field_id())
+        }
+        Msg.Escape => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Escape),
+        Msg.SetFilter(f) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.SetFilter(f)),
+        Msg.SearchChanged(text) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.SearchChanged(text)),
+        Msg.ComposerChanged(text) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.ComposerChanged(text)),
+        Msg.SendDraft => {
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.SendDraft)
+            cmds.focus(composer_field_id())
+        }
+        Msg.InsertNewline => {
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.InsertNewline)
+            cmds.focus(composer_field_id())
+        }
+        Msg.InsertCodeBlock => {
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.InsertCodeBlock)
+            cmds.focus(composer_field_id())
+        }
+        Msg.RequestCopyCode => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.RequestCopyCode),
+        Msg.CopyResult(ok) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.CopyResult(ok)),
+        Msg.ScrollMessages(dy) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.ScrollMessages(dy)),
+        Msg.CodeScroll(delta) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.CodeScroll(delta)),
+        Msg.MoveSelection(delta) => zazap_ui.apply(mut d.app, zazap_ui.AppEvent.MoveSelection(delta)),
+    }
+}
+
+priv fn ensure_dir(dir: str) -> bool needs { std.sys.Fs } {
+    if dir.is_empty() { return false }
+    try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn save_prefs(dir: str, path: str, theme: zazap_ui.ThemeId) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    if !ensure_dir(dir) { return false }
+    try { std.sys.write_text(path, zazap_ui.prefs_encode(theme))? } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn load_prefs(path: str) -> zazap_ui.ThemeId needs { std.sys.Fs } {
+    if path.is_empty() { return zazap_ui.default_theme() }
+    let exists = std.sys.Fs.exists(path) ?? false
+    if !exists { return zazap_ui.default_theme() }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    zazap_ui.prefs_decode(text)
+}
+
+priv fn run_app(mut d: Demo, capture_path: str, startup_probe_path: str, start_ns: u64) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let capturing = !capture_path.is_empty()
+    let r = if capturing {
+        ui.app.Runner.open_headless<ui.app.Main, Msg>(ui.BackingScale.Retina2x)
+    } else {
+        ui.app.Runner.open<ui.app.Main, Msg>()
+    }
+    defer r.close()
+    let opened = false
+    let captured = false
+    let clean = true
+    defer { if !clean { r.abort_turn() } }
+    while !r.should_exit() {
+        clean = false
+        let alive = r.next(mut d, shell, draw, update)
+        if !alive { clean = true; break }
+        if !opened {
+            if r.open_count() == 0u64 { clean = true; return 2u8 }
+            opened = true
+            if !startup_probe_path.is_empty() {
+                write_startup_probe(startup_probe_path, start_ns)
+                clean = true
+                return 0u8
+            }
+        }
+        if capturing && !captured {
+            let saved = false
+            let _ = r.with_window(ui.app.MAIN, |sh| { saved = ui.Window.screenshot(sh, capture_path) })
+            clean = true
+            return if saved { 0u8 } else { 1u8 }
+        }
+        if d.persist_pending {
+            d.persist_pending = false
+            let _ = save_prefs(d.prefs_dir, d.prefs_path, d.app.theme)
+        }
+        match d.app.pending_copy.clone() {
+            .Some(text) => {
+                d.app.pending_copy = .None
+                let ok = false
+                let _ = r.with_window(ui.app.MAIN, |mut sh| { ok = sh.clipboard_write(text) })
+                let _ = r.send(mut d, ui.app.MAIN, Msg.CopyResult(ok), update)
+            }
+            .None => {}
+        }
+        clean = true
+    }
+    0u8
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: zazap-ui [--theme classic-dark|classic-light|minimal-light|minimal-dark] [--width N] [--height N] [--ephemeral] [--screenshot PATH]")
+    std.sys.Stdio.eprintln("  --ephemeral  do not load or save the theme preference (used by capture runs)")
+    std.sys.Stdio.eprintln("  --screenshot PATH  render one headless frame (2x) and save PNG; no input script")
+    std.sys.Stdio.eprintln("  --startup-probe PATH  write first-frame timing JSON (ms) and exit")
+    std.sys.Stdio.eprintln("  --bench PATH  run the synthetic 10k chats / 100k messages headless benchmark and write JSON")
+    std.sys.Stdio.eprintln("  --help       show this help")
+}
+
+priv fn bench_draw(d: Demo, mut v: ui.View<Msg>) {
+    screen(d.app, d.win_w, d.win_h, mut v)
+}
+
+priv fn now_ms_rounded(ns: u64) -> f64 {
+    (ns / 1000u64).to_f64() / 1000.0
+}
+
+priv fn mib_rounded(bytes: u64) -> f64 {
+    (bytes / 1024u64).to_f64() / 1024.0
+}
+
+priv fn percentile_ns(sorted: [u64], pct: u64) -> u64 {
+    if sorted.is_empty() { return 0u64 }
+    let idx = ((sorted.len() - 1u64) * pct + 50u64) / 100u64
+    sorted[std.num.min<u64>(idx, sorted.len() - 1u64)]
+}
+
+priv fn sort_frames(mut xs: Vec<u64>) {
+    let i = 1u64
+    while i < xs.len() {
+        let v = xs[i]
+        let j = i
+        while j > 0u64 && xs[j - 1u64] > v {
+            xs[j] = xs[j - 1u64]
+            j = j - 1u64
+        }
+        xs[j] = v
+        i = i + 1u64
+    }
+}
+
+priv fn bench_run(out_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let t_build0 = std.perf.now_ns()
+    let demo = Demo {
+        app: zazap_ui.synthetic_state(zazap_ui.ThemeId.ClassicDark),
+        win_w: 793.0,
+        win_h: 496.0,
+        prefs_dir: "",
+        prefs_path: "",
+        persist_pending: false,
+    }
+    let build_ns = std.perf.now_ns() - t_build0
+    let rss_build = std.perf.rss_bytes() ?? 0u64
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+    let t_first = std.perf.now_ns()
+    let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+    let first_ns = std.perf.now_ns() - t_first
+    let layout = zazap_ui.layout_for(793.0, 496.0)
+    let _ = layout
+    let (mat_contacts, mat_messages) = zazap_ui.materialized_counts(demo.app, 793.0, 496.0)
+    let nodes = w.node_count()
+
+    // Scroll frame timing: 120 frames, 40 pt wheel steps through the synthetic history.
+    let frames: Vec<u64> = []
+    let scrolls: Vec<u64> = []
+    for i in 0..120u64 {
+        let t0 = std.perf.now_ns()
+        zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.ScrollMessages(40.0))
+        let apply_ns = std.perf.now_ns() - t0
+        scrolls.push(apply_ns)
+        w.invalidate()
+        let f0 = std.perf.now_ns()
+        let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+        frames.push(std.perf.now_ns() - f0)
+        let _ = i
+    }
+    let sorted_frames = frames.clone()
+    sort_frames(mut sorted_frames)
+    let frame_p50 = percentile_ns(sorted_frames, 50u64)
+    let frame_p95 = percentile_ns(sorted_frames, 95u64)
+    let frame_p99 = percentile_ns(sorted_frames, 99u64)
+    let frame_max = if sorted_frames.is_empty() { 0u64 } else { sorted_frames[sorted_frames.len() - 1u64] }
+    let scroll_apply_p95 = percentile_ns(scrolls, 95u64)
+
+    // Search latency on the 10k chat/100k message dataset.
+    let s0 = std.perf.now_ns()
+    zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.SearchChanged("Conversa 9999"))
+    let search_apply_ns = std.perf.now_ns() - s0
+    let matches = zazap_ui.filtered_chat_ids(demo.app).len()
+    w.invalidate()
+    let sf0 = std.perf.now_ns()
+    let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+    let search_frame_ns = std.perf.now_ns() - sf0
+    w.invalidate()
+    let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+    let _ = matches
+
+    // Churn: repeated theme and conversation switches while keeping search cleared.
+    zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.SearchChanged(""))
+    w.invalidate()
+    let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+    let rss_before_churn = std.perf.rss_bytes() ?? 0u64
+    let themes = zazap_ui.all_themes()
+    let chat_id = 0u64
+    for i in 0..200u64 {
+        zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.SetTheme(themes[i % 4u64]))
+        chat_id = (i % 10000u64)
+        zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.SelectChat(chat_id))
+        w.invalidate()
+        let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+    }
+    let rss_churn_mid = std.perf.rss_bytes() ?? 0u64
+    for i in 200..400u64 {
+        zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.SetTheme(themes[i % 4u64]))
+        chat_id = (i % 10000u64)
+        zazap_ui.apply(mut demo.app, zazap_ui.AppEvent.SelectChat(chat_id))
+        w.invalidate()
+        let _ = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+    }
+    let rss_after_churn = std.perf.rss_bytes() ?? 0u64
+
+    // Idle: frames without invalidation must stay asleep.
+    let t_idle0 = std.perf.now_ns()
+    let idle_non_idle = 0u64
+    for _i in 0..60u64 {
+        let k = w.step_with(demo, mut sh, ui.OutlineText {}, bench_draw)
+        if !(k is ui.engine.FrameKind.Idle) { idle_non_idle = idle_non_idle + 1u64 }
+    }
+    let idle_ns = std.perf.now_ns() - t_idle0
+    let rss_idle = std.perf.rss_bytes() ?? 0u64
+    let peak_rss = std.perf.peak_rss_bytes() ?? rss_idle
+
+    let json = "{\n"
+    std.text.push(mut json, "  \"schema\": 1,\n")
+    std.text.push(mut json, "  \"kind\": \"zazap_ui_synthetic\",\n")
+    std.text.push(mut json, "  \"synthetic\": {\"chats\": ${zazap_ui.SYNTH_CHATS}, \"messages\": ${zazap_ui.SYNTH_MESSAGES}},\n")
+    std.text.push(mut json, "  \"layout\": {\"width_pt\": 793.0, \"height_pt\": 496.0, \"backing_scale\": 2.0},\n")
+    std.text.push(mut json, "  \"build_state_ms\": ${now_ms_rounded(build_ns)},\n")
+    std.text.push(mut json, "  \"first_frame_ms\": ${now_ms_rounded(first_ns)},\n")
+    std.text.push(mut json, "  \"frame_count\": ${frames.len()},\n")
+    std.text.push(mut json, "  \"frame_p50_ms\": ${now_ms_rounded(frame_p50)},\n")
+    std.text.push(mut json, "  \"frame_p95_ms\": ${now_ms_rounded(frame_p95)},\n")
+    std.text.push(mut json, "  \"frame_p99_ms\": ${now_ms_rounded(frame_p99)},\n")
+    std.text.push(mut json, "  \"frame_max_ms\": ${now_ms_rounded(frame_max)},\n")
+    std.text.push(mut json, "  \"scroll_apply_p95_ms\": ${now_ms_rounded(scroll_apply_p95)},\n")
+    std.text.push(mut json, "  \"search_query\": \"Conversa 9999\",\n")
+    std.text.push(mut json, "  \"search_matches\": ${matches},\n")
+    std.text.push(mut json, "  \"search_apply_ms\": ${now_ms_rounded(search_apply_ns)},\n")
+    std.text.push(mut json, "  \"search_frame_ms\": ${now_ms_rounded(search_frame_ns)},\n")
+    std.text.push(mut json, "  \"materialized_contacts\": ${mat_contacts},\n")
+    std.text.push(mut json, "  \"materialized_messages\": ${mat_messages},\n")
+    std.text.push(mut json, "  \"scene_nodes\": ${nodes},\n")
+    std.text.push(mut json, "  \"churn_cycles\": 400,\n")
+    std.text.push(mut json, "  \"rss_after_build_mib\": ${mib_rounded(rss_build)},\n")
+    std.text.push(mut json, "  \"rss_before_churn_mib\": ${mib_rounded(rss_before_churn)},\n")
+    std.text.push(mut json, "  \"rss_after_churn_mid_mib\": ${mib_rounded(rss_churn_mid)},\n")
+    std.text.push(mut json, "  \"rss_after_churn_mib\": ${mib_rounded(rss_after_churn)},\n")
+    std.text.push(mut json, "  \"rss_growth_first_half_mib\": ${mib_rounded(if rss_churn_mid > rss_before_churn { rss_churn_mid - rss_before_churn } else { 0u64 })},\n")
+    std.text.push(mut json, "  \"rss_growth_second_half_mib\": ${mib_rounded(if rss_after_churn > rss_churn_mid { rss_after_churn - rss_churn_mid } else { 0u64 })},\n")
+    std.text.push(mut json, "  \"rss_growth_mib\": ${mib_rounded(if rss_after_churn > rss_before_churn { rss_after_churn - rss_before_churn } else { 0u64 })},\n")
+    std.text.push(mut json, "  \"idle_ticks\": 60,\n")
+    std.text.push(mut json, "  \"idle_non_idle_frames\": ${idle_non_idle},\n")
+    std.text.push(mut json, "  \"idle_ms\": ${now_ms_rounded(idle_ns)},\n")
+    std.text.push(mut json, "  \"idle_rss_mib\": ${mib_rounded(rss_idle)},\n")
+    std.text.push(mut json, "  \"peak_rss_mib\": ${mib_rounded(peak_rss)}\n")
+    std.text.push(mut json, "}\n")
+    let ok = true
+    try { std.sys.write_text(out_path, json)? } catch { std.sys.IoError { .. } => ok = false }
+    if !ok {
+        std.sys.Stdio.eprintln("zazap-ui: failed to write bench JSON to ${out_path}")
+        return 1u8
+    }
+    0u8
+}
+
+priv fn write_startup_probe(path: str, start_ns: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let elapsed = std.perf.now_ns() - start_ns
+    let json = "{\"first_frame_ms\": ${now_ms_rounded(elapsed)}, \"rss_mib\": ${mib_rounded(std.perf.rss_bytes() ?? 0u64)}}\n"
+    let ok = true
+    try { std.sys.write_text(path, json)? } catch { std.sys.IoError { .. } => ok = false }
+    if !ok { std.sys.Stdio.eprintln("zazap-ui: failed to write startup probe to ${path}") }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let start_ns = std.perf.now_ns()
+    let args = std.os.args()
+    let theme = zazap_ui.default_theme()
+    let theme_arg = false
+    let width = 793.0f32
+    let height = 496.0f32
+    let ephemeral = false
+    let help = false
+    let screenshot_path = ""
+    let bench_path = ""
+    let startup_probe_path = ""
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--theme" && i + 1u64 < args.len() {
+            theme_arg = true
+            match zazap_ui.theme_from_key(args[i + 1u64]) {
+                .Some(t) => theme = t,
+                .None => {
+                    std.sys.Stdio.eprintln("zazap-ui: unknown theme '${args[i + 1u64]}'")
+                    return 2u8
+                }
+            }
+            i += 2u64
+            continue
+        }
+        if a == "--width" && i + 1u64 < args.len() {
+            width = (std.num.parse_u64(args[i + 1u64]) ?? width.to_u64()).to_f32()
+            i += 2u64
+            continue
+        }
+        if a == "--height" && i + 1u64 < args.len() {
+            height = (std.num.parse_u64(args[i + 1u64]) ?? height.to_u64()).to_f32()
+            i += 2u64
+            continue
+        }
+        if a == "--screenshot" && i + 1u64 < args.len() {
+            screenshot_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--bench" && i + 1u64 < args.len() {
+            bench_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--startup-probe" && i + 1u64 < args.len() {
+            startup_probe_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--ephemeral" {
+            ephemeral = true
+        } else if a == "--help" || a == "-h" {
+            help = true
+        }
+        i += 1u64
+    }
+    if help {
+        print_help()
+        return 0u8
+    }
+    if !bench_path.is_empty() {
+        return bench_run(bench_path)
+    }
+
+    let prefs_dir = match std.sys.config_dir() {
+        .Some(dir) => "${dir}/zazap",
+        .None => "",
+    }
+    let prefs_path = if prefs_dir.is_empty() { "" } else { "${prefs_dir}/ui.prefs" }
+    if !theme_arg && !ephemeral {
+        theme = load_prefs(prefs_path)
+    }
+    let app = zazap_ui.new_state(theme)
+    let demo = Demo {
+        app,
+        win_w: width,
+        win_h: height,
+        prefs_dir,
+        prefs_path,
+        persist_pending: false,
+    }
+    provide { ui.WindowHost } {
+        run_app(mut demo, screenshot_path, startup_probe_path, start_ns)
+    }
+}

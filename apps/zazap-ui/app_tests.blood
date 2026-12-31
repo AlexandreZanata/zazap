@@ -1,0 +1,311 @@
+/// Integration tests for the native Zazap UI adapter (pkg/ui headless Scene).
+namespace zazap_ui_app
+
+priv fn test_draw(d: Demo, mut v: ui.View<Msg>) {
+    screen(d.app, d.win_w, d.win_h, mut v)
+}
+
+priv fn test_on(mut d: Demo, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut d, move msg, mut cmds)
+    move cmds
+}
+
+priv fn new_demo(theme: zazap_ui.ThemeId) -> Demo {
+    Demo {
+        app: zazap_ui.new_state(theme),
+        win_w: 793.0,
+        win_h: 496.0,
+        prefs_dir: "",
+        prefs_path: "",
+        persist_pending: false,
+    }
+}
+
+priv fn input_scene(mut d: Demo, mut w: ui.Scene<Msg>, ev: ui.Input) {
+    w.input_with(mut d, ev, test_draw, test_on)
+}
+
+test "native scene renders all four themes with identical geometry and a11y tree" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let k = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    assert !(k is ui.engine.FrameKind.Idle)
+    let n0 = w.node_count()
+    assert n0 > 60u64
+    assert w.a11y_count() > 0u64
+    let root_id = ui.key("root")
+    let chat_id = ui.key("root").child("chat")
+    let sidebar_id = ui.key("root").child("sidebar")
+    let r0 = w.rect_of(root_id) ?? return
+    let c0 = w.rect_of(chat_id) ?? return
+    let s0 = w.rect_of(sidebar_id) ?? return
+    for t in zazap_ui.all_themes() {
+        d.app.theme = t
+        w.invalidate()
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+        // Minimal themes omit the wallpaper canvas node (zero allocation); layout stays identical.
+        let expected_nodes = if zazap_ui.is_minimal(t) { n0 - 1u64 } else { n0 }
+        assert w.node_count() == expected_nodes
+        let rt = w.rect_of(root_id) ?? return
+        let ct = w.rect_of(chat_id) ?? return
+        let st = w.rect_of(sidebar_id) ?? return
+        assert rt == r0 && ct == c0 && st == s0
+    }
+}
+
+test "native scene click interactions: chat, filters, settings, theme and back" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+
+    let row1 = ui.key("root").child("sidebar").child("contact-list").child("contact-row-1")
+    input_scene(mut d, mut w, .Activate { id: row1 })
+    assert d.app.active_chat == 1u64
+    assert d.app.screen is zazap_ui.ScreenState.WideChat
+
+    let chip_unread = ui.key("root").child("sidebar").child("filters").child("chip-unread")
+    input_scene(mut d, mut w, .Activate { id: chip_unread })
+    assert d.app.filter is zazap_ui.Filter.Unread
+    assert zazap_ui.filtered_chat_ids(d.app).len() == 2u64
+    let chip_all = ui.key("root").child("sidebar").child("filters").child("chip-all")
+    input_scene(mut d, mut w, .Activate { id: chip_all })
+    assert d.app.filter is zazap_ui.Filter.All
+
+    let gear = ui.key("root").child("rail").child("nav-settings")
+    input_scene(mut d, mut w, .Activate { id: gear })
+    assert d.app.screen is zazap_ui.ScreenState.WideSettings && d.app.focus is zazap_ui.FocusArea.Settings
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    let theme_opt = ui.key("root").child("settings").child("theme-options").child("theme-minimal-light")
+    input_scene(mut d, mut w, .Activate { id: theme_opt })
+    assert d.app.theme is zazap_ui.ThemeId.MinimalLight
+    assert d.persist_pending
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert d.app.screen is zazap_ui.ScreenState.WideChat
+}
+
+test "native scene Ctrl K focuses search, text updates query and filters list" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert d.app.focus is zazap_ui.FocusArea.Search
+    assert w.focused() == search_field_id()
+    input_scene(mut d, mut w, .Commit { text: "autonomia" })
+    assert d.app.search_query == "autonomia"
+    assert zazap_ui.filtered_chat_ids(d.app).len() == 1u64
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert d.app.search_query.is_empty()
+    assert d.app.focus is zazap_ui.FocusArea.None
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert w.focused() == search_field_id()
+    input_scene(mut d, mut w, .Commit { text: "zzzz-nada" })
+    assert d.app.search_query == "zzzz-nada"
+    assert zazap_ui.filtered_chat_ids(d.app).is_empty()
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert d.app.search_query.is_empty()
+    assert d.app.focus is zazap_ui.FocusArea.None
+}
+
+test "native scene composer: typing, Shift+Enter newline, Enter sends, code button inserts" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    input_scene(mut d, mut w, .Focus { id: composer_field_id() })
+    input_scene(mut d, mut w, .Commit { text: "primeira linha" })
+    assert zazap_ui.current_draft(d.app) == "primeira linha"
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods { shift: true } })
+    assert zazap_ui.current_draft(d.app) == "primeira linha\n"
+    input_scene(mut d, mut w, .Focus { id: composer_field_id() })
+    input_scene(mut d, mut w, .Commit { text: "segunda" })
+    assert zazap_ui.current_draft(d.app).contains("segunda")
+    let before = d.app.chats[0u64].messages.len()
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert d.app.chats[0u64].messages.len() == before + 1u64
+    assert zazap_ui.current_draft(d.app).is_empty()
+
+    let code_btn = ui.key("root").child("chat").child("chat-body").child("chat-content").child("composer-wrap").child("composer").child("code-btn")
+    input_scene(mut d, mut w, .Activate { id: code_btn })
+    assert zazap_ui.current_draft(d.app) == zazap_ui.CODE_SOURCE
+}
+
+test "native scene copy button requests exact code without metadata; failure keeps label honest" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    let copy_btn = ui.key("root").child("chat").child("chat-body").child("chat-content")
+        .child("messages").child("message-list").child("msg-3").child("recv-bubble-3")
+        .child("code-block").child("code-head").child("copy")
+    input_scene(mut d, mut w, .Activate { id: copy_btn })
+    assert d.app.pending_copy is .Some(v) && v == zazap_ui.CODE_SOURCE
+    assert d.app.copy_state is zazap_ui.CopyState.Idle
+    // Adapter reports clipboard failure -> never show success.
+    let _ = test_on(mut d, Msg.CopyResult(false), ui.Cmds.new<Msg>())
+    assert d.app.copy_state is zazap_ui.CopyState.Failed
+    // Clipboard success -> Copied.
+    let _ = test_on(mut d, Msg.CopyResult(true), ui.Cmds.new<Msg>())
+    assert d.app.copy_state is zazap_ui.CopyState.Copied
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+}
+
+test "native scene narrow resize transitions render list/chat/settings panes" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 420.0, 720.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    let _ = test_on(mut d, Msg.Resized(420.0), ui.Cmds.new<Msg>())
+    assert d.app.screen is zazap_ui.ScreenState.NarrowChat
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert d.app.screen is zazap_ui.ScreenState.NarrowList
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    let row0 = ui.key("root").child("sidebar").child("contact-list").child("contact-row-0")
+    input_scene(mut d, mut w, .Activate { id: row0 })
+    assert d.app.screen is zazap_ui.ScreenState.NarrowChat
+}
+
+test "prefs persistence round-trips through platform Fs contract" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_ui_app_")?
+        defer std.r#test.TempDir.close(move td)?
+        let dir = std.path.join(td.path(), "config/zazap")
+        let path = std.path.join(dir, "ui.prefs")
+        for t in zazap_ui.all_themes() {
+            assert save_prefs(dir, path, t)
+            assert load_prefs(path) == t
+            let text = std.sys.Fs.read_text(path) ?? ""
+            assert text.contains(zazap_ui.theme_key(t))
+        }
+    }
+}
+
+test "native scene keyboard arrows navigate filtered chats and wheel scrolls history" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    assert d.app.focus is zazap_ui.FocusArea.Search
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Down, mods: ui.Mods {} })
+    assert d.app.active_chat == 1u64
+    assert d.app.focus is zazap_ui.FocusArea.Search
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Down, mods: ui.Mods {} })
+    assert d.app.active_chat == 2u64
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Up, mods: ui.Mods {} })
+    assert d.app.active_chat == 1u64
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+
+    // Wheel over the message list advances the virtual history window.
+    let list_id = ui.key("root").child("chat").child("chat-body").child("chat-content").child("messages")
+    let r = w.rect_of(list_id) ?? return
+    let px = r.x + r.w * 0.5
+    let py = r.y + r.h * 0.5
+    input_scene(mut d, mut w, .Move { x: px, y: py })
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    input_scene(mut d, mut w, .Wheel { x: px, y: py, dy: 40.0 })
+    assert d.app.msg_scroll > 0u64
+}
+
+test "native scene long text, no results, theme change while typing and responsive scales" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(256, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+
+    // Long composed message wraps inside the chat width instead of overflowing.
+    let long_text = "Texto muito longo para validar quebra de linha e altura variável do balão sem estourar a largura da conversa. ${"Repetição longa com acentos: ação, coração, português. "}"
+    input_scene(mut d, mut w, .Focus { id: composer_field_id() })
+    input_scene(mut d, mut w, .Commit { text: long_text })
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    let bubble = ui.key("root").child("chat").child("chat-body").child("chat-content")
+        .child("messages").child("message-list").child("msg-6").child("sent-bubble-6")
+    let chat_rect = w.rect_of(ui.key("root").child("chat")) ?? return
+    let bubble_rect = w.rect_of(bubble) ?? return
+    assert bubble_rect.w <= chat_rect.w
+    assert bubble_rect.h > 30.0
+
+    // Draft and selection survive settings + theme change while typing.
+    input_scene(mut d, mut w, .Focus { id: composer_field_id() })
+    input_scene(mut d, mut w, .Commit { text: "rascunho em andamento" })
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    let gear = ui.key("root").child("rail").child("nav-settings")
+    input_scene(mut d, mut w, .Activate { id: gear })
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    let opt = ui.key("root").child("settings").child("theme-options").child("theme-minimal-dark")
+    input_scene(mut d, mut w, .Activate { id: opt })
+    assert d.app.theme is zazap_ui.ThemeId.MinimalDark
+    assert zazap_ui.current_draft(d.app) == "rascunho em andamento"
+    assert d.app.active_chat == 0u64
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert zazap_ui.current_draft(d.app) == "rascunho em andamento"
+
+    // No-results state.
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Char { ch: 107u32 }, mods: ui.Mods { cmd: true } })
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    assert w.focused() == search_field_id()
+    input_scene(mut d, mut w, .Commit { text: "zzzzz-nada" })
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    assert zazap_ui.filtered_chat_ids(d.app).is_empty()
+    let empty = ui.key("root").child("sidebar").child("contact-list").child("empty")
+    let er = w.rect_of(empty) ?? return
+    assert er.h > 20.0
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+
+    // Responsive sizes and logical 100/125/150% scale equivalents.
+    let cases = [
+        (640.0f32, 360.0f32),
+        (960.0f32, 540.0f32),
+        (634.0f32, 397.0f32),
+        (528.0f32, 331.0f32),
+    ]
+    for c in cases {
+        input_scene(mut d, mut w, .Resize { width: c.0, height: c.1 })
+        let _ = test_on(mut d, Msg.Resized(c.0), ui.Cmds.new<Msg>())
+        w.invalidate()
+        let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+        let root = w.rect_of(ui.key("root")) ?? return
+        assert root.w == c.0 && root.h == c.1
+    }
+}
+
+test "synthetic 10k chats and 100k messages materialize only visible rows" {
+    let mut_d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    mut_d.app = zazap_ui.synthetic_state(zazap_ui.ThemeId.ClassicDark)
+    let w = ui.Scene.open<Msg>(512, 793.0, 496.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(mut_d, mut sh, ui.OutlineText {}, test_draw)
+    assert mut_d.app.contacts.len() == 10000u64
+    assert mut_d.app.chats.len() == 10000u64
+    let (mc, mm) = zazap_ui.materialized_counts(mut_d.app, 793.0, 496.0)
+    assert mc <= 20u64 && mm <= 20u64
+    assert w.node_count() < 800u64
+    // Scroll deep into the 100k history and back: materialization stays bounded.
+    zazap_ui.apply(mut mut_d.app, zazap_ui.AppEvent.ScrollMessages(50000.0))
+    w.invalidate()
+    let _ = w.step_with(mut_d, mut sh, ui.OutlineText {}, test_draw)
+    let (_, mm2) = zazap_ui.materialized_counts(mut_d.app, 793.0, 496.0)
+    assert mm2 <= 20u64
+    assert mut_d.app.msg_scroll > 0u64
+}

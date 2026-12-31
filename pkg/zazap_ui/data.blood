@@ -1,0 +1,348 @@
+/// Deterministic local demonstration data for the Zazap conversation screen.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum AvatarKind {
+    Person,
+    Group,
+    Brand,
+    Landscape,
+}
+
+@derive(Copy, Eq, Show)
+pub enum AvatarGlyph {
+    Face,
+    FuelPump,
+    ZMark,
+    CodeBrackets,
+    LandscapeSunset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum FaceVariant {
+    Ana,
+    Lucas,
+    Mariana,
+    Pedro,
+    Camila,
+    Bruno,
+    Profile,
+}
+
+/// Natural colours are kept in the model; minimal themes derive grayscale for non-person avatars.
+@derive(Copy, Eq, Show)
+pub struct AvatarSpec {
+    pub kind: AvatarKind,
+    pub glyph: AvatarGlyph,
+    pub face: FaceVariant,
+    pub bg: u32,
+    pub fg: u32,
+    pub skin: u32,
+    pub hair: u32,
+    pub shirt: u32,
+    pub accent: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PreviewKind {
+    Text,
+    Audio,
+    Photo,
+}
+
+@derive(Eq, Show)
+pub struct Contact {
+    pub id: u64,
+    pub name: str,
+    pub subtitle: str,
+    pub preview: str,
+    pub time: str,
+    pub unread: u64,
+    pub pinned: bool,
+    pub favorite: bool,
+    pub is_group: bool,
+    pub preview_kind: PreviewKind,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Receipt {
+    None,
+    Sent,
+    Delivered,
+    Read,
+}
+
+@derive(Eq, Show)
+pub struct Message {
+    pub id: u64,
+    pub from_me: bool,
+    pub author: str,
+    pub time: str,
+    pub text: str,
+    pub code: str,
+    pub language: str,
+    pub reaction_emoji: str,
+    pub reaction_count: u64,
+    pub receipt: Receipt,
+}
+
+@derive(Eq, Show)
+pub struct ChatData {
+    pub chat_id: u64,
+    pub messages: Vec<Message>,
+}
+
+pub fn avatar_person(face: FaceVariant, bg: u32, skin: u32, hair: u32, shirt: u32, accent: u32) -> AvatarSpec {
+    AvatarSpec {
+        kind: AvatarKind.Person,
+        glyph: AvatarGlyph.Face,
+        face,
+        bg,
+        fg: 0xFFFFFFu32,
+        skin,
+        hair,
+        shirt,
+        accent,
+    }
+}
+
+fn avatar_group(glyph: AvatarGlyph, bg: u32, fg: u32) -> AvatarSpec {
+    AvatarSpec {
+        kind: AvatarKind.Group,
+        glyph,
+        face: FaceVariant.Ana,
+        bg,
+        fg,
+        skin: 0u32,
+        hair: 0u32,
+        shirt: 0u32,
+        accent: 0u32,
+    }
+}
+
+fn avatar_brand(glyph: AvatarGlyph, bg: u32, fg: u32) -> AvatarSpec {
+    AvatarSpec {
+        kind: AvatarKind.Brand,
+        glyph,
+        face: FaceVariant.Ana,
+        bg,
+        fg,
+        skin: 0u32,
+        hair: 0u32,
+        shirt: 0u32,
+        accent: 0u32,
+    }
+}
+
+fn avatar_landscape(c1: u32, c2: u32, c3: u32, sun: u32) -> AvatarSpec {
+    AvatarSpec {
+        kind: AvatarKind.Landscape,
+        glyph: AvatarGlyph.LandscapeSunset,
+        face: FaceVariant.Ana,
+        bg: c1,
+        fg: sun,
+        skin: c2,
+        hair: c3,
+        shirt: c2,
+        accent: sun,
+    }
+}
+
+pub fn demo_contacts() -> Vec<Contact> {
+    let out: Vec<Contact> = []
+    out.push(Contact {
+        id: 0u64,
+        name: "Abastevo Dev",
+        subtitle: "Ana, Lucas, Pedro e você",
+        preview: "Ana: Boa! Vou abrir o PR.",
+        time: "15:42",
+        unread: 0u64,
+        pinned: true,
+        favorite: true,
+        is_group: true,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_group(AvatarGlyph.FuelPump, 0x0B3B33u32, 0x55F5AAu32),
+    })
+    out.push(Contact {
+        id: 1u64,
+        name: "Lucas Martins",
+        subtitle: "",
+        preview: "Te mandei o link",
+        time: "15:38",
+        unread: 2u64,
+        pinned: false,
+        favorite: false,
+        is_group: false,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_person(FaceVariant.Lucas, 0xCFE3F2u32, 0xD9A07Au32, 0x2A1D17u32, 0x3E6B8Cu32, 0x2A1D17u32),
+    })
+    out.push(Contact {
+        id: 2u64,
+        name: "Design • Zaflas",
+        subtitle: "",
+        preview: "Clara: Ficou lindo!",
+        time: "15:21",
+        unread: 0u64,
+        pinned: false,
+        favorite: true,
+        is_group: true,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_brand(AvatarGlyph.ZMark, 0x0A0A0Au32, 0xFFFFFFu32),
+    })
+    out.push(Contact {
+        id: 3u64,
+        name: "Mariana Costa",
+        subtitle: "",
+        preview: "Áudio • 0:24",
+        time: "14:55",
+        unread: 0u64,
+        pinned: false,
+        favorite: true,
+        is_group: false,
+        preview_kind: PreviewKind.Audio,
+        avatar: avatar_person(FaceVariant.Mariana, 0xF3E3C8u32, 0xF0C6A4u32, 0x4A2E1Eu32, 0xC48A2Cu32, 0x2B2B2Bu32),
+    })
+    out.push(Contact {
+        id: 4u64,
+        name: "Família",
+        subtitle: "",
+        preview: "Mãe: Quem vem hoje?",
+        time: "14:20",
+        unread: 3u64,
+        pinned: false,
+        favorite: false,
+        is_group: true,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_landscape(0xF2B36Au32, 0xE7C39Au32, 0x3F5D4Au32, 0xFFE090u32),
+    })
+    out.push(Contact {
+        id: 5u64,
+        name: "Pedro Alves",
+        subtitle: "",
+        preview: "Fechou, valeu!",
+        time: "13:08",
+        unread: 0u64,
+        pinned: false,
+        favorite: false,
+        is_group: false,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_person(FaceVariant.Pedro, 0xDDE8D5u32, 0xD2A07Cu32, 0x2B211Au32, 0x4C6B4Fu32, 0x2E2E2Eu32),
+    })
+    out.push(Contact {
+        id: 6u64,
+        name: "Dev Brasil",
+        subtitle: "",
+        preview: "Rafa: Saiu a nova versão",
+        time: "12:45",
+        unread: 0u64,
+        pinned: false,
+        favorite: false,
+        is_group: true,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_brand(AvatarGlyph.CodeBrackets, 0x4B2A7Bu32, 0xFFFFFFu32),
+    })
+    out.push(Contact {
+        id: 7u64,
+        name: "Camila Rocha",
+        subtitle: "",
+        preview: "Reunião às 16h?",
+        time: "11:30",
+        unread: 0u64,
+        pinned: false,
+        favorite: true,
+        is_group: false,
+        preview_kind: PreviewKind.Text,
+        avatar: avatar_person(FaceVariant.Camila, 0xE8DDF2u32, 0xF1C9A9u32, 0x5B3A25u32, 0xB9566Cu32, 0x5B3A25u32),
+    })
+    out.push(Contact {
+        id: 8u64,
+        name: "Bruno Lima",
+        subtitle: "",
+        preview: "Foto",
+        time: "Ontem",
+        unread: 0u64,
+        pinned: false,
+        favorite: false,
+        is_group: false,
+        preview_kind: PreviewKind.Photo,
+        avatar: avatar_person(FaceVariant.Bruno, 0xD8EDE8u32, 0xA66D4Eu32, 0x1E1714u32, 0x2E7A78u32, 0x1E1714u32),
+    })
+    out
+}
+
+pub fn author_avatar(name: str) -> AvatarSpec {
+    if name == "Ana Souza" {
+        avatar_person(FaceVariant.Ana, 0xE8DCC8u32, 0xE8B99Au32, 0x2E1C14u32, 0xC96B5Bu32, 0x2E1C14u32)
+    } else if name == "Clara" {
+        avatar_person(FaceVariant.Camila, 0xE8DDF2u32, 0xF1C9A9u32, 0x5B3A25u32, 0xB9566Cu32, 0x5B3A25u32)
+    } else {
+        avatar_person(FaceVariant.Lucas, 0xCFE3F2u32, 0xD9A07Au32, 0x2A1D17u32, 0x3E6B8Cu32, 0x2A1D17u32)
+    }
+}
+
+pub fn profile_avatar() -> AvatarSpec {
+    avatar_person(FaceVariant.Profile, 0xE7E1D6u32, 0xE7B99Au32, 0x35231Au32, 0x4F6D7Au32, 0x35231Au32)
+}
+
+fn incoming(id: u64, author: str, text: str, time: str) -> Message {
+    Message {
+        id,
+        from_me: false,
+        author: author.clone(),
+        time: time.clone(),
+        text: text.clone(),
+        code: "",
+        language: "",
+        reaction_emoji: "",
+        reaction_count: 0u64,
+        receipt: Receipt.None,
+    }
+}
+
+fn outgoing(id: u64, text: str, time: str) -> Message {
+    Message {
+        id,
+        from_me: true,
+        author: "",
+        time: time.clone(),
+        text: text.clone(),
+        code: "",
+        language: "",
+        reaction_emoji: "",
+        reaction_count: 0u64,
+        receipt: Receipt.Read,
+    }
+}
+
+pub fn demo_chats() -> Vec<ChatData> {
+    let out: Vec<ChatData> = []
+    // 0 — Abastevo Dev (five messages from the references).
+    let ab: Vec<Message> = []
+    ab.push(incoming(1u64, "Ana Souza", "Pode revisar o cálculo de autonomia?", "15:38"))
+    ab.push(outgoing(2u64, "Claro! Me manda o trecho.", "15:39"))
+    ab.push(Message {
+        id: 3u64,
+        from_me: false,
+        author: "Ana Souza",
+        time: "15:40",
+        text: "Agora uso a média do veículo.",
+        code: CODE_SOURCE,
+        language: CODE_LANGUAGE,
+        reaction_emoji: "👍",
+        reaction_count: 1u64,
+        receipt: Receipt.None,
+    })
+    ab.push(outgoing(4u64, "Testei com 40 L a 12 km/L. Deu 480 km certinho!", "15:41"))
+    ab.push(incoming(5u64, "Ana Souza", "Boa! Vou abrir o PR.", "15:42"))
+    out.push(ChatData { chat_id: 0u64, messages: ab })
+    out.push(ChatData { chat_id: 1u64, messages: [incoming(1u64, "", "Te mandei o link", "15:38")] })
+    out.push(ChatData { chat_id: 2u64, messages: [incoming(1u64, "Clara", "Ficou lindo!", "15:21")] })
+    out.push(ChatData { chat_id: 3u64, messages: [incoming(1u64, "", "Áudio • 0:24", "14:55")] })
+    out.push(ChatData { chat_id: 4u64, messages: [incoming(1u64, "Mãe", "Quem vem hoje?", "14:20")] })
+    out.push(ChatData { chat_id: 5u64, messages: [incoming(1u64, "", "Fechou, valeu!", "13:08")] })
+    out.push(ChatData { chat_id: 6u64, messages: [incoming(1u64, "Rafa", "Saiu a nova versão", "12:45")] })
+    out.push(ChatData { chat_id: 7u64, messages: [incoming(1u64, "", "Reunião às 16h?", "11:30")] })
+    out.push(ChatData { chat_id: 8u64, messages: [incoming(1u64, "", "Foto", "Ontem")] })
+    out
+}

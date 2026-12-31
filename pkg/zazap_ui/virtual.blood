@@ -1,0 +1,140 @@
+/// Platform-independent virtual list index with prefix sums, bounded visible windows and
+/// anchor-preserving prepend/recalculation. Heights use 1/64-point integer units.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub struct VisibleRange {
+    pub first: u64,
+    pub end: u64,
+    pub offset: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Anchor {
+    pub index: u64,
+    pub offset: u64,
+}
+
+pub struct VirtualIndex {
+    pub heights: Vec<u64>,
+    pub prefix: Vec<u64>,
+}
+
+pub fn VirtualIndex.new() -> VirtualIndex {
+    VirtualIndex { heights: [], prefix: [0u64] }
+}
+
+pub fn VirtualIndex.len(v: VirtualIndex) -> u64 { v.heights.len() }
+
+pub fn VirtualIndex.total(v: VirtualIndex) -> u64 {
+    if v.prefix.is_empty() { 0u64 } else { v.prefix[v.prefix.len() - 1u64] }
+}
+
+pub fn VirtualIndex.push(mut v: VirtualIndex, h: u64) {
+    let total = v.total()
+    v.heights.push(h)
+    v.prefix.push(total + h)
+}
+
+pub fn VirtualIndex.prepend(mut v: VirtualIndex, h: u64) {
+    let out: Vec<u64> = []
+    out.push(h)
+    for x in v.heights { out.push(x) }
+    v.heights = out
+    v.rebuild_prefix()
+}
+
+pub fn VirtualIndex.prepend_many(mut v: VirtualIndex, heights: [u64]) {
+    let out: Vec<u64> = []
+    for x in heights { out.push(x) }
+    for x in v.heights { out.push(x) }
+    v.heights = out
+    v.rebuild_prefix()
+}
+
+pub fn VirtualIndex.rebuild_prefix(mut v: VirtualIndex) {
+    let prefix: Vec<u64> = [0u64]
+    let sum = 0u64
+    for h in v.heights {
+        sum = sum + h
+        prefix.push(sum)
+    }
+    v.prefix = prefix
+}
+
+pub fn VirtualIndex.recalc(mut v: VirtualIndex, row: u64, h: u64) {
+    if row >= v.heights.len() { return }
+    v.heights[row] = h
+    v.rebuild_prefix()
+}
+
+/// First row intersecting `scroll`, plus a bounded overscan window around the viewport.
+pub fn VirtualIndex.visible(v: VirtualIndex, scroll: u64, viewport: u64, overscan: u64) -> VisibleRange {
+    let n = v.len()
+    if n == 0u64 || viewport == 0u64 { return VisibleRange { first: 0u64, end: 0u64, offset: 0 } }
+    let max_scroll = if v.total() > viewport { v.total() - viewport } else { 0u64 }
+    let y = std.num.min<u64>(scroll, max_scroll)
+    // Binary search: first row whose bottom is > y.
+    let lo = 0u64
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if v.prefix[mid + 1u64] <= y { lo = mid + 1u64 } else { hi = mid }
+    }
+    let first_raw = lo
+    let first = if first_raw > overscan { first_raw - overscan } else { 0u64 }
+    let y_end = y + viewport
+    let lo2 = first_raw
+    let hi2 = n
+    while lo2 < hi2 {
+        let mid = lo2 + (hi2 - lo2) / 2u64
+        if v.prefix[mid] < y_end { lo2 = mid + 1u64 } else { hi2 = mid }
+    }
+    let end_raw = lo2
+    let end = std.num.min<u64>(n, end_raw + overscan)
+    let offset = v.prefix[first].to_i64() - y.to_i64()
+    VisibleRange { first, end, offset }
+}
+
+pub fn VirtualIndex.anchor_at(v: VirtualIndex, scroll: u64, viewport: u64) -> Anchor {
+    let r = v.visible(scroll, viewport, 0u64)
+    if r.first >= v.len() { return Anchor { index: v.len(), offset: 0u64 } }
+    let y = if v.total() > viewport { std.num.min<u64>(scroll, v.total() - viewport) } else { 0u64 }
+    Anchor { index: r.first, offset: y - v.prefix[r.first] }
+}
+
+pub fn VirtualIndex.scroll_for_anchor(v: VirtualIndex, a: Anchor) -> u64 {
+    if a.index >= v.len() { return 0u64 }
+    v.prefix[a.index] + a.offset
+}
+
+pub fn Anchor.after_prepend(a: Anchor, count: u64) -> Anchor {
+    Anchor { index: a.index + count, offset: a.offset }
+}
+
+/// Deterministic estimated height for a message bubble in 1/64-point units.
+pub fn estimate_message_height_units(m: Message) -> u64 {
+    let pt = 33u64
+    if !m.author.is_empty() { pt += 10u64 }
+    if !m.code.is_empty() {
+        pt += 20u64 + 14u64 * m.code.lines().len()
+        if m.reaction_count > 0u64 { pt += 8u64 }
+    } else if m.text.len() > 45u64 {
+        pt += ((m.text.len() - 1u64) / 45u64) * 14u64
+    }
+    pt * 64u64
+}
+
+pub fn build_message_index(messages: [Message]) -> VirtualIndex {
+    let v = VirtualIndex.new()
+    for m in messages {
+        v.push(estimate_message_height_units(m))
+    }
+    v
+}
+
+pub fn uniform_index(count: u64, height: u64) -> VirtualIndex {
+    let v = VirtualIndex.new()
+    for _i in 0..count { v.push(height) }
+    v
+}

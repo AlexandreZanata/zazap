@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **M2 — WABinary + waproto wire/schema subset implemented** (v0.3.0).
+> Status: **M2 — WABinary + waproto wire/schema subset implemented** (v0.3.0); native Zazap UI library + four-theme demo implemented (local demo, protocol integration pending).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -12,11 +12,12 @@
 - WhatSie 6.1.1 benchmark baseline: [docs/BENCHMARK.md](docs/BENCHMARK.md)
 - Agent/contributor workflow: [AGENTS.md](AGENTS.md)
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
+- Zazap UI design references, tokens and captures: [docs/design/zazap/README.md](docs/design/zazap/README.md)
 - License: [MIT](LICENSE)
 
 ## Why
 
-Blood is a pre-alpha language (currently `0.0.25`/`0.0.26`). Building a real protocol client exposes compiler gaps, ownership/effects ergonomics, crypto/stdlib coverage, and validation speed. Zazap is deliberately layered so every protocol primitive is testable offline, with live WhatsApp traffic isolated behind a flag.
+Blood is a pre-alpha language (currently `0.0.25`–`0.0.28`; CI tracks the latest toolchain, lockfile pinned to `v0.0.28`). Building a real protocol client exposes compiler gaps, ownership/effects ergonomics, crypto/stdlib coverage, and validation speed. Zazap is deliberately layered so every protocol primitive is testable offline, with live WhatsApp traffic isolated behind a flag.
 
 This is an unofficial interoperability client, **not affiliated with or endorsed by WhatsApp or Meta**. Use it only with your own account and at your own risk. See [RULES.md](RULES.md).
 
@@ -51,6 +52,57 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 
 The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [docs/RECON.md](docs/RECON.md); nothing is dropped, features are implemented incrementally with `todo → verify → done` status.
 
+## Native UI library and demo (implemented, local demo)
+
+`pkg/zazap_ui` is a pure (`caps: []`) presentation/state library; `apps/zazap-ui` is its native window adapter over Blood's first-party `pkg/ui` (`ui`, `ui.app`, `ui.tokens`). It does not touch protocol, authentication or network code, and all content is deterministic local demo data.
+
+- Four themes by color role: `classic-dark` (default), `classic-light`, `minimal-light`, `minimal-dark`; switch in **Configurações → Aparência** (persisted via filesystem; `--ephemeral` disables persistence for captures/tests).
+- Reference fidelity: 793×496 logical pt at 2× = 1586×992 px; rail 40, sidebar 206, header 44 pt, contact rows 42.5 pt, avatars 32 pt, composer 35 pt with 10/12 pt insets. Minimal themes are neutral except person avatars, sender name in bubbles and code syntax/TS badge; no wallpaper is allocated.
+- Behavior: Ctrl+K search, filters Todas/Não lidas/Favoritas/Grupos, conversation switching, Up/Down keyboard selection while searching, per-conversation drafts, code-block insertion button, copy of exact code without metadata (label “Copiado” only after clipboard success, “Falha ao copiar” on failure), Enter local send, Shift+Enter newline, Esc closes active layer, narrow window list/chat adaptation, wheel-scrolled virtualized history, long code horizontal wheel scroll, no-results state.
+- Deterministic demo “Abastevo Dev” with 9 contacts, 5 messages/timestamps and the exact `autonomia` TypeScript block; see `pkg/zazap_ui/data.blood`.
+- Design references preserved byte-for-byte under `docs/design/zazap/references/`; app-produced captures under `docs/design/zazap/captures/` (never used as assets).
+
+### Commands
+
+```sh
+# Linux real window (needs wgpu-native v29 headers/lib, Clang 19+; local build wrapper sets UI_LINUX_HAS_WGPU=1)
+BLOOD_CC=/tmp/opencode/wgpu-cc blood build --release zazap_ui_app.main -o /tmp/opencode/zazap-ui-demo
+/tmp/opencode/zazap-ui-demo --theme classic-dark --ephemeral
+# Themes: classic-dark | classic-light | minimal-light | minimal-dark
+
+# Reproducible captures (four reference-size themes + responsive/scale checks)
+python3 bench/capture_zazap_ui.py --binary /tmp/opencode/zazap-ui-demo --out docs/design/zazap/captures
+
+# Synthetic 10k-chat / 100k-message benchmark (3 runs, 30 s idle, raw JSON in bench/results/)
+python3 bench/zazap_ui_bench.py --binary /tmp/opencode/zazap-ui-demo --out bench/results/zazap_ui_linux.json --runs 3 --duration 30 --probes 3
+
+# Deterministic checks
+blood check && blood test && blood lint
+```
+
+`/tmp/opencode/wgpu-cc` is a local Clang wrapper (`clang-19 -DUI_LINUX_HAS_WGPU=1`); on a machine where `pkg/ui` finds wgpu-native headers by default, plain `blood build --release zazap_ui_app.main` works. Headless `--screenshot PATH` uses `Runner.open_headless(Retina2x)`; `--startup-probe PATH` writes first-frame timing JSON; `--bench PATH` writes the synthetic benchmark JSON. CI runs check/test/lint on Linux and Windows; real-window measurements below were taken on Linux only.
+
+### Feature progress mapping (local demo vs integrated)
+
+| Feature ID | Local UI demo status | Integrated protocol/client status |
+|---|---|---|
+| CHAT-01 | Chat list, ordering, previews, times, unread, pin — implemented with demo data | Pending M6 mailbox |
+| CHAT-02 | Open/switch 1:1/group conversations — implemented with demo data | Pending M6/M7 |
+| CHAT-13 | Filters Todas/Não lidas/Favoritas/Grupos — implemented | Communities/pending M7 |
+| MSG-05 | Code block render, copy, composer insert; long text wraps/scrolls — implemented | Real message payloads pending M6 |
+| SEARCH-01 | Ctrl+K search over chats/contacts/messages, no-results, stale generation cancellation — implemented | Live search indexing pending M6 |
+| SEARCH-05 | Ctrl+K, next/prev chat arrows, Esc — implemented subset | Full shortcut matrix pending M12 |
+| UX-05 | Four themes + Settings → Aparência + persistence — implemented | Follow-system/shell parity pending M12 |
+| UX-06 | Responsive wide/narrow, 100/125/150% scale validation, HiDPI 2× render — implemented for demo | Interactive zoom setting pending M12 |
+| UX-13 | Keyboard navigation, focus/labels, Scene a11y tree — implemented subset | Full desktop accessibility audit pending M12 |
+
+### Tests and contracts
+
+- Workspace tests: **49/49** (11 pure UI + 10 native adapter + 28 prior protocol/CLI), 0 lint findings.
+- UI contract: [docs/CONTRACTS.md](docs/CONTRACTS.md) §5 (shell 6×6 = 36 pairs, 16 valid/20 invalid vs independent oracle; theme contrast/neutrality; syntax cache; virtual index; data; copy/persistence; responsive scales).
+- Visual validation: four reference-size captures, 1280×720, 1920×1080, 125% and 150% logical scale captures in `docs/design/zazap/captures/`; long text, no results, copy failure and theme change while typing covered by adapter tests.
+- Benchmark details/targets vs results: [docs/BENCHMARK.md](docs/BENCHMARK.md) §7 and raw JSON [`bench/results/zazap_ui_linux.json`](bench/results/zazap_ui_linux.json). Headless synthetic core costs are separated from the real-window renderer (`wgpu-native`) cost.
+
 ## Linux and Windows (Linux validates first)
 
 Zazap ships native binaries for **Linux and Windows**, optimized for each OS with no shared WebEngine/Electron runtime. **Linux is always the primary validation and usage baseline** (benchmarks, feature acceptance, telemetry); Windows follows the same contracts after the Linux gate passes (CI `windows` job, same test/contract suite, native `pkg/platform` Windows implementation, Windows benchmark separate). Release artifacts: `zazap-linux-x86_64` and `zazap-windows-x86_64.exe` with `SHA256SUMS`.
@@ -77,7 +129,7 @@ blood test
 blood lint
 ```
 
-Workspace layout (M2): `workspace.blood` members `apps/zazap`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`. Build: `blood build --release zazap.main -o ./zazap` (binary prints `zazap 0.3.0 (M2: waproto)`). WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/zazap_ui`. CLI build: `blood build --release zazap.main -o ./zazap` (binary prints `zazap 0.3.0 (M2: waproto)`). UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Validation with `blood-mcp`
 
