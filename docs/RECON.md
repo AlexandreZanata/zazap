@@ -266,10 +266,10 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CONTACT-04 | View profile photo / about / phone number | Yes | M7 | todo |
 | CONTACT-05 | Edit own profile (name, about, photo) | Verify | M12 | verify |
 | CONTACT-06 | Blocked contacts list | Yes | M7 | todo |
-| CONTACT-07 | Business profile view (category, hours, address, website) | Yes | M11 | todo |
+| CONTACT-07 | Business profile view (category, hours, address, website) | Yes | M11 | verify — local profile fields/away/verified + WABinary node; UI panel pending |
 | CONTACT-08 | Favorite contacts / stars | Verify (mobile Lists) | M7 | verify |
 | CONTACT-09 | Contact QR/share contact | Verify | M8 | verify |
-| CONTACT-10 | Labels/notes on contacts (business?) | Verify | M11 | verify |
+| CONTACT-10 | Labels/notes on contacts (business?) | Verify | M11 | verify — local label CRUD + chat assignment; contact notes pending |
 | CONTACT-11 | Contact suggestions/recent | Yes | M6 | todo |
 
 ### SEARCH — Search and navigation
@@ -318,16 +318,16 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| BIZ-01 | Business profile/category/description/hours/address | Yes | M11 | todo |
-| BIZ-02 | Catalog: browse products, share product | Yes | M11 | todo |
-| BIZ-03 | Quick replies | Verify | M11 | verify |
-| BIZ-04 | Labels (business chats) | Verify | M11 | verify |
-| BIZ-05 | Away/automated messages | Verify (mobile-managed) | M11 | verify |
-| BIZ-06 | Verified badge display | Yes | M11 | todo |
-| BIZ-07 | Catalog/order/cart messages | Verify | M11 | verify |
+| BIZ-01 | Business profile/category/description/hours/address | Yes | M11 | verify — local profile validation/store/WABinary node implemented; live pending #9 |
+| BIZ-02 | Catalog: browse products, share product | Yes | M11 | verify — local product store/lifecycle/published filter/share text + node; live pending |
+| BIZ-03 | Quick replies | Verify | M11 | verify — local CRUD/cap 50/shortcut validation/expand implemented |
+| BIZ-04 | Labels (business chats) | Verify | M11 | verify — local label CRUD/cap 20/color validation/chat assign-unassign implemented |
+| BIZ-05 | Away/automated messages | Verify (mobile-managed) | M11 | verify — local away message enable/disable validation; mobile-managed automation pending |
+| BIZ-06 | Verified badge display | Yes | M11 | verify — local verified flag + profile node; visual badge UI pending M12 |
+| BIZ-07 | Catalog/order/cart messages | Verify | M11 | verify — local cart totals/order lifecycle/store + product share text; live cart messaging pending |
 | BIZ-08 | WhatsApp Flows with businesses | No (linked devices unsupported) | N/A | n/a |
 | BIZ-09 | Business API / Cloud API | Out of scope (different protocol) | N/A | n/a |
-| BIZ-10 | Payments | Regional/limited; verify | M11 | verify |
+| BIZ-10 | Payments | Regional/limited; verify | M11 | verify — no payment processing; regional payment flow remains external/verify |
 
 ### NET — Protocol and sync capabilities (cross-cutting)
 

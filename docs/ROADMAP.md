@@ -25,7 +25,7 @@ not fake success.
   download manager, drag-drop/paste, media limits/cache bounds.
 - [x] **M9 — Status / Channels / Communities** (local social core/store/contracts/benchmark; live server sync remains gated by #9): status, channels/newsletters, communities, view events.
 - [x] **M10 — Calls** (local signaling/lifecycle/media-state/permission core, contracts, benchmark; live WebRTC transport and OS capture portal pending): voice/video/group calls, signaling, screen sharing, permissions (platform dependent).
-- [ ] **M11 — Business**: catalog, business profile, quick replies, labels, commerce features.
+- [x] **M11 — Business** (local profile/catalog/quick-reply/label/order core, contracts, benchmark; live business server sync/payments pending #9/external): catalog, business profile, quick replies, labels, commerce features.
 - [ ] **M12 — Desktop UX / WhatSie parity**: notifications, tray/unread badge, single-instance/profile lock,
   autostart, follow-system theme, interactive zoom/accessibility, clipboard/drag-drop/file dialogs, URL
   handling, spellcheck, passcode lock, privacy blur, proxy, translations, platform contract Linux/Windows.

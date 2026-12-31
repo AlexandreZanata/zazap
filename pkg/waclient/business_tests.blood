@@ -1,0 +1,192 @@
+/// M11 business manager tests: profile/away/verified, catalog lifecycle/share/nodes,
+/// quick replies, labels/chat assignment and cart/order lifecycle/validation.
+namespace waclient
+
+priv fn biz_profile_spec(jid: str, ts: i64) -> BusinessProfileSpec {
+    BusinessProfileSpec {
+        business_jid: jid.clone(), name: "Loja Teste", description: "Descrição",
+        category: "Roupas", address: "Rua 1", website: "https://loja.example",
+        email: "contato@loja.example", hours: "9-18", verified: true,
+        away_enabled: false, away_message: "", timestamp: ts,
+    }
+}
+
+priv fn biz_product_spec(id: str, jid: str, name: str, price: u64, currency: str, ts: i64) -> ProductSpec {
+    ProductSpec {
+        id: id.clone(), business_jid: jid.clone(), name: name.clone(), description: "Produto",
+        price_minor: price, currency: currency.clone(), media_id: "media-1", timestamp: ts,
+    }
+}
+
+priv fn biz_cart_item(id: str, qty: u32) -> CartItemSpec {
+    CartItemSpec { product_id: id.clone(), quantity: qty }
+}
+
+test "business profile/away/verified, catalog lifecycle, product share/nodes, quick replies and labels" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_biz_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "biz.db")
+        let biz = "5511999999999:12@s.whatsapp.net"
+        let chat = "bob@s.whatsapp.net"
+
+        let prof = save_business_profile(db, biz_profile_spec(biz, 1000i64))?
+        assert prof.name == "Loja Teste" && prof.verified && !prof.away_enabled
+        assert load_business_profile(db, biz)? is .Some(_)
+        assert list_business_profiles(db)?.len() == 1u64
+        assert verified_badge_visible(prof)
+        let node = encode_business_profile_node(prof)?
+        let dec_prof = decode_business_profile_node(node)?
+        assert dec_prof.business_jid == biz && dec_prof.name == "Loja Teste" && dec_prof.verified && dec_prof.website == "https://loja.example"
+        let e_biz_node = try { let _ = decode_business_profile_node([1u8, 2u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e_biz_node is ClientErrorKind.Protocol
+        let away = set_away_message(db, AwayMessageSpec { business_jid: biz.clone(), enabled: true, message: "Volto já", timestamp: 1001i64 })?
+        assert away.away_enabled && away.away_message == "Volto já"
+        let e_away = try { let _ = set_away_message(db, AwayMessageSpec { business_jid: biz.clone(), enabled: true, message: "", timestamp: 1002i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_away is ClientErrorKind.InvalidInput
+        let e_away_missing = try { let _ = set_away_message(db, AwayMessageSpec { business_jid: "missing@s.whatsapp.net", enabled: false, message: "", timestamp: 1003i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_away_missing is ClientErrorKind.NotFound
+        let e_prof_bad = try { let _ = save_business_profile(db, BusinessProfileSpec { business_jid: "bad", name: "x", description: "", category: "c", address: "", website: "", email: "", hours: "", verified: false, away_enabled: false, away_message: "", timestamp: 1i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_prof_bad is ClientErrorKind.InvalidInput
+        let e_prof_away = try { let _ = save_business_profile(db, BusinessProfileSpec { business_jid: biz.clone(), name: "x", description: "", category: "c", address: "", website: "", email: "", hours: "", verified: false, away_enabled: true, away_message: "", timestamp: 1i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_prof_away is ClientErrorKind.InvalidInput
+
+        let p1 = create_product(db, biz_product_spec("prod1", biz, "Camisa", 4990u64, "BRL", 1100i64))?
+        assert p1.availability == "draft" && p1.price_minor == 4990u64
+        let e_share_draft = try { let _ = share_product_text(db, "prod1")?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_share_draft is ClientErrorKind.InvalidState
+        let p1_pub = advance_product(db, ProductAdvanceSpec { product_id: "prod1", event: wabiz.ProductEvent.Publish, timestamp: 1101i64 })?
+        assert p1_pub.availability == "published" && p1_pub.updated_at == 1101i64
+        let share = share_product_text(db, "prod1")?
+        assert share.contains("Camisa") && share.contains("49.90 BRL") && share.contains("produto:prod1")
+        let pnode = encode_product_node(p1_pub)?
+        let pdec = decode_product_node(pnode)?
+        assert pdec.id == "prod1" && pdec.name == "Camisa" && pdec.price_minor == 4990u64 && pdec.currency == "BRL" && pdec.availability == "published"
+        let e_prod_node = try { let _ = decode_product_node([3u8, 4u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e_prod_node is ClientErrorKind.Protocol
+        let p2 = create_product(db, biz_product_spec("prod2", biz, "Calça", 1500u64, "BRL", 1200i64))?
+        let e_invalid_phase = try { let _ = advance_product(db, ProductAdvanceSpec { product_id: p2.id.clone(), event: wabiz.ProductEvent.MarkOutOfStock, timestamp: 1201i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_invalid_phase is ClientErrorKind.InvalidState
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Publish, timestamp: 1202i64 })?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.MarkOutOfStock, timestamp: 1203i64 })?
+        assert load_product(db, "prod2")? is .Some(_)
+        let e_restock = try { let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Publish, timestamp: 1204i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_restock is ClientErrorKind.InvalidState
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Restock, timestamp: 1205i64 })?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Hide, timestamp: 1206i64 })?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Show, timestamp: 1207i64 })?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Archive, timestamp: 1208i64 })?
+        let archived = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Reset, timestamp: 1209i64 })?
+        assert archived.availability == "draft"
+        assert list_products(db, biz, true)?.len() == 1u64
+        let e_dup_prod = try { let _ = create_product(db, biz_product_spec("prod1", biz, "X", 100u64, "BRL", 1300i64))?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup_prod is ClientErrorKind.InvalidState
+        let e_bad_prod = try { let _ = create_product(db, biz_product_spec("bad id", biz, "X", 100u64, "BRL", 1301i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad_prod is ClientErrorKind.InvalidInput
+        let e_prod_no_prof = try { let _ = create_product(db, biz_product_spec("prod9", "missing@s.whatsapp.net", "X", 100u64, "BRL", 1302i64))?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_prod_no_prof is ClientErrorKind.NotFound
+
+        let qr = save_quick_reply(db, QuickReplySpec { id: "qr1", business_jid: biz.clone(), shortcut: "/pix", text: "Chave: 123", timestamp: 1400i64 })?
+        assert qr.shortcut == "/pix"
+        let opt = expand_quick_reply(db, biz, "/pix")?
+        match opt {
+            .Some(text) => assert text == "Chave: 123",
+            .None => assert false,
+        }
+        let missing = expand_quick_reply(db, biz, "/nope")?
+        assert missing is .None
+        let e_dup_short = try { let _ = save_quick_reply(db, QuickReplySpec { id: "qr2", business_jid: biz.clone(), shortcut: "/pix", text: "Outra", timestamp: 1401i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup_short is ClientErrorKind.InvalidState
+        let e_bad_short = try { let _ = save_quick_reply(db, QuickReplySpec { id: "qr3", business_jid: biz.clone(), shortcut: "pix", text: "x", timestamp: 1402i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad_short is ClientErrorKind.InvalidInput
+        assert list_quick_replies(db, biz)?.len() == 1u64
+        assert delete_quick_reply(db, "qr1")?
+
+        let lbl = save_label(db, LabelSpec { id: "lbl1", business_jid: biz.clone(), name: "VIP", color: 3u32, timestamp: 1500i64 })?
+        assert lbl.color == 3u32
+        let _ = save_label(db, LabelSpec { id: "lbl2", business_jid: biz.clone(), name: "Novo", color: 5u32, timestamp: 1501i64 })?
+        assert list_labels(db, biz)?.len() == 2u64
+        let e_bad_lbl = try { let _ = save_label(db, LabelSpec { id: "lbl3", business_jid: biz.clone(), name: "X", color: 20u32, timestamp: 1502i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad_lbl is ClientErrorKind.InvalidInput
+        assert assign_chat_label(db, ChatLabelSpec { chat_jid: chat.clone(), label_id: "lbl1", timestamp: 1503i64 })?
+        assert assign_chat_label(db, ChatLabelSpec { chat_jid: chat.clone(), label_id: "lbl1", timestamp: 1504i64 })?
+        let ids = list_chat_label_ids(db, chat)?
+        assert ids.len() == 1u64 && ids[0u64] == "lbl1"
+        let details = list_chat_labels(db, chat)?
+        assert details.len() == 1u64 && details[0u64].name == "VIP" && details[0u64].color == 3u32
+        let e_assign_missing = try { let _ = assign_chat_label(db, ChatLabelSpec { chat_jid: chat.clone(), label_id: "missing", timestamp: 1505i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_assign_missing is ClientErrorKind.NotFound
+        assert unassign_chat_label(db, chat, "lbl1")?
+        assert list_chat_label_ids(db, chat)?.len() == 0u64
+        assert delete_label(db, "lbl1")?
+        let e_assign_deleted = try { let _ = assign_chat_label(db, ChatLabelSpec { chat_jid: chat.clone(), label_id: "lbl1", timestamp: 1506i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_assign_deleted is ClientErrorKind.NotFound
+    }
+}
+
+test "cart/order lifecycle, totals, currency/product validation and transitions" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_orders_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "orders.db")
+        let biz = "5511999999999:12@s.whatsapp.net"
+        let customer = "bob@s.whatsapp.net"
+        let other_biz = "5511888888888:9@s.whatsapp.net"
+        let _ = save_business_profile(db, biz_profile_spec(biz, 1000i64))?
+        let _ = save_business_profile(db, biz_profile_spec(other_biz, 1001i64))?
+        let _ = create_product(db, biz_product_spec("prod1", biz, "Camisa", 4990u64, "BRL", 1100i64))?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod1", event: wabiz.ProductEvent.Publish, timestamp: 1101i64 })?
+        let _ = create_product(db, biz_product_spec("prod2", biz, "Calça", 1500u64, "BRL", 1102i64))?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod2", event: wabiz.ProductEvent.Publish, timestamp: 1103i64 })?
+        let _ = create_product(db, biz_product_spec("prod3", biz, "Dólar", 1000u64, "USD", 1104i64))?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod3", event: wabiz.ProductEvent.Publish, timestamp: 1105i64 })?
+        let _ = create_product(db, biz_product_spec("prod4", biz, "Rascunho", 500u64, "BRL", 1106i64))?
+        let _ = create_product(db, biz_product_spec("prod5", other_biz, "Outra", 100u64, "BRL", 1107i64))?
+        let _ = advance_product(db, ProductAdvanceSpec { product_id: "prod5", event: wabiz.ProductEvent.Publish, timestamp: 1108i64 })?
+
+        let items: Vec<CartItemSpec> = [biz_cart_item("prod1", 2u32), biz_cart_item("prod2", 1u32)]
+        let order = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items, timestamp: 2000i64 })?
+        assert order.status == "cart" && order.currency == "BRL" && order.total_minor == 11_480u64
+        assert list_order_items(db, order.id)?.len() == 2u64
+        assert load_order(db, order.id)? is .Some(_)
+        assert list_orders(db, biz)?.len() == 1u64
+        let e_dup_order = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod1", 2u32), biz_cart_item("prod2", 1u32)], timestamp: 2000i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup_order is ClientErrorKind.InvalidState
+        let e_cart_confirm = try { let _ = advance_order(db, OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.Confirm, timestamp: 2001i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_cart_confirm is ClientErrorKind.InvalidState
+        let placed = advance_order(db, OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.PlaceOrder, timestamp: 2002i64 })?
+        assert placed.status == "placed"
+        let confirmed = advance_order(db, OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.Confirm, timestamp: 2003i64 })?
+        assert confirmed.status == "confirmed"
+        let completed = advance_order(db, OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.Complete, timestamp: 2004i64 })?
+        assert completed.status == "completed" && completed.updated_at == 2004i64
+        let e_complete_again = try { let _ = advance_order(db, OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.Complete, timestamp: 2005i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_complete_again is ClientErrorKind.InvalidState
+        let reset = advance_order(db, OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.Reset, timestamp: 2006i64 })?
+        assert reset.status == "empty"
+
+        let cancel_order = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod1", 1u32)], timestamp: 2100i64 })?
+        let _ = advance_order(db, OrderAdvanceSpec { order_id: cancel_order.id.clone(), event: wabiz.OrderEvent.PlaceOrder, timestamp: 2101i64 })?
+        let cancelled = advance_order(db, OrderAdvanceSpec { order_id: cancel_order.id.clone(), event: wabiz.OrderEvent.Cancel, timestamp: 2102i64 })?
+        assert cancelled.status == "cancelled"
+
+        let e_empty_items = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [], timestamp: 2200i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_empty_items is ClientErrorKind.InvalidInput
+        let e_dup_item = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod1", 1u32), biz_cart_item("prod1", 1u32)], timestamp: 2201i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_dup_item is ClientErrorKind.InvalidInput
+        let e_qty = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod1", 0u32)], timestamp: 2202i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_qty is ClientErrorKind.InvalidInput
+        let e_currency = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod1", 1u32), biz_cart_item("prod3", 1u32)], timestamp: 2203i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_currency is ClientErrorKind.InvalidState
+        let e_draft = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod4", 1u32)], timestamp: 2204i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_draft is ClientErrorKind.InvalidState
+        let e_other_biz = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("prod5", 1u32)], timestamp: 2205i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_other_biz is ClientErrorKind.InvalidState
+        let e_missing_prod = try { let _ = create_cart_order(db, OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items: [biz_cart_item("missing", 1u32)], timestamp: 2206i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_missing_prod is ClientErrorKind.NotFound
+        let e_missing_biz = try { let _ = create_cart_order(db, OrderSpec { business_jid: "missing@s.whatsapp.net", customer_jid: customer.clone(), items: [biz_cart_item("prod1", 1u32)], timestamp: 2207i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_missing_biz is ClientErrorKind.NotFound
+        let e_adv_missing = try { let _ = advance_order(db, OrderAdvanceSpec { order_id: "missing", event: wabiz.OrderEvent.PlaceOrder, timestamp: 2208i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_adv_missing is ClientErrorKind.NotFound
+    }
+}

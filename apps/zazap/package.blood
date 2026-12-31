@@ -1,6 +1,6 @@
 Package {
     name: "zazap"
-    version: "0.1.8-12-31-2026"
+    version: "0.1.9-12-31-2026"
     entry: "zazap.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
@@ -8,5 +8,6 @@ Package {
         Dep { name: "wamedia", source: .Path { path: "../../pkg/wamedia" } }
         Dep { name: "waproto", source: .Path { path: "../../pkg/waproto" } }
         Dep { name: "wacall", source: .Path { path: "../../pkg/wacall" } }
+        Dep { name: "wabiz", source: .Path { path: "../../pkg/wabiz" } }
     ]
 }

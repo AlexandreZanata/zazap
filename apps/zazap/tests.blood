@@ -2,8 +2,8 @@
 namespace zazap
 
 test "scaffold exposes beta version with date format" {
-    assert VERSION == "0.1.008-12-31-2026"
+    assert VERSION == "0.1.009-12-31-2026"
     assert VERSION.starts_with("0.1.")
     assert VERSION.contains("-12-31-2026")
-    assert VERSION.len() == "0.1.008-12-31-2026".len()
+    assert VERSION.len() == "0.1.009-12-31-2026".len()
 }

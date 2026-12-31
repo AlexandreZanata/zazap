@@ -284,7 +284,19 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M10 tests: 3 wacall tests (2 contracts + SDP/gating/key derivation), 2 waclient call manager tests, 1 wastore call store test. Workspace total **113/113**, 0 lint.
 - Live-network/platform boundary: live WebRTC/SRTP media transport, capture/playback and OS permission portal adapter (camera/mic/screen) are not implemented in pure core; permission contract/gating and signaling/media state are validated locally and live account calls stay gated by #9 / `ZA_LIVE=1`, with native portal wiring tracked in M12.
 
-## 14. Planned contracts (to implement with each milestone)
+## 14. Implemented contract: M11 business (`pkg/wabiz`, `pkg/wastore`, `pkg/waclient`, CLI)
+
+- `wabiz` pure core (`caps: []`): validation for business JID, IDs, names/text lengths, categories/address/website(http/https)/email/hours, away message required when enabled, catalog product fields/price bounds/ISO-4217 uppercase currency/media id, quick reply shortcuts `/...` and text, labels name/color 0..19, safe cart arithmetic with max 100 items, quantity 1..99, price x quantity and cumulative overflow checks, price formatting and product share text.
+- `wastore` schema **v8**: migration 8 adds `business_profiles`, `products`, `quick_replies`, `labels`, `chat_labels`, `orders`, `order_items` + indexes; CRUD methods for all records, profile/product listings/counts/deletes, label cascade delete, chat-label assign/unassign/list, order/order-item CRUD; `wipe_account` clears all business tables.
+- `waclient/business.blood`: business profile save/load/list/away message/verified flag + WABinary `<business>` node; catalog product create (existing profile required, max 100 per business), draft/publication/out-of-stock/hidden/archived lifecycle, published-only filter, share text only for published products, WABinary `<product>` node; quick replies CRUD/unique shortcut/cap 50/expand; labels CRUD/cap 20/chat assignment/unassignment/details; cart order creation validates non-empty unique items, quantities, business ownership, published availability, single currency, computes total and snapshots unit prices; order lifecycle advance Cart→Placed→Confirmed→Completed/Cancelled and Reset.
+- Contracts (`wabiz/contract.blood`, `wabiz/wabiz_tests.blood`):
+  - Order lifecycle: **6 states** `Empty`, `Cart`, `Placed`, `Confirmed`, `Completed`, `Cancelled` × **6 events** `AddItem`, `PlaceOrder`, `Confirm`, `Complete`, `Cancel`, `Reset` = **36 pairs**, **10 valid / 26 invalid** vs independent oracle.
+  - Product lifecycle: **5 states** `Draft`, `Published`, `OutOfStock`, `Hidden`, `Archived` × **7 events** `Publish`, `MarkOutOfStock`, `Restock`, `Hide`, `Show`, `Archive`, `Reset` = **35 pairs**, **10 valid / 25 invalid**.
+- CLI: `bench-business --dir PATH [--iterations N]` deterministic cart/order/quick-reply/label roundtrip benchmark.
+- M11 tests: 3 wabiz tests (2 contracts + validation/arithmetic/share), 2 waclient business manager tests, 1 wastore business store test. Workspace total **119/119**, 0 lint.
+- Live-network/payments boundary: local business state/catalog/orders only; live business catalog/order sync remains gated by issue #9 / `ZA_LIVE=1`; regional payments and mobile-managed automation remain external/verify and no payment processing is performed.
+
+## 15. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -310,10 +322,12 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Community lifecycle~~ | ~~M9~~ | **Implemented** — see §12 | | |
 | ~~Call lifecycle~~ | ~~M10~~ | **Implemented** — see §13 | | |
 | ~~Call permissions~~ | ~~M10~~ | **Implemented** — see §13 | | |
+| ~~Order lifecycle~~ | ~~M11~~ | **Implemented** — see §14 | | |
+| ~~Product lifecycle~~ | ~~M11~~ | **Implemented** — see §14 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 15. Windows parity rule for contracts
+## 16. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

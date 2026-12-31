@@ -1,0 +1,194 @@
+/// M11 business validation and commerce arithmetic.
+namespace wabiz
+
+@derive(Copy, Eq, Show)
+pub enum BizErrorKind {
+    InvalidJid,
+    InvalidName,
+    InvalidText,
+    InvalidCategory,
+    InvalidWebsite,
+    InvalidEmail,
+    InvalidCurrency,
+    InvalidPrice,
+    InvalidShortcut,
+    InvalidColor,
+    InvalidQuantity,
+    InvalidItems,
+    TooMany,
+    CurrencyMismatch,
+    ProductUnavailable,
+    InvalidState,
+    Overflow,
+}
+
+@derive(Copy, Eq, Show)
+pub struct BizError {
+    pub kind: BizErrorKind,
+}
+
+pub fn biz_error(kind: BizErrorKind) -> BizError {
+    BizError { kind }
+}
+
+pub const MAX_PRICE_MINOR: u64 = 1_000_000_000_000u64
+pub const MAX_ORDER_TOTAL_MINOR: u64 = 1_000_000_000_000_000u64
+pub const MAX_ORDER_ITEMS: u64 = 100u64
+pub const MAX_QUANTITY: u32 = 99u32
+pub const MAX_QUICK_REPLIES: u64 = 50u64
+pub const MAX_LABELS: u64 = 20u64
+pub const MAX_LABEL_COLOR: u32 = 19u32
+
+pub struct ProfileFields {
+    pub name: str,
+    pub description: str,
+    pub category: str,
+    pub address: str,
+    pub website: str,
+    pub email: str,
+    pub hours: str,
+    pub away_enabled: bool,
+    pub away_message: str,
+}
+
+pub struct ProductFields {
+    pub name: str,
+    pub description: str,
+    pub price_minor: u64,
+    pub currency: str,
+    pub media_id: str,
+}
+
+@derive(Copy, Eq, Show)
+pub struct OrderLineInput {
+    pub unit_price_minor: u64,
+    pub quantity: u32,
+}
+
+pub struct ShareProductInput {
+    pub id: str,
+    pub name: str,
+    pub description: str,
+    pub price_minor: u64,
+    pub currency: str,
+}
+
+pub fn valid_jid(jid: str) -> bool {
+    !jid.is_empty() && jid.len() <= 128u64 && jid.contains("@")
+}
+
+fn valid_text_len(s: str, max_len: u64, allow_empty: bool) -> bool {
+    if s.len() > max_len { return false }
+    if !allow_empty && s.len() == 0u64 { return false }
+    for b in std.bytes.of_str(s) { if b == 0u8 { return false } }
+    true
+}
+
+pub fn valid_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 64u64 { return false }
+    for b in std.bytes.of_str(id) {
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn valid_currency(currency: str) -> bool {
+    if currency.len() != 3u64 { return false }
+    for b in std.bytes.of_str(currency) {
+        if b < 65u8 || b > 90u8 { return false }
+    }
+    true
+}
+
+pub fn valid_price_minor(price: u64) -> bool {
+    price > 0u64 && price <= MAX_PRICE_MINOR
+}
+
+pub fn valid_quantity(qty: u32) -> bool {
+    qty >= 1u32 && qty <= MAX_QUANTITY
+}
+
+pub fn valid_label_color(color: u32) -> bool {
+    color <= MAX_LABEL_COLOR
+}
+
+pub fn valid_shortcut(shortcut: str) -> bool {
+    if shortcut.len() < 2u64 || shortcut.len() > 32u64 { return false }
+    if !shortcut.starts_with("/") { return false }
+    for b in std.bytes.of_str(shortcut) {
+        let ok = b == 47u8 || b == 95u8 || b == 45u8 || (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn validate_profile_fields(f: ProfileFields) -> bool {
+    if !valid_text_len(f.name, 128u64, false) { return false }
+    if !valid_text_len(f.description, 512u64, true) { return false }
+    if !valid_text_len(f.category, 64u64, false) { return false }
+    if !valid_text_len(f.address, 256u64, true) { return false }
+    if !valid_text_len(f.website, 256u64, true) { return false }
+    if f.website.len() > 0u64 && !f.website.starts_with("http://") && !f.website.starts_with("https://") { return false }
+    if !valid_text_len(f.email, 128u64, true) { return false }
+    if f.email.len() > 0u64 && (!f.email.contains("@") || !f.email.contains(".")) { return false }
+    if !valid_text_len(f.hours, 256u64, true) { return false }
+    if !valid_text_len(f.away_message, 512u64, true) { return false }
+    if f.away_enabled && f.away_message.len() == 0u64 { return false }
+    true
+}
+
+pub fn validate_product_fields(f: ProductFields) -> bool {
+    if !valid_text_len(f.name, 128u64, false) { return false }
+    if !valid_text_len(f.description, 512u64, true) { return false }
+    if !valid_price_minor(f.price_minor) { return false }
+    if !valid_currency(f.currency) { return false }
+    if !valid_text_len(f.media_id, 128u64, true) { return false }
+    true
+}
+
+pub fn validate_quick_reply(shortcut: str, text: str) -> bool {
+    valid_shortcut(shortcut) && valid_text_len(text, 1024u64, false)
+}
+
+pub fn validate_label(name: str, color: u32) -> bool {
+    valid_text_len(name, 32u64, false) && valid_label_color(color)
+}
+
+/// Sum order lines with bounds and overflow checks.
+pub fn calculate_order_total(lines: Vec<OrderLineInput>) -> u64 fails { BizError } {
+    if lines.len() == 0u64 || lines.len() > MAX_ORDER_ITEMS { fail BizError { kind: BizErrorKind.InvalidItems } }
+    let total = 0u64
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if !valid_price_minor(line.unit_price_minor) { fail BizError { kind: BizErrorKind.InvalidPrice } }
+        if !valid_quantity(line.quantity) { fail BizError { kind: BizErrorKind.InvalidQuantity } }
+        let q = line.quantity.to_u64()
+        if line.unit_price_minor > MAX_ORDER_TOTAL_MINOR / q { fail BizError { kind: BizErrorKind.Overflow } }
+        let line_total = line.unit_price_minor * q
+        if line_total > MAX_ORDER_TOTAL_MINOR - total { fail BizError { kind: BizErrorKind.Overflow } }
+        total += line_total
+    }
+    total
+}
+
+pub fn format_price(price_minor: u64, currency: str) -> str fails { BizError } {
+    if !valid_price_minor(price_minor) { fail BizError { kind: BizErrorKind.InvalidPrice } }
+    if !valid_currency(currency) { fail BizError { kind: BizErrorKind.InvalidCurrency } }
+    let whole = price_minor / 100u64
+    let cents = price_minor % 100u64
+    if cents < 10u64 {
+        "${whole}.0${cents} ${currency}"
+    } else {
+        "${whole}.${cents} ${currency}"
+    }
+}
+
+pub fn product_share_text(p: ShareProductInput) -> str fails { BizError } {
+    if !valid_id(p.id) { fail BizError { kind: BizErrorKind.InvalidState } }
+    let fields = ProductFields { name: p.name.clone(), description: p.description.clone(), price_minor: p.price_minor, currency: p.currency.clone(), media_id: "" }
+    if !validate_product_fields(fields) { fail BizError { kind: BizErrorKind.InvalidName } }
+    let price = format_price(p.price_minor, p.currency)?
+    let lines: Vec<str> = [p.name.clone(), p.description.clone(), price, "produto:${p.id}"]
+    std.text.join(lines, "\n")
+}

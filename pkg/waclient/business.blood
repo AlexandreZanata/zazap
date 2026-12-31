@@ -1,0 +1,625 @@
+/// M11 business manager: business profile/away message, catalog products/lifecycle/share,
+/// quick replies, labels + chat assignment, cart/order lifecycle and WABinary profile/product nodes.
+namespace waclient
+
+pub const MAX_PRODUCTS_PER_BUSINESS: u64 = 100u64
+
+pub struct BusinessProfileSpec {
+    pub business_jid: str,
+    pub name: str,
+    pub description: str,
+    pub category: str,
+    pub address: str,
+    pub website: str,
+    pub email: str,
+    pub hours: str,
+    pub verified: bool,
+    pub away_enabled: bool,
+    pub away_message: str,
+    pub timestamp: i64,
+}
+
+pub struct AwayMessageSpec {
+    pub business_jid: str,
+    pub enabled: bool,
+    pub message: str,
+    pub timestamp: i64,
+}
+
+pub struct ProductSpec {
+    pub id: str,
+    pub business_jid: str,
+    pub name: str,
+    pub description: str,
+    pub price_minor: u64,
+    pub currency: str,
+    pub media_id: str,
+    pub timestamp: i64,
+}
+
+pub struct ProductAdvanceSpec {
+    pub product_id: str,
+    pub event: wabiz.ProductEvent,
+    pub timestamp: i64,
+}
+
+pub struct QuickReplySpec {
+    pub id: str,
+    pub business_jid: str,
+    pub shortcut: str,
+    pub text: str,
+    pub timestamp: i64,
+}
+
+pub struct LabelSpec {
+    pub id: str,
+    pub business_jid: str,
+    pub name: str,
+    pub color: u32,
+    pub timestamp: i64,
+}
+
+pub struct ChatLabelSpec {
+    pub chat_jid: str,
+    pub label_id: str,
+    pub timestamp: i64,
+}
+
+pub struct CartItemSpec {
+    pub product_id: str,
+    pub quantity: u32,
+}
+
+pub struct OrderSpec {
+    pub business_jid: str,
+    pub customer_jid: str,
+    pub items: Vec<CartItemSpec>,
+    pub timestamp: i64,
+}
+
+pub struct OrderAdvanceSpec {
+    pub order_id: str,
+    pub event: wabiz.OrderEvent,
+    pub timestamp: i64,
+}
+
+fn biz_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn biz_err_codec(_e: wabinary.CodecError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn biz_err_core(e: wabiz.BizError) -> ClientError {
+    let kind = match e.kind {
+        wabiz.BizErrorKind.InvalidJid => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidName => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidText => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidCategory => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidWebsite => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidEmail => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidCurrency => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidPrice => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidShortcut => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidColor => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidQuantity => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.InvalidItems => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.TooMany => ClientErrorKind.InvalidInput,
+        wabiz.BizErrorKind.CurrencyMismatch => ClientErrorKind.InvalidState,
+        wabiz.BizErrorKind.ProductUnavailable => ClientErrorKind.InvalidState,
+        wabiz.BizErrorKind.InvalidState => ClientErrorKind.InvalidState,
+        wabiz.BizErrorKind.Overflow => ClientErrorKind.InvalidInput,
+    }
+    ClientError { kind }
+}
+
+fn biz_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail biz_err_store(e) }
+}
+
+fn biz_profile_load(mut store: wastore.Store, jid: str) -> wastore.BusinessProfileRecord needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_business_profile(mut store, jid)? } catch { e => fail biz_err_store(e) }) {
+        .Some(p) => p,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+}
+
+fn biz_profile_fields(p: wastore.BusinessProfileRecord) -> wabiz.ProfileFields {
+    wabiz.ProfileFields {
+        name: p.name.clone(), description: p.description.clone(), category: p.category.clone(),
+        address: p.address.clone(), website: p.website.clone(), email: p.email.clone(),
+        hours: p.hours.clone(), away_enabled: p.away_enabled, away_message: p.away_message.clone(),
+    }
+}
+
+pub fn save_business_profile(db_path: str, spec: BusinessProfileSpec) -> wastore.BusinessProfileRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_jid(spec.business_jid) || spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let fields = wabiz.ProfileFields {
+        name: spec.name.clone(), description: spec.description.clone(), category: spec.category.clone(),
+        address: spec.address.clone(), website: spec.website.clone(), email: spec.email.clone(),
+        hours: spec.hours.clone(), away_enabled: spec.away_enabled, away_message: spec.away_message.clone(),
+    }
+    if !wabiz.validate_profile_fields(fields) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let rec = wastore.BusinessProfileRecord {
+        business_jid: spec.business_jid.clone(), name: spec.name.clone(), description: spec.description.clone(),
+        category: spec.category.clone(), address: spec.address.clone(), website: spec.website.clone(), email: spec.email.clone(),
+        hours: spec.hours.clone(), verified: spec.verified, away_enabled: spec.away_enabled,
+        away_message: spec.away_message.clone(), updated_at: spec.timestamp,
+    }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.upsert_business_profile(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}
+
+pub fn load_business_profile(db_path: str, business_jid: str) -> Option<wastore.BusinessProfileRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_business_profile(mut store, business_jid)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn list_business_profiles(db_path: str) -> Vec<wastore.BusinessProfileRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_business_profiles(mut store)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn set_away_message(db_path: str, spec: AwayMessageSpec) -> wastore.BusinessProfileRecord needs { std.sys.Fs } fails { ClientError } {
+    if spec.timestamp < 0i64 || spec.message.len() > 512u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if spec.enabled && spec.message.len() == 0u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = biz_profile_load(mut store, spec.business_jid)?
+    let rec = wastore.BusinessProfileRecord {
+        business_jid: old.business_jid, name: old.name, description: old.description, category: old.category,
+        address: old.address, website: old.website, email: old.email, hours: old.hours, verified: old.verified,
+        away_enabled: spec.enabled, away_message: spec.message.clone(), updated_at: spec.timestamp,
+    }
+    let fields = biz_profile_fields(rec)
+    if !wabiz.validate_profile_fields(fields) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    try { wastore.Store.upsert_business_profile(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}
+
+pub fn verified_badge_visible(p: wastore.BusinessProfileRecord) -> bool {
+    p.verified
+}
+
+pub fn encode_business_profile_node(p: wastore.BusinessProfileRecord) -> Vec<u8> fails { ClientError } {
+    if !wabiz.valid_jid(p.business_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let fields = biz_profile_fields(p)
+    if !wabiz.validate_profile_fields(fields) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let node = wabinary.Node {
+        tag: "business",
+        attrs: [
+            wabinary.Attr { key: "jid", value: p.business_jid.clone() },
+            wabinary.Attr { key: "name", value: p.name.clone() },
+            wabinary.Attr { key: "description", value: p.description.clone() },
+            wabinary.Attr { key: "category", value: p.category.clone() },
+            wabinary.Attr { key: "address", value: p.address.clone() },
+            wabinary.Attr { key: "website", value: p.website.clone() },
+            wabinary.Attr { key: "email", value: p.email.clone() },
+            wabinary.Attr { key: "hours", value: p.hours.clone() },
+            wabinary.Attr { key: "verified", value: if p.verified { "1" } else { "0" } },
+            wabinary.Attr { key: "away_enabled", value: if p.away_enabled { "1" } else { "0" } },
+            wabinary.Attr { key: "away_message", value: p.away_message.clone() },
+            wabinary.Attr { key: "updated_at", value: "${p.updated_at}" },
+        ],
+        content: wabinary.NodeContent.Empty,
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail biz_err_codec(e) }
+}
+
+fn biz_attr(node: wabinary.Node, key: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].key == key { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+fn biz_parse_bool(s: str) -> bool fails { ClientError } {
+    if s == "1" { return true }
+    if s == "0" { return false }
+    fail ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn biz_parse_i64(s: str) -> i64 fails { ClientError } {
+    try { std.num.parse_i64(s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+pub fn decode_business_profile_node(bytes: [u8]) -> wastore.BusinessProfileRecord fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail biz_err_codec(e) }
+    if node.tag != "business" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let rec = wastore.BusinessProfileRecord {
+        business_jid: biz_attr(node, "jid"), name: biz_attr(node, "name"),
+        description: biz_attr(node, "description"), category: biz_attr(node, "category"),
+        address: biz_attr(node, "address"), website: biz_attr(node, "website"),
+        email: biz_attr(node, "email"), hours: biz_attr(node, "hours"),
+        verified: biz_parse_bool(biz_attr(node, "verified"))?,
+        away_enabled: biz_parse_bool(biz_attr(node, "away_enabled"))?,
+        away_message: biz_attr(node, "away_message"),
+        updated_at: biz_parse_i64(biz_attr(node, "updated_at"))?,
+    }
+    if !wabiz.valid_jid(rec.business_jid) || !wabiz.validate_profile_fields(biz_profile_fields(rec)) {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    rec
+}
+
+// ---------------------------------------------------------------------------
+// Catalog products
+// ---------------------------------------------------------------------------
+
+fn biz_product_phase(rec: wastore.ProductRecord) -> wabiz.ProductPhase fails { ClientError } {
+    match wabiz.product_phase_from_label(rec.availability) {
+        .Some(p) => p,
+        .None => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+pub fn create_product(db_path: str, spec: ProductSpec) -> wastore.ProductRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_id(spec.id) || !wabiz.valid_jid(spec.business_jid) || spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let fields = wabiz.ProductFields {
+        name: spec.name.clone(), description: spec.description.clone(), price_minor: spec.price_minor,
+        currency: spec.currency.clone(), media_id: spec.media_id.clone(),
+    }
+    if !wabiz.validate_product_fields(fields) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _p = biz_profile_load(mut store, spec.business_jid)?
+    match (try { wastore.Store.load_product(mut store, spec.id)? } catch { e => fail biz_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    let count = try { wastore.Store.count_products(mut store, spec.business_jid)? } catch { e => fail biz_err_store(e) }
+    if count >= MAX_PRODUCTS_PER_BUSINESS { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let rec = wastore.ProductRecord {
+        id: spec.id.clone(), business_jid: spec.business_jid.clone(), name: spec.name.clone(), description: spec.description.clone(),
+        price_minor: spec.price_minor, currency: spec.currency.clone(), media_id: spec.media_id.clone(),
+        availability: "draft", created_at: spec.timestamp, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_product(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}
+
+pub fn load_product(db_path: str, product_id: str) -> Option<wastore.ProductRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_product(mut store, product_id)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn list_products(db_path: str, business_jid: str, only_published: bool) -> Vec<wastore.ProductRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let all = try { wastore.Store.list_products(mut store, business_jid)? } catch { e => fail biz_err_store(e) }
+    let out: Vec<wastore.ProductRecord> = []
+    for i in 0..all.len() {
+        if !only_published || all[i].availability == "published" { out.push(biz_product_clone(all[i])) }
+    }
+    out
+}
+
+fn biz_product_clone(p: wastore.ProductRecord) -> wastore.ProductRecord {
+    wastore.ProductRecord {
+        id: p.id.clone(), business_jid: p.business_jid.clone(), name: p.name.clone(), description: p.description.clone(),
+        price_minor: p.price_minor, currency: p.currency.clone(), media_id: p.media_id.clone(),
+        availability: p.availability.clone(), created_at: p.created_at, updated_at: p.updated_at,
+    }
+}
+
+pub fn advance_product(db_path: str, spec: ProductAdvanceSpec) -> wastore.ProductRecord needs { std.sys.Fs } fails { ClientError } {
+    if spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = match (try { wastore.Store.load_product(mut store, spec.product_id)? } catch { e => fail biz_err_store(e) }) {
+        .Some(p) => p,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let phase = biz_product_phase(old)?
+    let next = match wabiz.product_phase_step(phase, spec.event) {
+        .Ok(p) => p,
+        .Err(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let rec = wastore.ProductRecord {
+        id: old.id, business_jid: old.business_jid, name: old.name, description: old.description,
+        price_minor: old.price_minor, currency: old.currency, media_id: old.media_id,
+        availability: wabiz.product_phase_label(next).clone(), created_at: old.created_at, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_product(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}
+
+pub fn share_product_text(db_path: str, product_id: str) -> str needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let p = match (try { wastore.Store.load_product(mut store, product_id)? } catch { e => fail biz_err_store(e) }) {
+        .Some(x) => x,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    if p.availability != "published" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let input = wabiz.ShareProductInput {
+        id: p.id, name: p.name, description: p.description, price_minor: p.price_minor, currency: p.currency,
+    }
+    try { wabiz.product_share_text(input)? } catch { e => fail biz_err_core(e) }
+}
+
+pub fn encode_product_node(p: wastore.ProductRecord) -> Vec<u8> fails { ClientError } {
+    let fields = wabiz.ProductFields {
+        name: p.name.clone(), description: p.description.clone(), price_minor: p.price_minor,
+        currency: p.currency.clone(), media_id: p.media_id.clone(),
+    }
+    if !wabiz.valid_id(p.id) || !wabiz.valid_jid(p.business_jid) || !wabiz.validate_product_fields(fields) || wabiz.product_phase_from_label(p.availability) is .None {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let node = wabinary.Node {
+        tag: "product",
+        attrs: [
+            wabinary.Attr { key: "id", value: p.id.clone() },
+            wabinary.Attr { key: "business", value: p.business_jid.clone() },
+            wabinary.Attr { key: "name", value: p.name.clone() },
+            wabinary.Attr { key: "description", value: p.description.clone() },
+            wabinary.Attr { key: "price", value: "${p.price_minor}" },
+            wabinary.Attr { key: "currency", value: p.currency.clone() },
+            wabinary.Attr { key: "media_id", value: p.media_id.clone() },
+            wabinary.Attr { key: "availability", value: p.availability.clone() },
+            wabinary.Attr { key: "created_at", value: "${p.created_at}" },
+            wabinary.Attr { key: "updated_at", value: "${p.updated_at}" },
+        ],
+        content: wabinary.NodeContent.Empty,
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail biz_err_codec(e) }
+}
+
+fn biz_parse_u64(s: str) -> u64 fails { ClientError } {
+    try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+pub fn decode_product_node(bytes: [u8]) -> wastore.ProductRecord fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail biz_err_codec(e) }
+    if node.tag != "product" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let rec = wastore.ProductRecord {
+        id: biz_attr(node, "id"), business_jid: biz_attr(node, "business"), name: biz_attr(node, "name"),
+        description: biz_attr(node, "description"), price_minor: biz_parse_u64(biz_attr(node, "price"))?,
+        currency: biz_attr(node, "currency"), media_id: biz_attr(node, "media_id"),
+        availability: biz_attr(node, "availability"), created_at: biz_parse_i64(biz_attr(node, "created_at"))?,
+        updated_at: biz_parse_i64(biz_attr(node, "updated_at"))?,
+    }
+    let fields = wabiz.ProductFields {
+        name: rec.name.clone(), description: rec.description.clone(), price_minor: rec.price_minor,
+        currency: rec.currency.clone(), media_id: rec.media_id.clone(),
+    }
+    if !wabiz.valid_id(rec.id) || !wabiz.valid_jid(rec.business_jid) || !wabiz.validate_product_fields(fields) || wabiz.product_phase_from_label(rec.availability) is .None {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    rec
+}
+
+// ---------------------------------------------------------------------------
+// Quick replies and labels
+// ---------------------------------------------------------------------------
+
+pub fn save_quick_reply(db_path: str, spec: QuickReplySpec) -> wastore.QuickReplyRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_id(spec.id) || !wabiz.valid_jid(spec.business_jid) || spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if !wabiz.validate_quick_reply(spec.shortcut, spec.text) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _p = biz_profile_load(mut store, spec.business_jid)?
+    let existing = try { wastore.Store.load_quick_reply(mut store, spec.id)? } catch { e => fail biz_err_store(e) }
+    let all = try { wastore.Store.list_quick_replies(mut store, spec.business_jid)? } catch { e => fail biz_err_store(e) }
+    if existing is .None && all.len() >= wabiz.MAX_QUICK_REPLIES { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    for i in 0..all.len() {
+        if all[i].shortcut == spec.shortcut && all[i].id != spec.id { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let rec = wastore.QuickReplyRecord {
+        id: spec.id.clone(), business_jid: spec.business_jid.clone(), shortcut: spec.shortcut.clone(), text: spec.text.clone(), created_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_quick_reply(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}
+
+pub fn list_quick_replies(db_path: str, business_jid: str) -> Vec<wastore.QuickReplyRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_quick_replies(mut store, business_jid)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn delete_quick_reply(db_path: str, id: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.delete_quick_reply(mut store, id)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn expand_quick_reply(db_path: str, business_jid: str, shortcut: str) -> Option<str> needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_shortcut(shortcut) { return .None }
+    let all = list_quick_replies(db_path, business_jid)?
+    for i in 0..all.len() {
+        if all[i].shortcut == shortcut { return .Some(all[i].text.clone()) }
+    }
+    .None
+}
+
+pub fn save_label(db_path: str, spec: LabelSpec) -> wastore.LabelRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_id(spec.id) || !wabiz.valid_jid(spec.business_jid) || spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if !wabiz.validate_label(spec.name, spec.color) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _p = biz_profile_load(mut store, spec.business_jid)?
+    let existing = try { wastore.Store.load_label(mut store, spec.id)? } catch { e => fail biz_err_store(e) }
+    let all = try { wastore.Store.list_labels(mut store, spec.business_jid)? } catch { e => fail biz_err_store(e) }
+    if existing is .None && all.len() >= wabiz.MAX_LABELS { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let rec = wastore.LabelRecord {
+        id: spec.id.clone(), business_jid: spec.business_jid.clone(), name: spec.name.clone(), color: spec.color, created_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_label(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}
+
+pub fn list_labels(db_path: str, business_jid: str) -> Vec<wastore.LabelRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_labels(mut store, business_jid)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn delete_label(db_path: str, id: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.delete_label(mut store, id)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn assign_chat_label(db_path: str, spec: ChatLabelSpec) -> bool needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_jid(spec.chat_jid) || !wabiz.valid_id(spec.label_id) || spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    match (try { wastore.Store.load_label(mut store, spec.label_id)? } catch { e => fail biz_err_store(e) }) {
+        .Some(_) => {}
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    try { wastore.Store.assign_chat_label(mut store, spec.chat_jid, spec.label_id, spec.timestamp)? } catch { e => fail biz_err_store(e) }
+    true
+}
+
+pub fn unassign_chat_label(db_path: str, chat_jid: str, label_id: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.unassign_chat_label(mut store, chat_jid, label_id)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn list_chat_label_ids(db_path: str, chat_jid: str) -> Vec<str> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let recs = try { wastore.Store.list_chat_labels(mut store, chat_jid)? } catch { e => fail biz_err_store(e) }
+    let out: Vec<str> = []
+    for i in 0..recs.len() { out.push(recs[i].label_id.clone()) }
+    out
+}
+
+pub fn list_chat_labels(db_path: str, chat_jid: str) -> Vec<wastore.LabelRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let recs = try { wastore.Store.list_chat_labels(mut store, chat_jid)? } catch { e => fail biz_err_store(e) }
+    let out: Vec<wastore.LabelRecord> = []
+    for i in 0..recs.len() {
+        match (try { wastore.Store.load_label(mut store, recs[i].label_id)? } catch { e => fail biz_err_store(e) }) {
+            .Some(l) => out.push(l),
+            .None => {}
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Cart and order lifecycle
+// ---------------------------------------------------------------------------
+
+fn biz_order_id(parts: Vec<str>, timestamp: i64) -> str {
+    let input: Vec<u8> = []
+    for i in 0..parts.len() {
+        if i > 0u64 { input.push_str(":") }
+        input.push_bytes(std.bytes.of_str(parts[i]))
+    }
+    input.push_str(":")
+    input.push_str("${timestamp}")
+    "order_${std.enc.hex_str(std.crypto.sha256(input))}"
+}
+
+/// Build a validated cart order from published catalog products (quantities/currency/totals).
+pub fn create_cart_order(db_path: str, spec: OrderSpec) -> wastore.OrderRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wabiz.valid_jid(spec.business_jid) || !wabiz.valid_jid(spec.customer_jid) || spec.timestamp < 0i64 {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if spec.items.len() == 0u64 || spec.items.len() > wabiz.MAX_ORDER_ITEMS { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _p = biz_profile_load(mut store, spec.business_jid)?
+    let lines: Vec<wabiz.OrderLineInput> = []
+    let items: Vec<wastore.OrderItemRecord> = []
+    let currency = ""
+    let id_parts: Vec<str> = ["order", spec.business_jid.clone(), spec.customer_jid.clone()]
+    for i in 0..spec.items.len() {
+        let item = spec.items[i]
+        if !wabiz.valid_id(item.product_id) || !wabiz.valid_quantity(item.quantity) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        for j in 0..i {
+            if spec.items[j].product_id == item.product_id { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        }
+        let prod = match (try { wastore.Store.load_product(mut store, item.product_id)? } catch { e => fail biz_err_store(e) }) {
+            .Some(p) => p,
+            .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+        }
+        if prod.business_jid != spec.business_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        if prod.availability != "published" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        if currency.is_empty() { currency = prod.currency.clone() }
+        else if currency != prod.currency { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        lines.push(wabiz.OrderLineInput { unit_price_minor: prod.price_minor, quantity: item.quantity })
+        items.push(wastore.OrderItemRecord { order_id: "", product_id: item.product_id.clone(), quantity: item.quantity, unit_price_minor: prod.price_minor })
+        id_parts.push("${item.product_id}x${item.quantity}")
+    }
+    let total = try { wabiz.calculate_order_total(lines)? } catch { e => fail biz_err_core(e) }
+    let id = biz_order_id(id_parts, spec.timestamp)
+    match (try { wastore.Store.load_order(mut store, id)? } catch { e => fail biz_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    let rec = wastore.OrderRecord {
+        id: id.clone(), business_jid: spec.business_jid.clone(), customer_jid: spec.customer_jid.clone(), currency,
+        status: "cart", total_minor: total, created_at: spec.timestamp, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_order(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    for i in 0..items.len() {
+        let it = wastore.OrderItemRecord {
+            order_id: id.clone(), product_id: items[i].product_id.clone(), quantity: items[i].quantity,
+            unit_price_minor: items[i].unit_price_minor,
+        }
+        try { wastore.Store.put_order_item(mut store, it)? } catch { e => fail biz_err_store(e) }
+    }
+    rec
+}
+
+pub fn load_order(db_path: str, order_id: str) -> Option<wastore.OrderRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_order(mut store, order_id)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn list_orders(db_path: str, business_jid: str) -> Vec<wastore.OrderRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_orders(mut store, business_jid)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn list_order_items(db_path: str, order_id: str) -> Vec<wastore.OrderItemRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_order_items(mut store, order_id)? } catch { e => fail biz_err_store(e) }
+}
+
+pub fn advance_order(db_path: str, spec: OrderAdvanceSpec) -> wastore.OrderRecord needs { std.sys.Fs } fails { ClientError } {
+    if spec.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = biz_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = match (try { wastore.Store.load_order(mut store, spec.order_id)? } catch { e => fail biz_err_store(e) }) {
+        .Some(o) => o,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let phase = match wabiz.order_phase_from_label(old.status) {
+        .Some(p) => p,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let next = match wabiz.order_phase_step(phase, spec.event) {
+        .Ok(p) => p,
+        .Err(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let rec = wastore.OrderRecord {
+        id: old.id, business_jid: old.business_jid, customer_jid: old.customer_jid, currency: old.currency,
+        status: wabiz.order_phase_label(next).clone(), total_minor: old.total_minor,
+        created_at: old.created_at, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_order(mut store, rec)? } catch { e => fail biz_err_store(e) }
+    rec
+}

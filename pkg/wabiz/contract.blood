@@ -1,0 +1,205 @@
+/// M11 commerce contracts: order lifecycle and product availability lifecycle.
+namespace wabiz
+
+@derive(Copy, Eq, Show)
+pub enum OrderPhase {
+    Empty,
+    Cart,
+    Placed,
+    Confirmed,
+    Completed,
+    Cancelled,
+}
+
+@derive(Copy, Eq, Show)
+pub enum OrderEvent {
+    AddItem,
+    PlaceOrder,
+    Confirm,
+    Complete,
+    Cancel,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum BizTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_order_phases() -> Vec<OrderPhase> {
+    let out: Vec<OrderPhase> = []
+    out.push(OrderPhase.Empty)
+    out.push(OrderPhase.Cart)
+    out.push(OrderPhase.Placed)
+    out.push(OrderPhase.Confirmed)
+    out.push(OrderPhase.Completed)
+    out.push(OrderPhase.Cancelled)
+    out
+}
+
+pub fn all_order_events() -> Vec<OrderEvent> {
+    let out: Vec<OrderEvent> = []
+    out.push(OrderEvent.AddItem)
+    out.push(OrderEvent.PlaceOrder)
+    out.push(OrderEvent.Confirm)
+    out.push(OrderEvent.Complete)
+    out.push(OrderEvent.Cancel)
+    out.push(OrderEvent.Reset)
+    out
+}
+
+pub fn order_phase_step(phase: OrderPhase, event: OrderEvent) -> Result<OrderPhase, BizTransitionError> {
+    match phase {
+        OrderPhase.Empty => match event {
+            OrderEvent.AddItem => .Ok(OrderPhase.Cart),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        OrderPhase.Cart => match event {
+            OrderEvent.AddItem => .Ok(OrderPhase.Cart),
+            OrderEvent.PlaceOrder => .Ok(OrderPhase.Placed),
+            OrderEvent.Cancel => .Ok(OrderPhase.Cancelled),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        OrderPhase.Placed => match event {
+            OrderEvent.Confirm => .Ok(OrderPhase.Confirmed),
+            OrderEvent.Cancel => .Ok(OrderPhase.Cancelled),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        OrderPhase.Confirmed => match event {
+            OrderEvent.Complete => .Ok(OrderPhase.Completed),
+            OrderEvent.Cancel => .Ok(OrderPhase.Cancelled),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        OrderPhase.Completed => match event {
+            OrderEvent.Reset => .Ok(OrderPhase.Empty),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        OrderPhase.Cancelled => match event {
+            OrderEvent.Reset => .Ok(OrderPhase.Empty),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn order_phase_label(p: OrderPhase) -> str {
+    match p {
+        OrderPhase.Empty => "empty",
+        OrderPhase.Cart => "cart",
+        OrderPhase.Placed => "placed",
+        OrderPhase.Confirmed => "confirmed",
+        OrderPhase.Completed => "completed",
+        OrderPhase.Cancelled => "cancelled",
+    }
+}
+
+pub fn order_phase_from_label(label: str) -> Option<OrderPhase> {
+    if label == "empty" { return .Some(OrderPhase.Empty) }
+    if label == "cart" { return .Some(OrderPhase.Cart) }
+    if label == "placed" { return .Some(OrderPhase.Placed) }
+    if label == "confirmed" { return .Some(OrderPhase.Confirmed) }
+    if label == "completed" { return .Some(OrderPhase.Completed) }
+    if label == "cancelled" { return .Some(OrderPhase.Cancelled) }
+    .None
+}
+
+pub fn order_event_label(e: OrderEvent) -> str {
+    match e {
+        OrderEvent.AddItem => "add_item",
+        OrderEvent.PlaceOrder => "place_order",
+        OrderEvent.Confirm => "confirm",
+        OrderEvent.Complete => "complete",
+        OrderEvent.Cancel => "cancel",
+        OrderEvent.Reset => "reset",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProductPhase {
+    Draft,
+    Published,
+    OutOfStock,
+    Hidden,
+    Archived,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProductEvent {
+    Publish,
+    MarkOutOfStock,
+    Restock,
+    Hide,
+    Show,
+    Archive,
+    Reset,
+}
+
+pub fn all_product_phases() -> Vec<ProductPhase> {
+    let out: Vec<ProductPhase> = []
+    out.push(ProductPhase.Draft)
+    out.push(ProductPhase.Published)
+    out.push(ProductPhase.OutOfStock)
+    out.push(ProductPhase.Hidden)
+    out.push(ProductPhase.Archived)
+    out
+}
+
+pub fn all_product_events() -> Vec<ProductEvent> {
+    let out: Vec<ProductEvent> = []
+    out.push(ProductEvent.Publish)
+    out.push(ProductEvent.MarkOutOfStock)
+    out.push(ProductEvent.Restock)
+    out.push(ProductEvent.Hide)
+    out.push(ProductEvent.Show)
+    out.push(ProductEvent.Archive)
+    out.push(ProductEvent.Reset)
+    out
+}
+
+pub fn product_phase_step(phase: ProductPhase, event: ProductEvent) -> Result<ProductPhase, BizTransitionError> {
+    match phase {
+        ProductPhase.Draft => match event {
+            ProductEvent.Publish => .Ok(ProductPhase.Published),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        ProductPhase.Published => match event {
+            ProductEvent.MarkOutOfStock => .Ok(ProductPhase.OutOfStock),
+            ProductEvent.Hide => .Ok(ProductPhase.Hidden),
+            ProductEvent.Archive => .Ok(ProductPhase.Archived),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        ProductPhase.OutOfStock => match event {
+            ProductEvent.Restock => .Ok(ProductPhase.Published),
+            ProductEvent.Hide => .Ok(ProductPhase.Hidden),
+            ProductEvent.Archive => .Ok(ProductPhase.Archived),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        ProductPhase.Hidden => match event {
+            ProductEvent.Show => .Ok(ProductPhase.Published),
+            ProductEvent.Archive => .Ok(ProductPhase.Archived),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+        ProductPhase.Archived => match event {
+            ProductEvent.Reset => .Ok(ProductPhase.Draft),
+            _ => .Err(BizTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn product_phase_label(p: ProductPhase) -> str {
+    match p {
+        ProductPhase.Draft => "draft",
+        ProductPhase.Published => "published",
+        ProductPhase.OutOfStock => "out_of_stock",
+        ProductPhase.Hidden => "hidden",
+        ProductPhase.Archived => "archived",
+    }
+}
+
+pub fn product_phase_from_label(label: str) -> Option<ProductPhase> {
+    if label == "draft" { return .Some(ProductPhase.Draft) }
+    if label == "published" { return .Some(ProductPhase.Published) }
+    if label == "out_of_stock" { return .Some(ProductPhase.OutOfStock) }
+    if label == "hidden" { return .Some(ProductPhase.Hidden) }
+    if label == "archived" { return .Some(ProductPhase.Archived) }
+    .None
+}

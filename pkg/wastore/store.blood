@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 7u32
+pub const SCHEMA_VERSION: u32 = 8u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -96,6 +96,74 @@ pub struct ChatRecord {
     pub name: str,
     pub last_ts: i64,
     pub unread: u32,
+}
+
+pub struct BusinessProfileRecord {
+    pub business_jid: str,
+    pub name: str,
+    pub description: str,
+    pub category: str,
+    pub address: str,
+    pub website: str,
+    pub email: str,
+    pub hours: str,
+    pub verified: bool,
+    pub away_enabled: bool,
+    pub away_message: str,
+    pub updated_at: i64,
+}
+
+pub struct ProductRecord {
+    pub id: str,
+    pub business_jid: str,
+    pub name: str,
+    pub description: str,
+    pub price_minor: u64,
+    pub currency: str,
+    pub media_id: str,
+    pub availability: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub struct QuickReplyRecord {
+    pub id: str,
+    pub business_jid: str,
+    pub shortcut: str,
+    pub text: str,
+    pub created_at: i64,
+}
+
+pub struct LabelRecord {
+    pub id: str,
+    pub business_jid: str,
+    pub name: str,
+    pub color: u32,
+    pub created_at: i64,
+}
+
+pub struct ChatLabelRecord {
+    pub chat_jid: str,
+    pub label_id: str,
+    pub assigned_at: i64,
+}
+
+pub struct OrderRecord {
+    pub id: str,
+    pub business_jid: str,
+    pub customer_jid: str,
+    pub currency: str,
+    pub status: str,
+    pub total_minor: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub struct OrderItemRecord {
+    pub order_id: str,
+    pub product_id: str,
+    pub quantity: u32,
+    pub unit_price_minor: u64,
 }
 
 pub struct CallRecord {
@@ -436,6 +504,9 @@ fn migration_sql(version: u32) -> str {
     if version == 5u32 {
         return "CREATE TABLE media(id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, filename TEXT NOT NULL, caption TEXT NOT NULL, file_size INTEGER NOT NULL, encrypted_size INTEGER NOT NULL, file_sha256 BLOB NOT NULL, file_enc_sha256 BLOB NOT NULL, media_key BLOB NOT NULL, direct_path TEXT NOT NULL, thumbnail BLOB NOT NULL, progressive INTEGER NOT NULL DEFAULT 0, view_once INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_accessed INTEGER NOT NULL, cache_enc TEXT NOT NULL DEFAULT '', cache_plain TEXT NOT NULL DEFAULT ''); CREATE INDEX media_status ON media(status); CREATE INDEX media_last_accessed ON media(last_accessed); CREATE INDEX media_chat ON media(chat);"
     }
+    if version == 8u32 {
+        return "CREATE TABLE business_profiles(business_jid TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, category TEXT NOT NULL, address TEXT NOT NULL, website TEXT NOT NULL, email TEXT NOT NULL, hours TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, away_enabled INTEGER NOT NULL DEFAULT 0, away_message TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL); CREATE TABLE products(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL, price_minor INTEGER NOT NULL, currency TEXT NOT NULL, media_id TEXT NOT NULL DEFAULT '', availability TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE quick_replies(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, shortcut TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE labels(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, name TEXT NOT NULL, color INTEGER NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE chat_labels(chat_jid TEXT NOT NULL, label_id TEXT NOT NULL, assigned_at INTEGER NOT NULL, PRIMARY KEY(chat_jid, label_id)); CREATE TABLE orders(id TEXT PRIMARY KEY, business_jid TEXT NOT NULL, customer_jid TEXT NOT NULL, currency TEXT NOT NULL, status TEXT NOT NULL, total_minor INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE order_items(order_id TEXT NOT NULL, product_id TEXT NOT NULL, quantity INTEGER NOT NULL, unit_price_minor INTEGER NOT NULL, PRIMARY KEY(order_id, product_id)); CREATE INDEX products_business ON products(business_jid, id); CREATE INDEX quick_replies_business ON quick_replies(business_jid, shortcut); CREATE INDEX labels_business ON labels(business_jid, id); CREATE INDEX orders_business ON orders(business_jid, created_at); CREATE INDEX order_items_order ON order_items(order_id);"
+    }
     if version == 7u32 {
         return "CREATE TABLE calls(id TEXT PRIMARY KEY, chat_jid TEXT NOT NULL, kind TEXT NOT NULL, direction TEXT NOT NULL, phase TEXT NOT NULL, initiator_jid TEXT NOT NULL, started_at INTEGER NOT NULL, connected_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0, duration_s INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, audio_muted INTEGER NOT NULL DEFAULT 0, video_enabled INTEGER NOT NULL DEFAULT 0, screen_sharing INTEGER NOT NULL DEFAULT 0, noise_suppression INTEGER NOT NULL DEFAULT 0, mic_perm TEXT NOT NULL, camera_perm TEXT NOT NULL, screen_perm TEXT NOT NULL); CREATE TABLE call_events(id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL, event_kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE call_participants(call_id TEXT NOT NULL, member_jid TEXT NOT NULL, role TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY(call_id, member_jid)); CREATE INDEX calls_started ON calls(started_at, id); CREATE INDEX call_events_call ON call_events(call_id, id); CREATE INDEX call_participants_call ON call_participants(call_id);"
     }
@@ -751,6 +822,13 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
     let _ = exec_params(mut s.db, "DELETE FROM call_events", [])?
     let _ = exec_params(mut s.db, "DELETE FROM call_participants", [])?
     let _ = exec_params(mut s.db, "DELETE FROM calls", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM order_items", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM orders", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM chat_labels", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM labels", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM quick_replies", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM products", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM business_profiles", [])?
     try {
         let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
     } catch {
@@ -1523,6 +1601,225 @@ pub fn Store.list_call_participants(mut s: Store, call_id: str) -> Vec<CallParti
 
 pub fn Store.count_call_participants(mut s: Store, call_id: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
     let rs = query_params(mut s.db, "SELECT COUNT(*) FROM call_participants WHERE call_id = ?", [bsqlite.OwnedVal.text(call_id)])?
+    if rs.len() == 0u64 { return 0u64 }
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+// ---------------------------------------------------------------------------
+// M11: business profiles, products, quick replies, labels and orders
+// ---------------------------------------------------------------------------
+
+fn profile_from_row(rs: bsqlite.RowSet, i: u64) -> BusinessProfileRecord fails { StoreError } {
+    BusinessProfileRecord {
+        business_jid: cell_text(rs, i, 0u64)?, name: cell_text(rs, i, 1u64)?, description: cell_text(rs, i, 2u64)?,
+        category: cell_text(rs, i, 3u64)?, address: cell_text(rs, i, 4u64)?, website: cell_text(rs, i, 5u64)?,
+        email: cell_text(rs, i, 6u64)?, hours: cell_text(rs, i, 7u64)?, verified: cell_i64(rs, i, 8u64)? != 0i64,
+        away_enabled: cell_i64(rs, i, 9u64)? != 0i64, away_message: cell_text(rs, i, 10u64)?, updated_at: cell_i64(rs, i, 11u64)?,
+    }
+}
+
+pub fn Store.upsert_business_profile(mut s: Store, p: BusinessProfileRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO business_profiles(business_jid, name, description, category, address, website, email, hours, verified, away_enabled, away_message, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(p.business_jid), bsqlite.OwnedVal.text(p.name), bsqlite.OwnedVal.text(p.description),
+        bsqlite.OwnedVal.text(p.category), bsqlite.OwnedVal.text(p.address), bsqlite.OwnedVal.text(p.website),
+        bsqlite.OwnedVal.text(p.email), bsqlite.OwnedVal.text(p.hours), bsqlite.OwnedVal.Int(if p.verified { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if p.away_enabled { 1i64 } else { 0i64 }), bsqlite.OwnedVal.text(p.away_message),
+        bsqlite.OwnedVal.Int(p.updated_at),
+    ])?
+}
+
+pub fn Store.load_business_profile(mut s: Store, business_jid: str) -> Option<BusinessProfileRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT business_jid, name, description, category, address, website, email, hours, verified, away_enabled, away_message, updated_at FROM business_profiles WHERE business_jid = ?", [bsqlite.OwnedVal.text(business_jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(profile_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_business_profiles(mut s: Store) -> Vec<BusinessProfileRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT business_jid, name, description, category, address, website, email, hours, verified, away_enabled, away_message, updated_at FROM business_profiles ORDER BY business_jid", [])?
+    let out: Vec<BusinessProfileRecord> = []
+    for i in 0..rs.len() { out.push(profile_from_row(rs, i)?) }
+    out
+}
+
+fn product_from_row(rs: bsqlite.RowSet, i: u64) -> ProductRecord fails { StoreError } {
+    ProductRecord {
+        id: cell_text(rs, i, 0u64)?, business_jid: cell_text(rs, i, 1u64)?, name: cell_text(rs, i, 2u64)?,
+        description: cell_text(rs, i, 3u64)?, price_minor: cell_u64(rs, i, 4u64)?, currency: cell_text(rs, i, 5u64)?,
+        media_id: cell_text(rs, i, 6u64)?, availability: cell_text(rs, i, 7u64)?,
+        created_at: cell_i64(rs, i, 8u64)?, updated_at: cell_i64(rs, i, 9u64)?,
+    }
+}
+
+pub fn Store.upsert_product(mut s: Store, p: ProductRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO products(id, business_jid, name, description, price_minor, currency, media_id, availability, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(p.id), bsqlite.OwnedVal.text(p.business_jid), bsqlite.OwnedVal.text(p.name),
+        bsqlite.OwnedVal.text(p.description), bsqlite.OwnedVal.Int(p.price_minor.to_i64()), bsqlite.OwnedVal.text(p.currency),
+        bsqlite.OwnedVal.text(p.media_id), bsqlite.OwnedVal.text(p.availability), bsqlite.OwnedVal.Int(p.created_at),
+        bsqlite.OwnedVal.Int(p.updated_at),
+    ])?
+}
+
+pub fn Store.load_product(mut s: Store, id: str) -> Option<ProductRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, name, description, price_minor, currency, media_id, availability, created_at, updated_at FROM products WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(product_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_products(mut s: Store, business_jid: str) -> Vec<ProductRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, name, description, price_minor, currency, media_id, availability, created_at, updated_at FROM products WHERE business_jid = ? ORDER BY id", [bsqlite.OwnedVal.text(business_jid)])?
+    let out: Vec<ProductRecord> = []
+    for i in 0..rs.len() { out.push(product_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.count_products(mut s: Store, business_jid: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM products WHERE business_jid = ?", [bsqlite.OwnedVal.text(business_jid)])?
+    if rs.len() == 0u64 { return 0u64 }
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.delete_product(mut s: Store, id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM products WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    changed > 0i64
+}
+
+fn quick_reply_from_row(rs: bsqlite.RowSet, i: u64) -> QuickReplyRecord fails { StoreError } {
+    QuickReplyRecord {
+        id: cell_text(rs, i, 0u64)?, business_jid: cell_text(rs, i, 1u64)?, shortcut: cell_text(rs, i, 2u64)?,
+        text: cell_text(rs, i, 3u64)?, created_at: cell_i64(rs, i, 4u64)?,
+    }
+}
+
+pub fn Store.upsert_quick_reply(mut s: Store, q: QuickReplyRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO quick_replies(id, business_jid, shortcut, text, created_at) VALUES(?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(q.id), bsqlite.OwnedVal.text(q.business_jid), bsqlite.OwnedVal.text(q.shortcut),
+        bsqlite.OwnedVal.text(q.text), bsqlite.OwnedVal.Int(q.created_at),
+    ])?
+}
+
+pub fn Store.load_quick_reply(mut s: Store, id: str) -> Option<QuickReplyRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, shortcut, text, created_at FROM quick_replies WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(quick_reply_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_quick_replies(mut s: Store, business_jid: str) -> Vec<QuickReplyRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, shortcut, text, created_at FROM quick_replies WHERE business_jid = ? ORDER BY id", [bsqlite.OwnedVal.text(business_jid)])?
+    let out: Vec<QuickReplyRecord> = []
+    for i in 0..rs.len() { out.push(quick_reply_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.delete_quick_reply(mut s: Store, id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM quick_replies WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    changed > 0i64
+}
+
+fn label_from_row(rs: bsqlite.RowSet, i: u64) -> LabelRecord fails { StoreError } {
+    LabelRecord {
+        id: cell_text(rs, i, 0u64)?, business_jid: cell_text(rs, i, 1u64)?, name: cell_text(rs, i, 2u64)?,
+        color: cell_u64(rs, i, 3u64)?.to_u32(), created_at: cell_i64(rs, i, 4u64)?,
+    }
+}
+
+pub fn Store.upsert_label(mut s: Store, l: LabelRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO labels(id, business_jid, name, color, created_at) VALUES(?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(l.id), bsqlite.OwnedVal.text(l.business_jid), bsqlite.OwnedVal.text(l.name),
+        bsqlite.OwnedVal.Int(l.color.to_i64()), bsqlite.OwnedVal.Int(l.created_at),
+    ])?
+}
+
+pub fn Store.load_label(mut s: Store, id: str) -> Option<LabelRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, name, color, created_at FROM labels WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(label_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_labels(mut s: Store, business_jid: str) -> Vec<LabelRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, name, color, created_at FROM labels WHERE business_jid = ? ORDER BY id", [bsqlite.OwnedVal.text(business_jid)])?
+    let out: Vec<LabelRecord> = []
+    for i in 0..rs.len() { out.push(label_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.delete_label(mut s: Store, id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "DELETE FROM chat_labels WHERE label_id = ?", [bsqlite.OwnedVal.text(id)])?
+    let changed = exec_params(mut s.db, "DELETE FROM labels WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    changed > 0i64
+}
+
+pub fn Store.assign_chat_label(mut s: Store, chat_jid: str, label_id: str, assigned_at: i64) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO chat_labels(chat_jid, label_id, assigned_at) VALUES(?, ?, ?)", [
+        bsqlite.OwnedVal.text(chat_jid), bsqlite.OwnedVal.text(label_id), bsqlite.OwnedVal.Int(assigned_at),
+    ])?
+}
+
+pub fn Store.unassign_chat_label(mut s: Store, chat_jid: str, label_id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM chat_labels WHERE chat_jid = ? AND label_id = ?", [bsqlite.OwnedVal.text(chat_jid), bsqlite.OwnedVal.text(label_id)])?
+    changed > 0i64
+}
+
+pub fn Store.list_chat_labels(mut s: Store, chat_jid: str) -> Vec<ChatLabelRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT chat_jid, label_id, assigned_at FROM chat_labels WHERE chat_jid = ? ORDER BY label_id", [bsqlite.OwnedVal.text(chat_jid)])?
+    let out: Vec<ChatLabelRecord> = []
+    for i in 0..rs.len() {
+        out.push(ChatLabelRecord {
+            chat_jid: cell_text(rs, i, 0u64)?, label_id: cell_text(rs, i, 1u64)?, assigned_at: cell_i64(rs, i, 2u64)?,
+        })
+    }
+    out
+}
+
+fn order_from_row(rs: bsqlite.RowSet, i: u64) -> OrderRecord fails { StoreError } {
+    OrderRecord {
+        id: cell_text(rs, i, 0u64)?, business_jid: cell_text(rs, i, 1u64)?, customer_jid: cell_text(rs, i, 2u64)?,
+        currency: cell_text(rs, i, 3u64)?, status: cell_text(rs, i, 4u64)?, total_minor: cell_u64(rs, i, 5u64)?,
+        created_at: cell_i64(rs, i, 6u64)?, updated_at: cell_i64(rs, i, 7u64)?,
+    }
+}
+
+pub fn Store.upsert_order(mut s: Store, o: OrderRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO orders(id, business_jid, customer_jid, currency, status, total_minor, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(o.id), bsqlite.OwnedVal.text(o.business_jid), bsqlite.OwnedVal.text(o.customer_jid),
+        bsqlite.OwnedVal.text(o.currency), bsqlite.OwnedVal.text(o.status), bsqlite.OwnedVal.Int(o.total_minor.to_i64()),
+        bsqlite.OwnedVal.Int(o.created_at), bsqlite.OwnedVal.Int(o.updated_at),
+    ])?
+}
+
+pub fn Store.load_order(mut s: Store, id: str) -> Option<OrderRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, customer_jid, currency, status, total_minor, created_at, updated_at FROM orders WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(order_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_orders(mut s: Store, business_jid: str) -> Vec<OrderRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, business_jid, customer_jid, currency, status, total_minor, created_at, updated_at FROM orders WHERE business_jid = ? ORDER BY created_at DESC, id", [bsqlite.OwnedVal.text(business_jid)])?
+    let out: Vec<OrderRecord> = []
+    for i in 0..rs.len() { out.push(order_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.put_order_item(mut s: Store, it: OrderItemRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO order_items(order_id, product_id, quantity, unit_price_minor) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(it.order_id), bsqlite.OwnedVal.text(it.product_id),
+        bsqlite.OwnedVal.Int(it.quantity.to_i64()), bsqlite.OwnedVal.Int(it.unit_price_minor.to_i64()),
+    ])?
+}
+
+pub fn Store.list_order_items(mut s: Store, order_id: str) -> Vec<OrderItemRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT order_id, product_id, quantity, unit_price_minor FROM order_items WHERE order_id = ? ORDER BY product_id", [bsqlite.OwnedVal.text(order_id)])?
+    let out: Vec<OrderItemRecord> = []
+    for i in 0..rs.len() {
+        out.push(OrderItemRecord {
+            order_id: cell_text(rs, i, 0u64)?, product_id: cell_text(rs, i, 1u64)?,
+            quantity: cell_u64(rs, i, 2u64)?.to_u32(), unit_price_minor: cell_u64(rs, i, 3u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.count_order_items(mut s: Store, order_id: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM order_items WHERE order_id = ?", [bsqlite.OwnedVal.text(order_id)])?
     if rs.len() == 0u64 { return 0u64 }
     cell_u64(rs, 0u64, 0u64)?
 }

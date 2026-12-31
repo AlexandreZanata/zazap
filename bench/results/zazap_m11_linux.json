@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "zazap_m11_business_roundtrip",
+  "captured_at_utc": "2026-12-31T13:42:07Z",
+  "environment": {
+    "platform": "Linux-7.3.9-76070309-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python": "3.12.2",
+    "binary_sha256": "4508e952770d7d1fc54b59f6a1be3f3c42f0becd91d46d66c6c493de473e055f",
+    "binary_bytes": 5949656
+  },
+  "protocol": {
+    "iterations_per_run": 15,
+    "workload": "create_cart_order + advance_order place/confirm/complete + expand_quick_reply + assign_chat_label over real SQLite in temp dir; no network",
+    "runs": 3
+  },
+  "runs": [
+    {
+      "kind": "zazap_m11_business_roundtrip",
+      "iterations": 15,
+      "elapsed_ms": 10146.147389,
+      "avg_ms": 676.4098259333333,
+      "rss_mib": 8.77734375,
+      "run": 1
+    },
+    {
+      "kind": "zazap_m11_business_roundtrip",
+      "iterations": 15,
+      "elapsed_ms": 4737.763725,
+      "avg_ms": 315.850915,
+      "rss_mib": 8.8828125,
+      "run": 2
+    },
+    {
+      "kind": "zazap_m11_business_roundtrip",
+      "iterations": 15,
+      "elapsed_ms": 4370.117346,
+      "avg_ms": 291.3411564,
+      "rss_mib": 8.78515625,
+      "run": 3
+    }
+  ],
+  "summary": {
+    "elapsed_ms": {
+      "median": 4737.7637,
+      "range": [
+        4370.1173,
+        10146.1474
+      ]
+    },
+    "avg_ms": {
+      "median": 315.8509,
+      "range": [
+        291.3412,
+        676.4098
+      ]
+    },
+    "rss_mib": {
+      "median": 8.7852,
+      "range": [
+        8.7773,
+        8.8828
+      ]
+    }
+  }
+}
