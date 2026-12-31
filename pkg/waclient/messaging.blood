@@ -1,0 +1,537 @@
+/// M6 messaging: WABinary message/receipt nodes, Signal session bootstrap, outbound/inbound
+/// 1:1 text handling, outbox retry policy and receipt status transitions over wastore.
+namespace waclient
+
+pub struct SentMessage {
+    pub wire_id: str,
+    pub wire_bytes: Vec<u8>,
+    pub status: str,
+    pub prekey: bool,
+}
+
+pub struct ReceivedMessage {
+    pub wire_id: str,
+    pub from: str,
+    pub text: str,
+}
+
+pub struct ReceivedReceipt {
+    pub wire_id: str,
+    pub status: str,
+    pub updated: bool,
+}
+
+pub enum InboundEvent {
+    Message(ReceivedMessage),
+    Receipt(ReceivedReceipt),
+}
+
+struct WireMessage {
+    wire_id: str,
+    from: str,
+    to: str,
+    timestamp: i64,
+    kind: str,
+    cipher: Vec<u8>,
+}
+
+pub struct ReceiptSpec {
+    pub wire_id: str,
+    pub from_jid: str,
+    pub to_jid: str,
+    pub kind: str,
+}
+
+struct RelayAttrs {
+    tag: str,
+    id: str,
+    from: str,
+    to: str,
+    kind: str,
+}
+
+fn err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn err_signal(_e: wasignal.SignalError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Crypto }
+}
+
+fn err_proto(_e: waproto.WireError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn open_store(db_path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.open(db_path)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_load_auth(mut store: wastore.Store) -> Option<wastore.AuthRecord> needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.load_auth(mut store)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_load_session(mut store: wastore.Store, address: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.load_session(mut store, address)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_put_session(mut store: wastore.Store, address: str, blob: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    try {
+        wastore.Store.put_session(mut store, address, blob)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_load_prekey(mut store: wastore.Store, id: u32) -> Option<wastore.StoredPreKey> needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.load_prekey(mut store, id)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_remove_prekey(mut store: wastore.Store, id: u32) -> bool needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.remove_prekey(mut store, id)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_insert_message(mut store: wastore.Store, chat: str, sender: str, from_me: bool, timestamp: i64, kind: str, body: [u8], status: str, wire_id: str) -> u64 needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.insert_message_wire(mut store, chat, sender, from_me, timestamp, kind, body, status, wire_id)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_enqueue_outbox(mut store: wastore.Store, chat: str, payload: [u8], created_at: i64, wire_id: str) -> u64 needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.enqueue_outbox_wire(mut store, chat, payload, created_at, wire_id)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_update_status_wire(mut store: wastore.Store, wire_id: str, status: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.update_message_status_by_wire(mut store, wire_id, status)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn store_delete_outbox_wire(mut store: wastore.Store, wire_id: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.delete_outbox_by_wire(mut store, wire_id)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn arr32_checked(v: [u8]) -> [u8; 32] fails { ClientError } {
+    if v.len() != 32u64 { fail ClientError { kind: ClientErrorKind.Crypto } }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+fn auth_identity(auth: wastore.AuthRecord) -> wasignal.KeyPair fails { ClientError } {
+    let privk = arr32_checked(auth.identity_private)?
+    let pubk = arr32_checked(auth.identity_public)?
+    if std.crypto.x25519_public(privk) != pubk { fail ClientError { kind: ClientErrorKind.Crypto } }
+    wasignal.KeyPair { public: pubk, private: privk }
+}
+
+fn auth_signed_prekey(auth: wastore.AuthRecord) -> wasignal.SignedPreKeyRecord fails { ClientError } {
+    if auth.signed_pre_key_public.len() != 32u64 || auth.signed_pre_key_private.len() != 32u64 || auth.signed_pre_key_signature.len() != 64u64 {
+        fail ClientError { kind: ClientErrorKind.Crypto }
+    }
+    let pubk = arr32_checked(auth.signed_pre_key_public)?
+    let privk = arr32_checked(auth.signed_pre_key_private)?
+    let sig: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 { sig[i] = auth.signed_pre_key_signature[i] }
+    wasignal.SignedPreKeyRecord {
+        id: auth.signed_pre_key_id,
+        public_key: pubk,
+        private_key: privk,
+        signature: sig,
+        timestamp: auth.signed_pre_key_timestamp.to_u64(),
+    }
+}
+
+fn prekey_from_stored(rec: wastore.StoredPreKey) -> wasignal.PreKeyRecord fails { ClientError } {
+    wasignal.PreKeyRecord {
+        id: rec.id,
+        public_key: arr32_checked(rec.public_key)?,
+        private_key: arr32_checked(rec.private_key)?,
+    }
+}
+
+pub fn bundle_from_credentials(creds: Credentials) -> wasignal.PreKeyBundle {
+    wasignal.PreKeyBundle {
+        registration_id: creds.registration_id,
+        identity_key: creds.identity_public,
+        signed_pre_key_id: creds.signed_pre_key_id,
+        signed_pre_key_public: creds.signed_pre_key_public,
+        signed_pre_key_signature: creds.signed_pre_key_signature,
+        pre_key_id: .Some(creds.prekey_id),
+        pre_key_public: .Some(creds.prekey_public),
+    }
+}
+
+pub fn establish_session(db_path: str, peer_jid: str, bundle: wasignal.PreKeyBundle, seed: [u8; 32], timestamp: i64) needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    if !wasignal.verify_prekey_bundle(bundle) { fail ClientError { kind: ClientErrorKind.Crypto } }
+    let store = open_store(db_path)?
+    defer wastore.Store.close(move store)
+    let auth = match store_load_auth(mut store)? {
+        .Some(a) => a,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let our_id = auth_identity(auth)?
+    let base_private = derive_label(seed, "zazap-message-base")
+    let session = try {
+        wasignal.Session.initiator(our_id, bundle.identity_key, bundle.signed_pre_key_public, bundle.pre_key_public, base_private, seed, bundle.signed_pre_key_id, bundle.pre_key_id, auth.registration_id, bundle.registration_id)?
+    } catch {
+        e => { fail err_signal(e) }
+    }
+    store_put_session(mut store, peer_jid, wasignal.Session.serialize(session))?
+    let _ = timestamp
+}
+
+pub fn make_message_id(our_jid: str, chat_jid: str, text: str, timestamp: i64) -> str {
+    let input: Vec<u8> = []
+    input.push_bytes(std.bytes.of_str(our_jid))
+    input.push_str(":")
+    input.push_bytes(std.bytes.of_str(chat_jid))
+    input.push_str(":")
+    input.push_bytes(std.bytes.of_str(text))
+    input.push_str(":")
+    input.push_str("${timestamp}")
+    let digest = std.crypto.sha256(input)
+    std.enc.hex_str(digest)
+}
+
+fn build_message_node(wire_id: str, from_jid: str, to_jid: str, timestamp: i64, kind: str, cipher: [u8]) -> Vec<u8> fails { ClientError } {
+    let ciph: Vec<u8> = []
+    ciph.push_bytes(cipher)
+    let enc_node = wabinary.Node {
+        tag: "enc",
+        attrs: [wabinary.Attr { key: "v", value: "2" }, wabinary.Attr { key: "type", value: kind.clone() }],
+        content: wabinary.NodeContent.Bytes(ciph),
+    }
+    let children: Vec<wabinary.Node> = [enc_node]
+    let node = wabinary.Node {
+        tag: "message",
+        attrs: [
+            wabinary.Attr { key: "id", value: wire_id.clone() },
+            wabinary.Attr { key: "from", value: from_jid.clone() },
+            wabinary.Attr { key: "to", value: to_jid.clone() },
+            wabinary.Attr { key: "t", value: "${timestamp}" },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try {
+        wabinary.encode_node(node)?
+    } catch {
+        e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+pub fn make_receipt_node(spec: ReceiptSpec) -> Vec<u8> fails { ClientError } {
+    let wire_kind = if spec.kind == "delivered" { "delivery" } else { spec.kind }
+    let node = wabinary.Node {
+        tag: "receipt",
+        attrs: [
+            wabinary.Attr { key: "id", value: spec.wire_id.clone() },
+            wabinary.Attr { key: "from", value: spec.from_jid.clone() },
+            wabinary.Attr { key: "to", value: spec.to_jid.clone() },
+            wabinary.Attr { key: "type", value: wire_kind.clone() },
+        ],
+        content: wabinary.NodeContent.Empty,
+    }
+    try {
+        wabinary.encode_node(node)?
+    } catch {
+        e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+fn attr_of(node: wabinary.Node, key: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].key == key { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+fn parse_wire_message(bytes: [u8]) -> WireMessage fails { ClientError } {
+    let node = try {
+        wabinary.decode_node(bytes)?
+    } catch {
+        e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    if node.tag != "message" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let wire_id = attr_of(node, "id")
+    let from = attr_of(node, "from")
+    let to = attr_of(node, "to")
+    let t_text = attr_of(node, "t")
+    let timestamp = try { std.num.parse_i64(t_text)? } catch { std.Malformed { .. } => 0i64, std.Overflow { .. } => 0i64 }
+    if wire_id.is_empty() || from.is_empty() || to.is_empty() { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let kind = ""
+    let cipher: Vec<u8> = []
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag == "enc" {
+                    kind = attr_of(child, "type")
+                    match child.content {
+                        wabinary.NodeContent.Bytes(data) => {
+                            cipher.clear()
+                            cipher.push_bytes(data)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if kind.is_empty() || cipher.is_empty() { fail ClientError { kind: ClientErrorKind.Protocol } }
+    WireMessage { wire_id, from, to, timestamp, kind, cipher }
+}
+
+fn parse_receipt_node(bytes: [u8]) -> RelayAttrs fails { ClientError } {
+    let node = try {
+        wabinary.decode_node(bytes)?
+    } catch {
+        e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    if node.tag != "receipt" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let id = attr_of(node, "id")
+    let from = attr_of(node, "from")
+    let to = attr_of(node, "to")
+    let kind = attr_of(node, "type")
+    if id.is_empty() || from.is_empty() || to.is_empty() || kind.is_empty() {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    RelayAttrs { tag: "receipt", id, from, to, kind }
+}
+
+/// Encrypt and queue a 1:1 text message for an already established session.
+pub fn send_text(db_path: str, chat_jid: str, text: str, timestamp: i64) -> SentMessage needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    let store = open_store(db_path)?
+    defer wastore.Store.close(move store)
+    let auth = match store_load_auth(mut store)? {
+        .Some(a) => a,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let blob = match store_load_session(mut store, chat_jid)? {
+        .Some(b) => b,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let session = try {
+        wasignal.Session.deserialize(blob)?
+    } catch {
+        e => { fail err_signal(e) }
+    }
+    let envelope = try {
+        waproto.encode_message(waproto.Message { conversation: .Some(text.clone()), extended_text_message: .None })?
+    } catch {
+        e => { fail err_proto(e) }
+    }
+    let prekey = wasignal.Session.has_pending_prekey(session)
+    let mut_session = session
+    let cipher = try {
+        if prekey {
+            let c = wasignal.Session.encrypt_prekey(mut mut_session, envelope)?
+            wasignal.Session.clear_pending_prekey(mut mut_session)
+            c
+        } else {
+            wasignal.Session.encrypt(mut mut_session, envelope)?
+        }
+    } catch {
+        e => { fail err_signal(e) }
+    }
+    let kind = if prekey { "pkmsg" } else { "msg" }
+    let wire_id = make_message_id(auth.jid, chat_jid, text, timestamp)
+    let wire_bytes = build_message_node(wire_id, auth.jid, chat_jid, timestamp, kind, cipher)?
+    store_put_session(mut store, chat_jid, wasignal.Session.serialize(mut_session))?
+    let body: Vec<u8> = std.bytes.of_str(text)
+    let _mid = store_insert_message(mut store, chat_jid, auth.jid, true, timestamp, "text", body, "pending", wire_id)?
+    let _oid = store_enqueue_outbox(mut store, chat_jid, wire_bytes, timestamp, wire_id)?
+    SentMessage { wire_id, wire_bytes, status: "pending", prekey }
+}
+
+fn receive_plaintext_message(mut store: wastore.Store, wire: WireMessage, ratchet_seed: [u8; 32]) -> ReceivedMessage needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    let auth = match store_load_auth(mut store)? {
+        .Some(a) => a,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    if wire.to != auth.jid { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let plaintext: Vec<u8> = []
+    if wire.kind == "pkmsg" {
+        let parsed = try {
+            wasignal.parse_prekey(wire.cipher)?
+        } catch {
+            e => { fail err_signal(e) }
+        }
+        let our_id = auth_identity(auth)?
+        let sp = auth_signed_prekey(auth)?
+        if !wasignal.verify_signed_prekey(our_id.public, sp) { fail ClientError { kind: ClientErrorKind.Crypto } }
+        let one_rec: Option<wasignal.PreKeyRecord> = match parsed.pre_key_id {
+            .Some(id) => {
+                let stored = match store_load_prekey(mut store, id)? {
+                    .Some(p) => p,
+                    .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+                }
+                .Some(prekey_from_stored(stored)?)
+            }
+            .None => .None,
+        }
+        let accepted = try {
+            wasignal.Session.accept(our_id, sp, one_rec, ratchet_seed, wire.cipher)?
+        } catch {
+            e => { fail err_signal(e) }
+        }
+        let session = accepted.0
+        plaintext = accepted.1
+        store_put_session(mut store, wire.from, wasignal.Session.serialize(session))?
+        match parsed.pre_key_id {
+            .Some(id) => { let _ = store_remove_prekey(mut store, id)? }
+            .None => {}
+        }
+    } else if wire.kind == "msg" {
+        let blob = match store_load_session(mut store, wire.from)? {
+            .Some(b) => b,
+            .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+        }
+        let session = try {
+            wasignal.Session.deserialize(blob)?
+        } catch {
+            e => { fail err_signal(e) }
+        }
+        plaintext = try {
+            wasignal.Session.decrypt(mut session, wire.cipher)?
+        } catch {
+            e => { fail err_signal(e) }
+        }
+        store_put_session(mut store, wire.from, wasignal.Session.serialize(session))?
+    } else {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    let env = try {
+        waproto.decode_message(plaintext)?
+    } catch {
+        e => { fail err_proto(e) }
+    }
+    let text = match env.conversation {
+        .Some(v) => v,
+        .None => match env.extended_text_message {
+            .Some(ext) => match ext.text {
+                .Some(v) => v,
+                .None => { fail ClientError { kind: ClientErrorKind.Protocol } }
+            }
+            .None => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+    }
+    let body: Vec<u8> = std.bytes.of_str(text)
+    let _mid = store_insert_message(mut store, wire.from, wire.from, false, wire.timestamp, "text", body, "received", wire.wire_id)?
+    ReceivedMessage { wire_id: wire.wire_id.clone(), from: wire.from.clone(), text }
+}
+
+pub fn receive_message(db_path: str, wire_bytes: [u8], ratchet_seed: [u8; 32], timestamp: i64) -> ReceivedMessage needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    let store = open_store(db_path)?
+    defer wastore.Store.close(move store)
+    let wire = parse_wire_message(wire_bytes)?
+    wire.timestamp = timestamp
+    receive_plaintext_message(mut store, wire, ratchet_seed)?
+}
+
+pub fn receive_wire(db_path: str, wire_bytes: [u8], ratchet_seed: [u8; 32], timestamp: i64) -> InboundEvent needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    let node = try {
+        wabinary.decode_node(wire_bytes)?
+    } catch {
+        e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    if node.tag == "receipt" {
+        let r = receive_receipt(db_path, wire_bytes)?
+        return InboundEvent.Receipt(r)
+    }
+    InboundEvent.Message(receive_message(db_path, wire_bytes, ratchet_seed, timestamp)?)
+}
+
+pub fn receive_receipt(db_path: str, wire_bytes: [u8]) -> ReceivedReceipt needs { std.sys.Fs } fails { ClientError } {
+    let attrs = parse_receipt_node(wire_bytes)?
+    let status = if attrs.kind == "delivery" { "delivered" } else if attrs.kind == "read" { "read" } else if attrs.kind == "sent" { "sent" } else { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let store = open_store(db_path)?
+    defer wastore.Store.close(move store)
+    let _ = store_load_auth(mut store)?
+    let updated = store_update_status_wire(mut store, attrs.id, status)?
+    if status == "delivered" || status == "read" {
+        let _ = store_delete_outbox_wire(mut store, attrs.id)?
+    }
+    ReceivedReceipt { wire_id: attrs.id, status, updated }
+}
+
+pub fn outbox_delay_s(attempts: u32, policy: watransport.BackoffPolicy) -> u64 {
+    if attempts == 0u32 { return 0u64 }
+    watransport.BackoffPolicy.delay_ms(policy, attempts - 1u32)
+}
+
+pub fn outbox_exhausted(item: wastore.OutboxItem, policy: watransport.BackoffPolicy) -> bool {
+    item.attempts >= policy.max_attempts
+}
+
+pub fn outbox_due(item: wastore.OutboxItem, now_s: i64, policy: watransport.BackoffPolicy) -> bool {
+    if outbox_exhausted(item, policy) { return false }
+    let due = item.created_at + outbox_delay_s(item.attempts, policy).to_i64()
+    now_s >= due
+}
+
+
+/// Seal a plaintext WABinary wire frame with an established Noise transport and send it
+/// through the deterministic mock transport (offline tests and local validation).
+pub fn send_secure_wire(mut ct: wanoise.Transport, mut mock: watransport.MockTransport, wire: [u8]) fails { ClientError } {
+    let sealed = try { wanoise.frame_seal(mut ct, wire)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } } }
+    try { watransport.MockTransport.send(mut mock, sealed)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Transport } } }
+}
+
+/// Receive one Noise-framed WABinary wire frame from the mock transport and open it.
+pub fn recv_secure_wire(mut ct: wanoise.Transport, mut mock: watransport.MockTransport) -> Vec<u8> fails { ClientError } {
+    let opt = try { watransport.MockTransport.recv(mut mock, true)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Transport } } }
+    let frame = match opt {
+        .Some(f) => f,
+        .None => { fail ClientError { kind: ClientErrorKind.Transport } }
+    }
+    try { wanoise.frame_open(mut ct, frame)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } } }
+}
+
+/// Derive the per-account deterministic ratchet seed used by CLI/offline receive dispatch.
+fn load_default_ratchet_seed(db_path: str) -> [u8; 32] needs { std.sys.Fs } fails { ClientError } {
+    let store = open_store(db_path)?
+    defer wastore.Store.close(move store)
+    let auth = match store_load_auth(mut store)? {
+        .Some(a) => a,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let id_priv = arr32_checked(auth.identity_private)?
+    std.crypto.hmac_sha256(id_priv, std.bytes.of_str("zazap-ratchet-seed"))
+}
+
+pub fn receive_wire_default(db_path: str, wire_bytes: [u8], timestamp: i64) -> InboundEvent needs { std.sys.Fs, std.sys.Clock } fails { ClientError } {
+    let seed = load_default_ratchet_seed(db_path)?
+    receive_wire(db_path, wire_bytes, seed, timestamp)?
+}

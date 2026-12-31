@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v2, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v3, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 2u32
+        assert Store.schema_version(mut mut_v1)? == 3u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 

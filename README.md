@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **M5 — transport + pairing/login + CLI implemented; beta 0.1 (`0.1.002-12-30-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
+> Status: **M6 — 1:1 text send/receive, receipts, outbox retry and CLI `send`/`watch` implemented; beta 0.1 (`0.1.003-12-31-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -51,7 +51,7 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 | **M3** | `wacrypto` gaps + `wanoise` | **Done:** pure-Blood AES-256-CBC/PKCS#7 + encrypt-then-MAC/HKDF + XEdDSA (spec + deployed vectors) and Noise_XX_25519_AESGCM_SHA256 handshake/transport/framing with cacophony + WA-header vectors; 5-phase/9-event contract 45/45 pairs; tests 58/58, 0 lint |
 | **M4** | `wasignal` + `wastore` | **Done:** pure-Blood classic X3DH/Double Ratchet (libsignal chain vectors, independent X3DH vector, out-of-order/skipped keys/tamper atomicity, session serialization) + bsqlite store (v0->v2 migrations, 0600 file, atomic auth+prekeys, CRUD, newer/corrupt refusal); 5x9 session contract (45 pairs); tests 64/64, 0 lint |
 | **M5** | `watransport` + pairing/login + CLI `login`/`status` | **Done:** mock transport 9×12 contract (108 pairs), bounded reconnect backoff, live WebSocket/TLS transport smoke gated by `ZA_LIVE=1`; deterministic QR/pair-code credentials + Noise+WABinary mock pairing + atomic SQLite persistence; CLI `login --mock [--pair-code]`, `status`, `logout`; live owner-phone approval pending; tests 72/72, 0 lint |
-| **M6** | 1:1 text send/receive, receipts, `watch`, reconnect | Offline tests + minimal live smoke; performance/telemetry report |
+| **M6** | 1:1 text send/receive, receipts, `watch`, reconnect | **Done:** public waproto message/SignalMessage/PreKeySignalMessage wire mapping; waclient `establish_session`/`send_text`/`receive_wire` over WABinary/Noise-ready envelopes + Signal sessions with XEdDSA bundle verification; prekey bootstrap, normal messages, delivery/read receipts and outbox ack; bounded retry contract (5×6 = 30 pairs, 14 valid/16 invalid); schema v3 wire_ids/indexes; tamper atomicity; CLI `send`/`watch`/`bench`; benchmark in `bench/results/zazap_m6_linux.json`; tests 77/77, 0 lint |
 | **M7–M13** | Groups, media, status/channels/communities, calls, business, desktop UX (WhatSie parity), hardening/packaging | Feature-by-feature against the master catalog in [docs/RECON.md](docs/RECON.md) |
 
 The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [docs/RECON.md](docs/RECON.md); nothing is dropped, features are implemented incrementally with `todo → verify → done` status.
@@ -133,7 +133,7 @@ blood test
 blood lint
 ```
 
-Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/wasignal`, `pkg/wastore`, `pkg/watransport`, `pkg/zazap_ui`. CLI: `blood build --release zazap.main -o ./zazap`; `./zazap version`, `./zazap login --mock`, `./zazap status`, `./zazap logout`. UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/wasignal`, `pkg/wastore`, `pkg/watransport`, `pkg/zazap_ui`. CLI: `blood build --release zazap.main -o ./zazap`; `./zazap version`, `./zazap login --mock`, `./zazap status`, `./zazap send --to JID --text TEXT`, `./zazap watch --wire-file PATH`, `./zazap logout`. UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Validation with `blood-mcp`
 

@@ -3,7 +3,7 @@
 namespace waproto
 
 @derive(Copy, Eq, Show)
-priv enum WireErrorKind {
+pub enum WireErrorKind {
     Truncated,
     VarintOverflow,
     InvalidWireType,
@@ -15,7 +15,7 @@ priv enum WireErrorKind {
 }
 
 @derive(Copy, Eq, Show)
-priv struct WireError {
+pub struct WireError {
     pub kind: WireErrorKind,
 }
 

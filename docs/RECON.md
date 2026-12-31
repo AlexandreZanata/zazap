@@ -103,13 +103,13 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CHAT-26 | Chat export | Verify | M13 | verify |
 | CHAT-27 | Media visibility / gallery | Verify | M8 | verify |
 | CHAT-28 | Unread per-chat counters and total badge | Yes | M6 | todo |
-| CHAT-29 | Offline send queue / retry failed messages | Yes | M6 | todo |
+| CHAT-29 | Offline send queue / retry failed messages | Yes | M6 | verify — local outbox queue + bounded backoff/due/exhausted implemented; live transport retry pending |
 
 ### MSG — Message types and message actions
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| MSG-01 | 1:1 text messages send/receive | Yes | M6 | todo |
+| MSG-01 | 1:1 text messages send/receive | Yes | M6 | verify — local protocol core implemented (Signal prekey/normal envelopes + store); live account pending owner-phone pairing |
 | MSG-02 | Group text messages | Yes | M7 | todo |
 | MSG-03 | Emoji picker / emoji insertion | Yes | M6 | todo |
 | MSG-04 | Rich text formatting: bold, italic, strikethrough, monospace | Yes | M6 | todo |
@@ -122,7 +122,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | MSG-11 | Delete message for me / for everyone | Yes | M6 | todo |
 | MSG-12 | Copy message text | Yes | M6 | todo |
 | MSG-13 | Message info (sent/delivered/read/played, group readers) | Yes | M6/M7 | todo |
-| MSG-14 | Delivery/read receipts (outgoing and sending) | Yes | M6 | todo |
+| MSG-14 | Delivery/read receipts (outgoing and sending) | Yes | M6 | verify — local protocol core implemented (receipt wire + status/outbox ack); live server pending |
 | MSG-15 | Typing indicators | Yes | M6 | todo |
 | MSG-16 | Presence/online state | Yes | M7 | todo |
 | MSG-17 | Link previews (URL fetch/render) | Yes | M6 | todo |
@@ -136,7 +136,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | MSG-25 | View once messages (photo/video/voice, one-time view) | Yes | M8 | todo |
 | MSG-26 | Disappearing messages envelope/timer handling | Yes | M7 | todo |
 | MSG-27 | Message retry / decrypt retry receipts | Yes | M4/M6 | todo |
-| MSG-28 | Delivery failure/reconnect resend | Yes | M6 | todo |
+| MSG-28 | Delivery failure/reconnect resend | Yes | M6 | verify — local retry contract and outbox policy implemented; live reconnect resend pending |
 | MSG-29 | Buttons/lists/interactive (business messages) | Verify | M11 | verify |
 | MSG-30 | Payments (regional) | Verify/no | N/A/verify | n/a/verify |
 | MSG-31 | Message search deep links / jump | Yes | M7 | todo |

@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 2u32
+pub const SCHEMA_VERSION: u32 = 3u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -57,6 +57,7 @@ pub struct StoredMessage {
     pub kind: str,
     pub body: Vec<u8>,
     pub status: str,
+    pub wire_id: str,
 }
 
 pub struct OutboxItem {
@@ -65,6 +66,7 @@ pub struct OutboxItem {
     pub payload: Vec<u8>,
     pub created_at: i64,
     pub attempts: u32,
+    pub wire_id: str,
 }
 
 pub linear struct Store {
@@ -205,6 +207,9 @@ fn migration_sql(version: u32) -> str {
     }
     if version == 2u32 {
         return "CREATE INDEX messages_chat_ts ON messages(chat, timestamp); CREATE INDEX outbox_chat ON outbox(chat); CREATE INDEX sessions_updated ON sessions(updated_at);"
+    }
+    if version == 3u32 {
+        return "ALTER TABLE messages ADD COLUMN wire_id TEXT NOT NULL DEFAULT ''; ALTER TABLE outbox ADD COLUMN wire_id TEXT NOT NULL DEFAULT ''; CREATE INDEX messages_wire ON messages(wire_id); CREATE INDEX outbox_wire ON outbox(wire_id);"
     }
     ""
 }
@@ -372,7 +377,11 @@ pub fn Store.delete_session(mut s: Store, address: str) -> bool needs { std.sys.
 }
 
 pub fn Store.insert_message(mut s: Store, chat: str, sender: str, from_me: bool, timestamp: i64, kind: str, body: [u8], status: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
-    let _ = exec_params(mut s.db, "INSERT INTO messages(chat, sender, from_me, timestamp, kind, body, status) VALUES(?, ?, ?, ?, ?, ?, ?)", [
+    Store.insert_message_wire(mut s, chat, sender, from_me, timestamp, kind, body, status, "")?
+}
+
+pub fn Store.insert_message_wire(mut s: Store, chat: str, sender: str, from_me: bool, timestamp: i64, kind: str, body: [u8], status: str, wire_id: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT INTO messages(chat, sender, from_me, timestamp, kind, body, status, wire_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?)", [
         bsqlite.OwnedVal.text(chat),
         bsqlite.OwnedVal.text(sender),
         bsqlite.OwnedVal.Int(if from_me { 1i64 } else { 0i64 }),
@@ -380,13 +389,14 @@ pub fn Store.insert_message(mut s: Store, chat: str, sender: str, from_me: bool,
         bsqlite.OwnedVal.text(kind),
         bsqlite.OwnedVal.blob(body),
         bsqlite.OwnedVal.text(status),
+        bsqlite.OwnedVal.text(wire_id),
     ])?
     let rs = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
     cell_u64(rs, 0u64, 0u64)?
 }
 
 pub fn Store.load_messages(mut s: Store, chat: str) -> Vec<StoredMessage> needs { std.sys.Fs } fails { StoreError } {
-    let rs = query_params(mut s.db, "SELECT id, chat, sender, from_me, timestamp, kind, body, status FROM messages WHERE chat = ? ORDER BY timestamp, id", [bsqlite.OwnedVal.text(chat)])?
+    let rs = query_params(mut s.db, "SELECT id, chat, sender, from_me, timestamp, kind, body, status, wire_id FROM messages WHERE chat = ? ORDER BY timestamp, id", [bsqlite.OwnedVal.text(chat)])?
     let out: Vec<StoredMessage> = []
     for i in 0..rs.len() {
         out.push(StoredMessage {
@@ -398,6 +408,7 @@ pub fn Store.load_messages(mut s: Store, chat: str) -> Vec<StoredMessage> needs 
             kind: cell_text(rs, i, 5u64)?,
             body: cell_blob(rs, i, 6u64)?,
             status: cell_text(rs, i, 7u64)?,
+            wire_id: cell_text(rs, i, 8u64)?,
         })
     }
     out
@@ -411,18 +422,32 @@ pub fn Store.update_message_status(mut s: Store, id: u64, status: str) -> bool n
     changed > 0i64
 }
 
+pub fn Store.update_message_status_by_wire(mut s: Store, wire_id: str, status: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if wire_id.is_empty() { return false }
+    let changed = exec_params(mut s.db, "UPDATE messages SET status = ? WHERE wire_id = ?", [
+        bsqlite.OwnedVal.text(status),
+        bsqlite.OwnedVal.text(wire_id),
+    ])?
+    changed > 0i64
+}
+
 pub fn Store.enqueue_outbox(mut s: Store, chat: str, payload: [u8], created_at: i64) -> u64 needs { std.sys.Fs } fails { StoreError } {
-    let _ = exec_params(mut s.db, "INSERT INTO outbox(chat, payload, created_at, attempts) VALUES(?, ?, ?, 0)", [
+    Store.enqueue_outbox_wire(mut s, chat, payload, created_at, "")?
+}
+
+pub fn Store.enqueue_outbox_wire(mut s: Store, chat: str, payload: [u8], created_at: i64, wire_id: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT INTO outbox(chat, payload, created_at, attempts, wire_id) VALUES(?, ?, ?, 0, ?)", [
         bsqlite.OwnedVal.text(chat),
         bsqlite.OwnedVal.blob(payload),
         bsqlite.OwnedVal.Int(created_at),
+        bsqlite.OwnedVal.text(wire_id),
     ])?
     let rs = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
     cell_u64(rs, 0u64, 0u64)?
 }
 
 pub fn Store.next_outbox(mut s: Store) -> Option<OutboxItem> needs { std.sys.Fs } fails { StoreError } {
-    let rs = query_params(mut s.db, "SELECT id, chat, payload, created_at, attempts FROM outbox ORDER BY id LIMIT 1", [])?
+    let rs = query_params(mut s.db, "SELECT id, chat, payload, created_at, attempts, wire_id FROM outbox ORDER BY id LIMIT 1", [])?
     if rs.len() == 0u64 { return .None }
     .Some(OutboxItem {
         id: cell_u64(rs, 0u64, 0u64)?,
@@ -430,6 +455,7 @@ pub fn Store.next_outbox(mut s: Store) -> Option<OutboxItem> needs { std.sys.Fs 
         payload: cell_blob(rs, 0u64, 2u64)?,
         created_at: cell_i64(rs, 0u64, 3u64)?,
         attempts: cell_u64(rs, 0u64, 4u64)?.to_u32(),
+        wire_id: cell_text(rs, 0u64, 5u64)?,
     })
 }
 
@@ -481,4 +507,18 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
         e => { fail map_db_error(e) }
     }
     done = true
+}
+
+pub fn Store.bump_outbox_attempt(mut s: Store, id: u64) -> u32 needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE outbox SET attempts = attempts + 1 WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    if changed == 0i64 { fail StoreError { kind: StoreErrorKind.NotFound } }
+    let rs = query_params(mut s.db, "SELECT attempts FROM outbox WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    if rs.len() == 0u64 { fail StoreError { kind: StoreErrorKind.NotFound } }
+    cell_u64(rs, 0u64, 0u64)?.to_u32()
+}
+
+pub fn Store.delete_outbox_by_wire(mut s: Store, wire_id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if wire_id.is_empty() { return false }
+    let changed = exec_params(mut s.db, "DELETE FROM outbox WHERE wire_id = ?", [bsqlite.OwnedVal.text(wire_id)])?
+    changed > 0i64
 }
