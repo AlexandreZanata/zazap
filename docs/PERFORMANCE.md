@@ -70,6 +70,20 @@ place/confirm/complete + expand quick reply + assign label over real SQLite) med
 4,370–10,146 ms, avg 316 ms/roundtrip (range 291–676 ms), RSS ~8.8 MiB. Each iteration performs six separate
 API calls that open SQLite and update product/order/label rows; the same per-call store-open gap dominates.
 
+## Final local benchmark summary (M13)
+
+`bench/final_summary.py` aggregates all M6–M11 raw Linux mock benchmark files into
+`bench/results/zazap_final_linux.json` (6 benchmark files, 3 runs each, local deterministic
+workloads, no live network). Latest medians: M6 1:1 mock 5,856 ms/100 ops (~58.6 ms avg, RSS
+7.9 MiB); M7 group 6,898 ms/50 ops (~138 ms avg, RSS 8.3 MiB); M8 media 5,040 ms/30 ops
+(~168 ms avg, RSS 8.4 MiB); M9 social 13,743 ms/20 ops (~687 ms avg, RSS 8.8 MiB); M10 calls
+11,958 ms/15 ops (~797 ms avg, RSS 8.5 MiB); M11 business 4,738 ms/15 ops (~316 ms avg,
+RSS 8.8 MiB). Cross-cutting bottleneck remains per-call SQLite open/statement parse; binary
+size budget verified (<20 MiB; M13 local Linux release binary ~5.95 MiB vs WhatSie baseline
+1345 MiB install footprint). UI real-window memory gap (~192 MiB RSS vs 64/128 MiB targets)
+from M12/BENCHMARK remains an open renderer risk; Windows performance measurements are
+still pending separate Windows runs.
+
 ## Prioritized gaps
 
 | Area | Gap / hot path | Proposed optimization | Status |

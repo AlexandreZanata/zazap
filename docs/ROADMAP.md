@@ -29,7 +29,7 @@ not fake success.
 - [x] **M12 — Desktop UX / WhatSie parity** (desktop settings/state/platform seams core, contracts, diagnostics; native tray/OS notification/portal/UI panel wiring remains documented platform gap): notifications, tray/unread badge, single-instance/profile lock,
   autostart, follow-system theme, interactive zoom/accessibility, clipboard/drag-drop/file dialogs, URL
   handling, spellcheck, passcode lock, privacy blur, proxy, translations, platform contract Linux/Windows.
-- [ ] **M13 — Hardening, packaging and release**: security audit, fuzzing/bounds, installer/package size,
+- [x] **M13 — Hardening, packaging and release** (local hardening/release prep, fuzz/bounds, asset verifier, docs, final summary; beta exit NOT met — live #9 and external audit pending): security audit, fuzzing/bounds, installer/package size,
   updater/rollback docs, final benchmarks and release integration; exit criteria for leaving beta 0.1.
 
 ## Per-phase gates

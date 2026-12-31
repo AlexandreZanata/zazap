@@ -341,7 +341,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | NET-06 | Reconnect/backoff/offline handling | Yes | M5 | todo |
 | NET-07 | Typing/chatstate/presence markers | Yes | M6 | todo |
 | NET-08 | Receipts (delivered/read/played) and retry receipts | Yes | M4/M6 | todo |
-| NET-09 | Message history/DB encryption at rest | Client concern | M13 | todo |
+| NET-09 | Message history/DB encryption at rest | Client concern | M13 | todo — relies on 0600 file permissions; at-rest encryption pending |
 | NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | todo |
 | NET-11 | Media upload/download/CDN endpoints | Yes | M8 | verify — local mock CDN upload/download manager + descriptors; live endpoints pending #9 |
 | NET-12 | Call signaling and WebRTC transport | Yes | M10 | verify — local WABinary signaling nodes/SDP/call keys; live WebRTC transport pending #9 |
@@ -368,12 +368,12 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |
 | UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — UI demo local keyboard navigation, focus/labels and Scene a11y tree; full desktop audit pending M12 |
 | UX-14 | RTL and localization | WhatsApp Web | M12 | todo |
-| UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe `diagnose` report implemented; crash log capture pending |
+| UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe `diagnose` report implemented + secret-hygiene tests; crash log capture pending |
 | UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | verify — local profile dirs + OS file lock contention tested; CLI `--profile` wiring pending |
 | UX-17 | Autostart/start minimized | WhatSie WS-05 | M12 | verify — local autostart .desktop writer/remover + start_minimized setting; OS registration wiring pending |
 | UX-18 | Link routing (`whatsapp:`, wa.me) | WhatSie WS-16 | M12 | verify — local deep-link parser for wa.me/send/group/channel; OS handler registration pending |
 | UX-19 | Offline/reconnecting UI | WhatsApp Web | M12 | todo |
-| UX-20 | Update check / release channel | Native | M13 | todo |
+| UX-20 | Update check / release channel | Native | M13 | verify — manual update/rollback/checksum checklist + asset verifier implemented; in-app update check pending |
 
 ## 4. Known WhatsApp Web limitations / not on linked devices
 

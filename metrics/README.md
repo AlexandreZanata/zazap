@@ -14,7 +14,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | Field | Type | Description |
 |---|---|---|
 | `session_id` | string | UTC timestamp/ID, e.g. `2026-12-30T20:10:00Z-m1-wabinary` |
-| `phase` | string | Milestone: `M1`..`M12`, `UI` (native UI library slice) or `post-MVP` |
+| `phase` | string | Milestone: `M1`..`M13`, `UI` (native UI library slice) or `post-MVP` |
 | `task` | string | Short task name |
 | `model` | string | OpenCode model id, e.g. `opencode-go/deepseek-v4.1-flash` |
 | `started_at` / `ended_at` | string/null | ISO-8601 UTC |
@@ -56,6 +56,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | M10 | calls lifecycle/signaling/SDP/SRTP keys/media controls/permissions + contracts + schema v7 + bench-call | opencode-go/deepseek-v4.1-flash | — | 113/113 | 0 | — | — |
 | M11 | business profile/catalog/quick replies/labels/cart-orders + contracts + schema v8 + bench-business | opencode-go/deepseek-v4.1-flash | — | 119/119 | 0 | — | — |
 | M12 | desktop UX core (settings/prefs, lock/notifications contracts, passcode, proxy, i18n, deep links) + platform seams/diagnostics | opencode-go/deepseek-v4.1-flash | — | 124/124 | 0 | — | — |
+| M13 | hardening/fuzz/secret hygiene + security audit + asset verifier/release cache + final benchmark summary | opencode-go/deepseek-v4.1-flash | — | 127/127 | 0 | — | — |
 
 ## Files
 
