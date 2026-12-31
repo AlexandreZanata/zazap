@@ -53,6 +53,8 @@ Leaving `0.1` requires an explicit owner decision after must-have checklist:
 - [ ] Independent security audit of pure-Blood crypto/protocol implementations
 - [ ] External real-user validation reports reviewed and documented
 
+Release note: `v0.1.011` tag had a failed publish (missing checkout in publish job) with no assets; `0.1.012-12-31-2026` is the corrected release.
+
 Status at M13: **not met** (all local deterministic phases M1–M13 complete; live
 validation and external audit remain pending). Therefore the version remains in
 beta `0.1`.
