@@ -1,0 +1,241 @@
+/// M12 pure desktop tests: lock/notification contracts, settings/prefs, passcode PBKDF2,
+/// proxy validation, theme/locale resolution and deep-link routing.
+namespace wadesk
+
+priv fn expected_lock_state(s: LockState, e: LockEvent) -> Option<LockState> {
+    match s {
+        LockState.Unconfigured => match e { LockEvent.SetupPasscode => .Some(LockState.Unlocked), _ => .None },
+        LockState.Unlocked => match e {
+            LockEvent.Lock => .Some(LockState.Locked),
+            LockEvent.DisablePasscode => .Some(LockState.Unconfigured),
+            _ => .None,
+        },
+        LockState.Locked => match e {
+            LockEvent.UnlockSuccess => .Some(LockState.Unlocked),
+            LockEvent.UnlockFail => .Some(LockState.LockedOut),
+            _ => .None,
+        },
+        LockState.LockedOut => match e { LockEvent.Reset => .Some(LockState.Locked), _ => .None },
+    }
+}
+
+priv fn expected_notification_state(s: NotificationState, e: NotificationEvent) -> Option<NotificationState> {
+    match s {
+        NotificationState.Idle => match e { NotificationEvent.Emit => .Some(NotificationState.Pending), _ => .None },
+        NotificationState.Pending => match e {
+            NotificationEvent.DeliverOk => .Some(NotificationState.Delivered),
+            NotificationEvent.DeliverFail => .Some(NotificationState.Failed),
+            NotificationEvent.Suppress => .Some(NotificationState.Suppressed),
+            _ => .None,
+        },
+        NotificationState.Delivered => match e {
+            NotificationEvent.Click => .Some(NotificationState.Clicked),
+            NotificationEvent.Dismiss => .Some(NotificationState.Dismissed),
+            _ => .None,
+        },
+        NotificationState.Clicked => match e { NotificationEvent.Dismiss => .Some(NotificationState.Dismissed), _ => .None },
+        NotificationState.Dismissed => match e { NotificationEvent.Reset => .Some(NotificationState.Idle), _ => .None },
+        NotificationState.Suppressed => match e { NotificationEvent.Reset => .Some(NotificationState.Idle), _ => .None },
+        NotificationState.Failed => match e { NotificationEvent.Reset => .Some(NotificationState.Idle), _ => .None },
+    }
+}
+
+test "lock contract covers all 24 and notification contract all 49 state-event pairs" {
+    let ls = all_lock_states()
+    let le = all_lock_events()
+    assert ls.len() == 4u64 && le.len() == 6u64
+    let lvalid = 0u64
+    let linvalid = 0u64
+    for st in ls {
+        for ev in le {
+            let want = expected_lock_state(st, ev)
+            match lock_state_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; lvalid += 1u64 }
+                    .None => { assert false; lvalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; linvalid += 1u64 }
+                    .None => { linvalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert ls.len() * le.len() == 24u64 && lvalid == 6u64 && linvalid == 18u64
+    assert lock_state_label(LockState.LockedOut) == "locked-out"
+
+    let ns = all_notification_states()
+    let ne = all_notification_events()
+    assert ns.len() == 7u64 && ne.len() == 7u64
+    let nvalid = 0u64
+    let ninvalid = 0u64
+    for st in ns {
+        for ev in ne {
+            let want = expected_notification_state(st, ev)
+            match notification_state_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; nvalid += 1u64 }
+                    .None => { assert false; nvalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; ninvalid += 1u64 }
+                    .None => { ninvalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert ns.len() * ne.len() == 49u64 && nvalid == 10u64 && ninvalid == 39u64
+    assert notification_state_label(NotificationState.Suppressed) == "suppressed"
+    assert notification_state_step(NotificationState.Delivered, NotificationEvent.Click) is .Ok(NotificationState.Clicked)
+}
+
+priv fn settings_with_proxy() -> DesktopSettings {
+    let s = default_settings()
+    s.theme = ThemeChoice.FollowSystem
+    s.minimal_system = true
+    s.locale = LocaleChoice.PtBr
+    s.zoom_percent = 125u32
+    s.smooth_scroll = false
+    s.refresh_rate_hz = 120u32
+    s.desktop_notifications = true
+    s.notification_previews = false
+    s.notification_sounds = false
+    s.dnd = true
+    s.tray_icon = false
+    s.taskbar_badge = false
+    s.autostart = true
+    s.start_minimized = true
+    s.single_instance = false
+    s.profile_name = "work_1"
+    s.spellcheck = true
+    let langs: Vec<str> = ["pt-BR", "en-US"]
+    s.spellcheck_languages = langs
+    s.privacy_blur = true
+    s.lock_on_hide = false
+    s.lock_after_idle_seconds = 300u32
+    s.memory_budget_mb = 256u32
+    s.proxy = ProxyConfig { mode: ProxyMode.Http, host: "proxy.example", port: 8080u16, username: "user", password: "s3cret" }
+    s
+}
+
+test "settings validation/prefs round-trip, theme/locale, zoom, proxy and PBKDF2 passcode" {
+    let d = default_settings()
+    assert validate_settings(d)
+    assert theme_choice_from_key(theme_choice_key(ThemeChoice.FollowSystem)) is .Some(ThemeChoice.FollowSystem)
+    assert resolve_theme(ThemeChoice.FollowSystem, SystemTheme.Dark, false) == "classic-dark"
+    assert resolve_theme(ThemeChoice.FollowSystem, SystemTheme.Light, true) == "minimal-light"
+    assert resolve_theme(ThemeChoice.ClassicLight, SystemTheme.Dark, true) == "classic-light"
+    assert resolve_locale(LocaleChoice.Auto, "pt_BR") == "pt-BR"
+    assert resolve_locale(LocaleChoice.Auto, "de-AT") == "de"
+    assert resolve_locale(LocaleChoice.Auto, "xx") == "en"
+    assert resolve_locale(LocaleChoice.Fr, "pt-BR") == "fr"
+    assert tr("pt-BR", "settings") == "Configurações"
+    assert tr("en", "new_message") == "New message"
+    assert tr("xx", "unknown") == "unknown"
+    assert supported_locales().len() == 7u64
+    assert adjust_zoom(100u32, 25i32) == 125u32
+    assert adjust_zoom(190u32, 50i32) == 200u32
+    assert adjust_zoom(60u32, -50i32) == 50u32
+    assert clamp_zoom(10u32) == 50u32 && clamp_memory_budget(99999u32) == 4096u32
+    assert valid_profile_name("work_1-2") && !valid_profile_name("Work") && !valid_profile_name("../x")
+    assert valid_refresh_rate(0u32) && valid_refresh_rate(120u32) && !valid_refresh_rate(45u32)
+    assert valid_spellcheck_languages(["pt-BR", "en-US"])
+    assert !valid_spellcheck_languages(["bad"])
+    assert !valid_spellcheck_languages(["en-US", "en-US"])
+
+    let s = settings_with_proxy()
+    assert validate_settings(s)
+    assert !s.notification_previews && !s.single_instance && s.privacy_blur
+    assert proxy_url_redacted(s.proxy) == "http://user:***@proxy.example:8080"
+    assert valid_proxy(ProxyConfig { mode: ProxyMode.Socks5, host: "127.0.0.1", port: 1080u16, username: "", password: "" })
+    assert !valid_proxy(ProxyConfig { mode: ProxyMode.Http, host: "bad host", port: 8080u16, username: "", password: "" })
+    assert !valid_proxy(ProxyConfig { mode: ProxyMode.Http, host: "proxy", port: 0u16, username: "", password: "" })
+    assert !valid_proxy(ProxyConfig { mode: ProxyMode.Http, host: "proxy", port: 80u16, username: "u", password: "" })
+    assert !valid_proxy(ProxyConfig { mode: ProxyMode.Direct, host: "x", port: 0u16, username: "", password: "" })
+
+    let encoded = settings_encode(s)?
+    assert encoded.contains("theme=system") && encoded.contains("locale=pt-BR") && encoded.contains("zoom=125")
+    assert encoded.contains("minimal_system=1") && encoded.contains("proxy_auth_set=1")
+    assert !encoded.contains("s3cret")
+    let decoded = settings_decode(encoded)
+    assert decoded.theme is ThemeChoice.FollowSystem && decoded.locale is LocaleChoice.PtBr
+    assert decoded.zoom_percent == 125u32 && decoded.refresh_rate_hz == 120u32
+    assert !decoded.notification_previews && decoded.dnd && !decoded.tray_icon && decoded.autostart
+    assert decoded.profile_name == "work_1" && decoded.privacy_blur && decoded.lock_after_idle_seconds == 300u32
+    assert decoded.proxy.mode is ProxyMode.Http && decoded.proxy.host == "proxy.example" && decoded.proxy.port == 8080u16
+    assert decoded.proxy.username == "user" && decoded.proxy.password == "runtime-secret"
+    assert validate_settings(decoded)
+    let fallback = settings_decode("zoom=999\nprofile=BAD\ntheme=nope\nunknown=1\n")
+    assert fallback.zoom_percent == 100u32 && fallback.profile_name == "default" && fallback.theme is ThemeChoice.ClassicDark
+    let mut_bad = default_settings()
+    mut_bad.zoom_percent = 10u32
+    let e_enc = try { let _ = settings_encode(mut_bad)?; DeskErrorKind.InvalidSettings } catch { e => e.kind }
+    assert e_enc is DeskErrorKind.InvalidSettings
+
+    let salt: [u8; 16] = [0x11u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 16u8]
+    let h1 = hash_passcode("Zazap123", salt, 10_000u32)?
+    let h2 = hash_passcode("Zazap123", salt, 10_000u32)?
+    assert h1.len() == 32u64 && h1 == h2
+    assert verify_passcode("Zazap123", salt, 10_000u32, h1)
+    assert !verify_passcode("Wrong123", salt, 10_000u32, h1)
+    assert !verify_passcode("Zazap123", salt, 10_000u32, [0u8; 31])
+    let h3 = hash_passcode("Zazap124", salt, 10_000u32)?
+    assert h3 != h1
+    let e_short = try { let _ = hash_passcode("abc", salt, 10_000u32)?; DeskErrorKind.InvalidPasscode } catch { e => e.kind }
+    assert e_short is DeskErrorKind.InvalidPasscode
+    let e_iter = try { let _ = hash_passcode("Zazap123", salt, 100u32)?; DeskErrorKind.InvalidPasscode } catch { e => e.kind }
+    assert e_iter is DeskErrorKind.InvalidPasscode
+}
+
+test "deep links, notification decisions/previews and labels" {
+    let s = default_settings()
+    match parse_deep_link("https://wa.me/5511999999999?text=Ol%C3%A1")? {
+        .Some(r) => {
+            assert r.kind is DeepLinkKind.Phone
+            assert r.target == "5511999999999"
+            assert r.text == "Ol%C3%A1"
+        }
+        .None => assert false,
+    }
+    match parse_deep_link("whatsapp://send?phone=5511888888888&text=oi")? {
+        .Some(r) => assert r.target == "5511888888888" && r.text == "oi",
+        .None => assert false,
+    }
+    match parse_deep_link("https://chat.whatsapp.com/AbCdEf12345")? {
+        .Some(r) => assert r.kind is DeepLinkKind.GroupInvite && r.target == "AbCdEf12345",
+        .None => assert false,
+    }
+    match parse_deep_link("https://www.whatsapp.com/channel/ABCDE12345")? {
+        .Some(r) => assert r.kind is DeepLinkKind.ChannelInvite && r.target == "ABCDE12345",
+        .None => assert false,
+    }
+    assert parse_deep_link("https://wa.me/123")? is .None
+    assert parse_deep_link("javascript:alert(1)")? is .None
+    let e_space = try { let _ = parse_deep_link("https://wa.me/5511999999999 with space")?; DeskErrorKind.InvalidUrl } catch { e => e.kind }
+    assert e_space is DeskErrorKind.InvalidUrl
+    let e_link = try { let _ = parse_deep_link("")?; DeskErrorKind.InvalidUrl } catch { e => e.kind }
+    assert e_link is DeskErrorKind.InvalidUrl
+    assert deep_link_kind_label(DeepLinkKind.Phone) == "phone"
+
+    assert decide_notification(s, NotificationContext { chat_muted: false, app_focused: false }) is NotificationDecision.Allow
+    let mut_np = default_settings()
+    mut_np.notification_previews = false
+    assert decide_notification(mut_np, NotificationContext { chat_muted: false, app_focused: false }) is NotificationDecision.AllowWithoutPreview
+    assert decide_notification(mut_np, NotificationContext { chat_muted: true, app_focused: false }) is NotificationDecision.SuppressMuted
+    let mut_dnd = default_settings()
+    mut_dnd.dnd = true
+    assert decide_notification(mut_dnd, NotificationContext { chat_muted: false, app_focused: false }) is NotificationDecision.SuppressDnd
+    assert decide_notification(mut_dnd, NotificationContext { chat_muted: false, app_focused: true }) is NotificationDecision.SuppressDnd
+    assert decide_notification(s, NotificationContext { chat_muted: false, app_focused: true }) is NotificationDecision.SuppressFocused
+    let mut_off = default_settings()
+    mut_off.desktop_notifications = false
+    assert decide_notification(mut_off, NotificationContext { chat_muted: false, app_focused: false }) is NotificationDecision.SuppressDisabled
+    assert notification_title(s, "Alice") == "Alice"
+    assert notification_body(s, "Olá") == "Olá"
+    let long: Vec<u8> = []
+    for i in 0..200u64 { long.push(65u8) }
+    let long_text = try { std.bytes.to_str(long)? } catch { std.Malformed { .. } => { assert false; "" } }
+    assert notification_body(s, long_text).len() == 180u64
+    assert notification_title(mut_np, "Alice") == "New message"
+    assert notification_body(mut_np, "segredo") == "New message"
+}

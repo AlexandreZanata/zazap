@@ -1,0 +1,8 @@
+/// Pure M12 desktop UX core: settings/prefs, theme/i18n resolution, zoom, notifications/DND,
+/// privacy blur, passcode (PBKDF2), proxy validation, deep-link routing and contracts.
+Package {
+    name: "wadesk"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}

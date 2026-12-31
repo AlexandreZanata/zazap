@@ -1,7 +1,7 @@
 /// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.1.009-12-31-2026"
+pub const VERSION: str = "0.1.010-12-31-2026"
 
 priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -41,6 +41,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  bench-social --dir PATH [--iterations N]  run deterministic status/channel/community benchmark")
     let _ = say("  bench-call --dir PATH [--iterations N]  run deterministic call lifecycle/media benchmark")
     let _ = say("  bench-business --dir PATH [--iterations N]  run deterministic business catalog/order benchmark")
+    let _ = say("  diagnose                print privacy-safe diagnostics JSON (no content/secrets)")
     let _ = say("  status                  show persisted link status")
     let _ = say("  logout                  wipe persisted credentials and sessions")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
@@ -433,6 +434,20 @@ priv fn cmd_bench_business(dir: str, iterations: u32) -> u8 needs { std.sys.Fs, 
     0u8
 }
 
+priv fn cmd_diagnose(db_path: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let platform = std.sys.Env.var("OS") ?? "linux"
+    let report = try {
+        waclient.diagnostic_report(db_path, platform, VERSION, now_s())?
+    } catch {
+        e => {
+            let _ = say("diagnose: failed (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    let _ = say(report)
+    0u8
+}
+
 priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let status = try {
         waclient.link_status(db_path)?
@@ -527,7 +542,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         return 0u8
     }
     if cmd == "" || cmd == "version" {
-        let _ = say("zazap ${VERSION} (beta 0.1; M11: business)")
+        let _ = say("zazap ${VERSION} (beta 0.1; M12: desktop UX)")
         return 0u8
     }
     if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
@@ -539,6 +554,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     if cmd == "bench-social" { return cmd_bench_social(bench_dir, iterations) }
     if cmd == "bench-call" { return cmd_bench_call(bench_dir, iterations) }
     if cmd == "bench-business" { return cmd_bench_business(bench_dir, iterations) }
+    if cmd == "diagnose" { return cmd_diagnose(db_path) }
     if cmd == "status" { return cmd_status(db_path) }
     if cmd == "logout" { return cmd_logout(db_path) }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")

@@ -292,8 +292,8 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
 | SETTINGS-01 | Profile settings | Yes | M12 | todo |
-| SETTINGS-02 | Theme: light/dark/system | Yes | M12 | todo |
-| SETTINGS-03 | Language selection / i18n | Yes | M12 | todo |
+| SETTINGS-02 | Theme: light/dark/system | Yes | M12 | verify — local settings theme + follow-system resolution; UI settings panel pending |
+| SETTINGS-03 | Language selection / i18n | Yes | M12 | verify — 7 locales + auto resolution/translations in wadesk; UI wiring pending |
 | SETTINGS-04 | Chat wallpaper/theme settings | Verify | M12 | verify |
 | SETTINGS-05 | Notification settings: sounds, previews, desktop | Yes | M12 | todo |
 | SETTINGS-06 | Privacy: last seen/online/profile photo/about/status/read receipts | Yes (mirrored/limited) | M12 | todo |
@@ -304,15 +304,15 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | SETTINGS-11 | Screen lock (WhatsApp Web) | Verify/rollout | M12 | verify |
 | SETTINGS-12 | Storage/cache manager, clear cache | Yes/verify | M12 | todo |
 | SETTINGS-13 | Advanced privacy (IP protection/block unknown accounts?) | Verify | M12 | verify |
-| SETTINGS-14 | Proxy settings | WhatSie/browser | M12 | todo |
+| SETTINGS-14 | Proxy settings | WhatSie/browser | M12 | verify — local direct/http/socks5 validation + redacted URL; transport proxy wiring pending |
 | SETTINGS-15 | Chat history sync/settings | Yes (limited Web) | M12 | verify |
 | SETTINGS-16 | Keep messages/kept folder settings | Yes | M7 | todo |
-| SETTINGS-17 | Autostart/minimize-to-tray | WhatSie WS-05 | M12 | todo |
-| SETTINGS-18 | App lock passcode | WhatSie WS-12 | M12 | todo |
-| SETTINGS-19 | Privacy blur | WhatSie WS-13 | M12 | todo |
-| SETTINGS-20 | Spell check settings/languages | WhatSie WS-11 | M12 | todo |
-| SETTINGS-21 | Permissions UI (camera/mic/location) | WhatSie WS-14 | M12 | todo |
-| SETTINGS-22 | Multi-account profiles | WhatSie WS-04 | M12 | todo |
+| SETTINGS-17 | Autostart/minimize-to-tray | WhatSie WS-05 | M12 | verify — local settings + autostart file writer/remover; native tray wiring pending |
+| SETTINGS-18 | App lock passcode | WhatSie WS-12 | M12 | verify — PBKDF2-HMAC-SHA256 hash/verify + lock contract implemented; lock UI wiring pending |
+| SETTINGS-19 | Privacy blur | WhatSie WS-13 | M12 | verify — local privacy_blur setting persisted; UI blur rendering pending |
+| SETTINGS-20 | Spell check settings/languages | WhatSie WS-11 | M12 | verify — local language allow-list/max 3 validation + setting; spell engine pending |
+| SETTINGS-21 | Permissions UI (camera/mic/location) | WhatSie WS-14 | M12 | verify — M10 permission contract/gating; OS portal UI pending |
+| SETTINGS-22 | Multi-account profiles | WhatSie WS-04 | M12 | verify — profile path validation + lock file seam; CLI --profile wiring pending |
 
 ### BUSINESS — Business features
 
@@ -355,11 +355,11 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
 | UX-01 | Native desktop window and menus | WhatSie | M12 | todo |
-| UX-02 | Native notifications with avatars/preview | WhatSie WS-01 | M12 | todo |
-| UX-03 | Tray icon, unread badge, DND/mute | WhatSie WS-02 | M12 | todo |
-| UX-04 | Dock/taskbar unread badge | WhatSie WS-03 | M12 | todo |
-| UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — UI demo local four themes with persistence; follow-system and shell parity pending M12 |
-| UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — UI demo local responsive 100/125/150% scale tests and narrow adaptation; interactive zoom setting pending M12 |
+| UX-02 | Native notifications with avatars/preview | WhatSie WS-01 | M12 | verify — local notification decisions/DND/preview policy + contract; OS daemon wiring pending |
+| UX-03 | Tray icon, unread badge, DND/mute | WhatSie WS-02 | M12 | verify — local settings flags/DND model; native tray wiring pending |
+| UX-04 | Dock/taskbar unread badge | WhatSie WS-03 | M12 | verify — local badge setting persisted; native badge wiring pending |
+| UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — local four themes + follow-system resolution in wadesk; UI adapter wiring pending |
+| UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — local zoom adjust/clamp 50–200 + existing UI scaling tests; interactive setting wiring pending |
 | UX-07 | Smooth scrolling/refresh rate option | WhatSie WS-10 | M12 | todo |
 | UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | verify — local admission pipeline From Drop/Paste sources; native UI wiring M12 |
 | UX-09 | Downloads manager | WhatSie WS-08 | M8/M12 | verify — local download manager records/cache bounds; UI panel M12 |
@@ -368,10 +368,10 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |
 | UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — UI demo local keyboard navigation, focus/labels and Scene a11y tree; full desktop audit pending M12 |
 | UX-14 | RTL and localization | WhatsApp Web | M12 | todo |
-| UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | todo |
-| UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | todo |
-| UX-17 | Autostart/start minimized | WhatSie WS-05 | M12 | todo |
-| UX-18 | Link routing (`whatsapp:`, wa.me) | WhatSie WS-16 | M12 | todo |
+| UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe `diagnose` report implemented; crash log capture pending |
+| UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | verify — local profile dirs + OS file lock contention tested; CLI `--profile` wiring pending |
+| UX-17 | Autostart/start minimized | WhatSie WS-05 | M12 | verify — local autostart .desktop writer/remover + start_minimized setting; OS registration wiring pending |
+| UX-18 | Link routing (`whatsapp:`, wa.me) | WhatSie WS-16 | M12 | verify — local deep-link parser for wa.me/send/group/channel; OS handler registration pending |
 | UX-19 | Offline/reconnecting UI | WhatsApp Web | M12 | todo |
 | UX-20 | Update check / release channel | Native | M13 | todo |
 

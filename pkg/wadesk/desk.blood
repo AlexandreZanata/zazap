@@ -1,0 +1,737 @@
+/// M12 desktop settings: theme/i18n resolution, zoom/accessibility, notifications/DND,
+/// privacy blur, PBKDF2 passcode verification, proxy validation, deep links and prefs codec.
+namespace wadesk
+
+@derive(Copy, Eq, Show)
+pub enum SystemTheme {
+    Light,
+    Dark,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ThemeChoice {
+    ClassicDark,
+    ClassicLight,
+    MinimalLight,
+    MinimalDark,
+    FollowSystem,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LocaleChoice {
+    Auto,
+    En,
+    PtBr,
+    Es,
+    Fr,
+    De,
+    It,
+    Ru,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProxyMode {
+    Direct,
+    Http,
+    Socks5,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NotificationDecision {
+    Allow,
+    AllowWithoutPreview,
+    SuppressDisabled,
+    SuppressDnd,
+    SuppressMuted,
+    SuppressFocused,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeepLinkKind {
+    Phone,
+    GroupInvite,
+    ChannelInvite,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeskErrorKind {
+    InvalidTheme,
+    InvalidLocale,
+    InvalidZoom,
+    InvalidProfile,
+    InvalidProxy,
+    InvalidPort,
+    InvalidPasscode,
+    InvalidSettings,
+    InvalidLanguage,
+    InvalidUrl,
+    InvalidBudget,
+    InvalidRefresh,
+    TooManyLanguages,
+}
+
+@derive(Copy, Eq, Show)
+pub struct DeskError {
+    pub kind: DeskErrorKind,
+}
+
+pub fn desk_error(kind: DeskErrorKind) -> DeskError {
+    DeskError { kind }
+}
+
+pub struct ProxyConfig {
+    pub mode: ProxyMode,
+    pub host: str,
+    pub port: u16,
+    pub username: str,
+    pub password: str,
+}
+
+pub struct DesktopSettings {
+    pub theme: ThemeChoice,
+    pub minimal_system: bool,
+    pub locale: LocaleChoice,
+    pub zoom_percent: u32,
+    pub smooth_scroll: bool,
+    pub refresh_rate_hz: u32,
+    pub desktop_notifications: bool,
+    pub notification_previews: bool,
+    pub notification_sounds: bool,
+    pub dnd: bool,
+    pub tray_icon: bool,
+    pub taskbar_badge: bool,
+    pub autostart: bool,
+    pub start_minimized: bool,
+    pub single_instance: bool,
+    pub profile_name: str,
+    pub spellcheck: bool,
+    pub spellcheck_languages: Vec<str>,
+    pub privacy_blur: bool,
+    pub lock_on_hide: bool,
+    pub lock_after_idle_seconds: u32,
+    pub memory_budget_mb: u32,
+    pub proxy: ProxyConfig,
+}
+
+@derive(Copy, Eq, Show)
+pub struct NotificationContext {
+    pub chat_muted: bool,
+    pub app_focused: bool,
+}
+
+pub struct DeepLink {
+    pub kind: DeepLinkKind,
+    pub target: str,
+    pub text: str,
+}
+
+pub const MIN_ZOOM: u32 = 50u32
+pub const MAX_ZOOM: u32 = 200u32
+pub const MIN_MEMORY_MB: u32 = 128u32
+pub const MAX_MEMORY_MB: u32 = 4096u32
+pub const MIN_PASSCODE_LEN: u64 = 4u64
+pub const MAX_PASSCODE_LEN: u64 = 64u64
+pub const MIN_PBKDF2_ITERATIONS: u32 = 10_000u32
+pub const MAX_PBKDF2_ITERATIONS: u32 = 1_000_000u32
+
+pub fn theme_choice_key(t: ThemeChoice) -> str {
+    match t {
+        ThemeChoice.ClassicDark => "classic-dark",
+        ThemeChoice.ClassicLight => "classic-light",
+        ThemeChoice.MinimalLight => "minimal-light",
+        ThemeChoice.MinimalDark => "minimal-dark",
+        ThemeChoice.FollowSystem => "system",
+    }
+}
+
+pub fn theme_choice_from_key(key: str) -> Option<ThemeChoice> {
+    if key == "classic-dark" { return .Some(ThemeChoice.ClassicDark) }
+    if key == "classic-light" { return .Some(ThemeChoice.ClassicLight) }
+    if key == "minimal-light" { return .Some(ThemeChoice.MinimalLight) }
+    if key == "minimal-dark" { return .Some(ThemeChoice.MinimalDark) }
+    if key == "system" { return .Some(ThemeChoice.FollowSystem) }
+    .None
+}
+
+/// Resolve follow-system theme choice to a concrete palette key; minimal_system picks minimal variants.
+pub fn resolve_theme(choice: ThemeChoice, system_theme: SystemTheme, minimal_system: bool) -> str {
+    match choice {
+        ThemeChoice.ClassicDark => "classic-dark",
+        ThemeChoice.ClassicLight => "classic-light",
+        ThemeChoice.MinimalLight => "minimal-light",
+        ThemeChoice.MinimalDark => "minimal-dark",
+        ThemeChoice.FollowSystem => {
+            if system_theme is SystemTheme.Light {
+                if minimal_system { "minimal-light" } else { "classic-light" }
+            } else {
+                if minimal_system { "minimal-dark" } else { "classic-dark" }
+            }
+        }
+    }
+}
+
+pub fn locale_choice_key(l: LocaleChoice) -> str {
+    match l {
+        LocaleChoice.Auto => "auto",
+        LocaleChoice.En => "en",
+        LocaleChoice.PtBr => "pt-BR",
+        LocaleChoice.Es => "es",
+        LocaleChoice.Fr => "fr",
+        LocaleChoice.De => "de",
+        LocaleChoice.It => "it",
+        LocaleChoice.Ru => "ru",
+    }
+}
+
+pub fn locale_choice_from_key(key: str) -> Option<LocaleChoice> {
+    if key == "auto" { return .Some(LocaleChoice.Auto) }
+    if key == "en" { return .Some(LocaleChoice.En) }
+    if key == "pt-BR" { return .Some(LocaleChoice.PtBr) }
+    if key == "es" { return .Some(LocaleChoice.Es) }
+    if key == "fr" { return .Some(LocaleChoice.Fr) }
+    if key == "de" { return .Some(LocaleChoice.De) }
+    if key == "it" { return .Some(LocaleChoice.It) }
+    if key == "ru" { return .Some(LocaleChoice.Ru) }
+    .None
+}
+
+pub fn supported_locales() -> Vec<str> {
+    let out: Vec<str> = ["en", "pt-BR", "es", "fr", "de", "it", "ru"]
+    out
+}
+
+pub fn resolve_locale(choice: LocaleChoice, system_locale: str) -> str {
+    if !(choice is LocaleChoice.Auto) { return locale_choice_key(choice) }
+    if system_locale.starts_with("pt") { return "pt-BR" }
+    if system_locale.starts_with("es") { return "es" }
+    if system_locale.starts_with("fr") { return "fr" }
+    if system_locale.starts_with("de") { return "de" }
+    if system_locale.starts_with("it") { return "it" }
+    if system_locale.starts_with("ru") { return "ru" }
+    "en"
+}
+
+pub fn tr(locale: str, key: str) -> str {
+    if locale == "pt-BR" {
+        if key == "settings" { return "Configurações" }
+        if key == "search" { return "Pesquisar" }
+        if key == "send" { return "Enviar" }
+        if key == "cancel" { return "Cancelar" }
+        if key == "lock" { return "Bloquear" }
+        if key == "unlock" { return "Desbloquear" }
+        if key == "wrong_passcode" { return "Código incorreto" }
+        if key == "theme" { return "Tema" }
+        if key == "language" { return "Idioma" }
+        if key == "notifications" { return "Notificações" }
+        if key == "privacy" { return "Privacidade" }
+        if key == "proxy" { return "Proxy" }
+        if key == "diagnose" { return "Diagnóstico" }
+        if key == "new_message" { return "Nova mensagem" }
+    } else if locale == "es" {
+        if key == "settings" { return "Ajustes" }
+        if key == "search" { return "Buscar" }
+        if key == "send" { return "Enviar" }
+        if key == "cancel" { return "Cancelar" }
+        if key == "lock" { return "Bloquear" }
+        if key == "unlock" { return "Desbloquear" }
+        if key == "wrong_passcode" { return "Código incorrecto" }
+        if key == "theme" { return "Tema" }
+        if key == "language" { return "Idioma" }
+        if key == "notifications" { return "Notificaciones" }
+        if key == "privacy" { return "Privacidad" }
+        if key == "proxy" { return "Proxy" }
+        if key == "diagnose" { return "Diagnóstico" }
+        if key == "new_message" { return "Nuevo mensaje" }
+    } else if locale == "fr" {
+        if key == "settings" { return "Paramètres" }
+        if key == "search" { return "Rechercher" }
+        if key == "send" { return "Envoyer" }
+        if key == "cancel" { return "Annuler" }
+        if key == "lock" { return "Verrouiller" }
+        if key == "unlock" { return "Déverrouiller" }
+        if key == "wrong_passcode" { return "Code incorrect" }
+        if key == "theme" { return "Thème" }
+        if key == "language" { return "Langue" }
+        if key == "notifications" { return "Notifications" }
+        if key == "privacy" { return "Confidentialité" }
+        if key == "proxy" { return "Proxy" }
+        if key == "diagnose" { return "Diagnostic" }
+        if key == "new_message" { return "Nouveau message" }
+    } else if locale == "de" {
+        if key == "settings" { return "Einstellungen" }
+        if key == "search" { return "Suchen" }
+        if key == "send" { return "Senden" }
+        if key == "cancel" { return "Abbrechen" }
+        if key == "lock" { return "Sperren" }
+        if key == "unlock" { return "Entsperren" }
+        if key == "wrong_passcode" { return "Falscher Code" }
+        if key == "theme" { return "Design" }
+        if key == "language" { return "Sprache" }
+        if key == "notifications" { return "Benachrichtigungen" }
+        if key == "privacy" { return "Datenschutz" }
+        if key == "proxy" { return "Proxy" }
+        if key == "diagnose" { return "Diagnose" }
+        if key == "new_message" { return "Neue Nachricht" }
+    } else if locale == "it" {
+        if key == "settings" { return "Impostazioni" }
+        if key == "search" { return "Cerca" }
+        if key == "send" { return "Invia" }
+        if key == "cancel" { return "Annulla" }
+        if key == "lock" { return "Blocca" }
+        if key == "unlock" { return "Sblocca" }
+        if key == "wrong_passcode" { return "Codice errato" }
+        if key == "theme" { return "Tema" }
+        if key == "language" { return "Lingua" }
+        if key == "notifications" { return "Notifiche" }
+        if key == "privacy" { return "Privacy" }
+        if key == "proxy" { return "Proxy" }
+        if key == "diagnose" { return "Diagnostica" }
+        if key == "new_message" { return "Nuovo messaggio" }
+    } else if locale == "ru" {
+        if key == "settings" { return "Настройки" }
+        if key == "search" { return "Поиск" }
+        if key == "send" { return "Отправить" }
+        if key == "cancel" { return "Отмена" }
+        if key == "lock" { return "Заблокировать" }
+        if key == "unlock" { return "Разблокировать" }
+        if key == "wrong_passcode" { return "Неверный код" }
+        if key == "theme" { return "Тема" }
+        if key == "language" { return "Язык" }
+        if key == "notifications" { return "Уведомления" }
+        if key == "privacy" { return "Конфиденциальность" }
+        if key == "proxy" { return "Прокси" }
+        if key == "diagnose" { return "Диагностика" }
+        if key == "new_message" { return "Новое сообщение" }
+    }
+    if key == "settings" { return "Settings" }
+    if key == "search" { return "Search" }
+    if key == "send" { return "Send" }
+    if key == "cancel" { return "Cancel" }
+    if key == "lock" { return "Lock" }
+    if key == "unlock" { return "Unlock" }
+    if key == "wrong_passcode" { return "Wrong passcode" }
+    if key == "theme" { return "Theme" }
+    if key == "language" { return "Language" }
+    if key == "notifications" { return "Notifications" }
+    if key == "privacy" { return "Privacy" }
+    if key == "proxy" { return "Proxy" }
+    if key == "diagnose" { return "Diagnose" }
+    if key == "new_message" { return "New message" }
+    key.clone()
+}
+
+pub fn valid_profile_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 32u64 { return false }
+    for b in std.bytes.of_str(name) {
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn valid_refresh_rate(hz: u32) -> bool {
+    hz == 0u32 || hz == 30u32 || hz == 60u32 || hz == 90u32 || hz == 120u32
+}
+
+pub fn valid_zoom(percent: u32) -> bool {
+    percent >= MIN_ZOOM && percent <= MAX_ZOOM
+}
+
+pub fn clamp_zoom(percent: u32) -> u32 {
+    if percent < MIN_ZOOM { return MIN_ZOOM }
+    if percent > MAX_ZOOM { return MAX_ZOOM }
+    percent
+}
+
+pub fn adjust_zoom(current: u32, delta: i32) -> u32 {
+    let next = current.to_i32() + delta
+    if next < MIN_ZOOM.to_i32() { return MIN_ZOOM }
+    if next > MAX_ZOOM.to_i32() { return MAX_ZOOM }
+    next.to_u32()
+}
+
+pub fn clamp_memory_budget(mb: u32) -> u32 {
+    if mb < MIN_MEMORY_MB { return MIN_MEMORY_MB }
+    if mb > MAX_MEMORY_MB { return MAX_MEMORY_MB }
+    mb
+}
+
+pub fn valid_spellcheck_language(lang: str) -> bool {
+    lang == "en-US" || lang == "pt-BR" || lang == "es-ES" || lang == "fr-FR" || lang == "de-DE" || lang == "it-IT" || lang == "ru-RU"
+}
+
+pub fn valid_spellcheck_languages(langs: Vec<str>) -> bool {
+    if langs.len() > 3u64 { return false }
+    for i in 0..langs.len() {
+        if !valid_spellcheck_language(langs[i]) { return false }
+        for j in 0..i { if langs[i] == langs[j] { return false } }
+    }
+    true
+}
+
+pub fn proxy_mode_label(m: ProxyMode) -> str {
+    match m {
+        ProxyMode.Direct => "direct",
+        ProxyMode.Http => "http",
+        ProxyMode.Socks5 => "socks5",
+    }
+}
+
+pub fn proxy_mode_from_label(label: str) -> Option<ProxyMode> {
+    if label == "direct" { return .Some(ProxyMode.Direct) }
+    if label == "http" { return .Some(ProxyMode.Http) }
+    if label == "socks5" { return .Some(ProxyMode.Socks5) }
+    .None
+}
+
+pub fn valid_proxy_host(host: str) -> bool {
+    if host.len() == 0u64 || host.len() > 255u64 { return false }
+    if host.contains("://") || host.contains("/") || host.contains(" ") || host.contains("@") { return false }
+    for b in std.bytes.of_str(host) {
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 45u8 || b == 95u8 || b == 58u8 || b == 91u8 || b == 93u8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn valid_proxy(p: ProxyConfig) -> bool {
+    if p.mode is ProxyMode.Direct {
+        return p.host.len() == 0u64 && p.port == 0u16 && p.username.len() == 0u64 && p.password.len() == 0u64
+    }
+    if !valid_proxy_host(p.host) || p.port == 0u16 { return false }
+    if p.username.len() > 128u64 || p.password.len() > 128u64 { return false }
+    let user_set = p.username.len() > 0u64
+    let pass_set = p.password.len() > 0u64
+    user_set == pass_set
+}
+
+pub fn proxy_url_redacted(p: ProxyConfig) -> str {
+    if p.mode is ProxyMode.Direct { return "direct" }
+    let scheme = proxy_mode_label(p.mode)
+    if p.username.len() > 0u64 {
+        "${scheme}://${p.username}:***@${p.host}:${p.port}"
+    } else {
+        "${scheme}://${p.host}:${p.port}"
+    }
+}
+
+pub fn default_proxy() -> ProxyConfig {
+    ProxyConfig { mode: ProxyMode.Direct, host: "", port: 0u16, username: "", password: "" }
+}
+
+pub fn default_settings() -> DesktopSettings {
+    let langs: Vec<str> = ["pt-BR"]
+    DesktopSettings {
+        theme: ThemeChoice.ClassicDark,
+        minimal_system: false,
+        locale: LocaleChoice.Auto,
+        zoom_percent: 100u32,
+        smooth_scroll: true,
+        refresh_rate_hz: 0u32,
+        desktop_notifications: true,
+        notification_previews: true,
+        notification_sounds: true,
+        dnd: false,
+        tray_icon: true,
+        taskbar_badge: true,
+        autostart: false,
+        start_minimized: false,
+        single_instance: true,
+        profile_name: "default",
+        spellcheck: true,
+        spellcheck_languages: langs,
+        privacy_blur: false,
+        lock_on_hide: true,
+        lock_after_idle_seconds: 0u32,
+        memory_budget_mb: 512u32,
+        proxy: default_proxy(),
+    }
+}
+
+pub fn validate_settings(s: DesktopSettings) -> bool {
+    if !valid_zoom(s.zoom_percent) || !valid_refresh_rate(s.refresh_rate_hz) { return false }
+    if !valid_profile_name(s.profile_name) { return false }
+    if !valid_proxy(s.proxy) { return false }
+    if s.lock_after_idle_seconds > 86_400u32 { return false }
+    if s.memory_budget_mb < MIN_MEMORY_MB || s.memory_budget_mb > MAX_MEMORY_MB { return false }
+    if !valid_spellcheck_languages(s.spellcheck_languages) { return false }
+    if s.spellcheck && s.spellcheck_languages.len() == 0u64 { return false }
+    true
+}
+
+fn b01(v: bool) -> str {
+    if v { "1" } else { "0" }
+}
+
+fn join_langs(langs: Vec<str>) -> str {
+    std.text.join(langs, ",")
+}
+
+pub fn settings_encode(s: DesktopSettings) -> str fails { DeskError } {
+    if !validate_settings(s) { fail DeskError { kind: DeskErrorKind.InvalidSettings } }
+    let lines: Vec<str> = [
+        "schema=1",
+        "theme=${theme_choice_key(s.theme)}",
+        "minimal_system=${b01(s.minimal_system)}",
+        "locale=${locale_choice_key(s.locale)}",
+        "zoom=${s.zoom_percent}",
+        "smooth_scroll=${b01(s.smooth_scroll)}",
+        "refresh_hz=${s.refresh_rate_hz}",
+        "notifications=${b01(s.desktop_notifications)}",
+        "previews=${b01(s.notification_previews)}",
+        "sounds=${b01(s.notification_sounds)}",
+        "dnd=${b01(s.dnd)}",
+        "tray=${b01(s.tray_icon)}",
+        "badge=${b01(s.taskbar_badge)}",
+        "autostart=${b01(s.autostart)}",
+        "start_minimized=${b01(s.start_minimized)}",
+        "single_instance=${b01(s.single_instance)}",
+        "profile=${s.profile_name}",
+        "spellcheck=${b01(s.spellcheck)}",
+        "spell_langs=${join_langs(s.spellcheck_languages)}",
+        "privacy_blur=${b01(s.privacy_blur)}",
+        "lock_on_hide=${b01(s.lock_on_hide)}",
+        "lock_after_idle=${s.lock_after_idle_seconds}",
+        "memory_budget_mb=${s.memory_budget_mb}",
+        "proxy_mode=${proxy_mode_label(s.proxy.mode)}",
+        "proxy_host=${s.proxy.host}",
+        "proxy_port=${s.proxy.port}",
+        "proxy_user=${s.proxy.username}",
+        "proxy_auth_set=${b01(s.proxy.password.len() > 0u64)}",
+    ]
+    std.text.join(lines, "\n")
+}
+
+fn parse_bool_val(v: str, fallback: bool) -> bool {
+    if v == "1" { return true }
+    if v == "0" { return false }
+    fallback
+}
+
+fn parse_u32_val(v: str, fallback: u32) -> u32 {
+    try { std.num.parse_u32(v)? } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+}
+
+fn parse_u16_val(v: str, fallback: u16) -> u16 {
+    try { std.num.parse_u16(v)? } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+}
+
+fn split_langs(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.len() == 0u64 { return out }
+    let parts = std.text.split(v, ",")
+    for i in 0..parts.len() {
+        if parts[i].len() > 0u64 { out.push(desk_owned(parts[i])) }
+    }
+    out
+}
+
+/// Decode prefs key=value lines with defaults/fallback for unknown/malformed values.
+/// Proxy password secrets are intentionally never persisted (runtime secret external).
+pub fn settings_decode(text: str) -> DesktopSettings {
+    let mut_s = default_settings()
+    let lines = std.text.split(text, "\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let eq = std.text.find(line, "=") ?? std.u64.MAX
+        if eq == std.u64.MAX { continue }
+        let key = line[0..eq]
+        let val = desk_owned(line[eq + 1u64..line.len()])
+        if key == "theme" {
+            match theme_choice_from_key(val) { .Some(t) => mut_s.theme = t, .None => {} }
+        } else if key == "minimal_system" { mut_s.minimal_system = parse_bool_val(val, mut_s.minimal_system) }
+        else if key == "locale" {
+            match locale_choice_from_key(val) { .Some(l) => mut_s.locale = l, .None => {} }
+        } else if key == "zoom" {
+            let n = parse_u32_val(val, mut_s.zoom_percent)
+            if valid_zoom(n) { mut_s.zoom_percent = n }
+        } else if key == "smooth_scroll" { mut_s.smooth_scroll = parse_bool_val(val, mut_s.smooth_scroll) }
+        else if key == "refresh_hz" {
+            let n = parse_u32_val(val, mut_s.refresh_rate_hz)
+            if valid_refresh_rate(n) { mut_s.refresh_rate_hz = n }
+        } else if key == "notifications" { mut_s.desktop_notifications = parse_bool_val(val, mut_s.desktop_notifications) }
+        else if key == "previews" { mut_s.notification_previews = parse_bool_val(val, mut_s.notification_previews) }
+        else if key == "sounds" { mut_s.notification_sounds = parse_bool_val(val, mut_s.notification_sounds) }
+        else if key == "dnd" { mut_s.dnd = parse_bool_val(val, mut_s.dnd) }
+        else if key == "tray" { mut_s.tray_icon = parse_bool_val(val, mut_s.tray_icon) }
+        else if key == "badge" { mut_s.taskbar_badge = parse_bool_val(val, mut_s.taskbar_badge) }
+        else if key == "autostart" { mut_s.autostart = parse_bool_val(val, mut_s.autostart) }
+        else if key == "start_minimized" { mut_s.start_minimized = parse_bool_val(val, mut_s.start_minimized) }
+        else if key == "single_instance" { mut_s.single_instance = parse_bool_val(val, mut_s.single_instance) }
+        else if key == "profile" && valid_profile_name(val) { mut_s.profile_name = val.clone() }
+        else if key == "spellcheck" { mut_s.spellcheck = parse_bool_val(val, mut_s.spellcheck) }
+        else if key == "spell_langs" {
+            let langs = split_langs(val)
+            if valid_spellcheck_languages(langs) { mut_s.spellcheck_languages = langs }
+        } else if key == "privacy_blur" { mut_s.privacy_blur = parse_bool_val(val, mut_s.privacy_blur) }
+        else if key == "lock_on_hide" { mut_s.lock_on_hide = parse_bool_val(val, mut_s.lock_on_hide) }
+        else if key == "lock_after_idle" {
+            let n = parse_u32_val(val, mut_s.lock_after_idle_seconds)
+            if n <= 86_400u32 { mut_s.lock_after_idle_seconds = n }
+        } else if key == "memory_budget_mb" {
+            let n = parse_u32_val(val, mut_s.memory_budget_mb)
+            if n >= MIN_MEMORY_MB && n <= MAX_MEMORY_MB { mut_s.memory_budget_mb = n }
+        } else if key == "proxy_mode" {
+            match proxy_mode_from_label(val) { .Some(m) => mut_s.proxy.mode = m, .None => {} }
+        } else if key == "proxy_host" { mut_s.proxy.host = val.clone() }
+        else if key == "proxy_port" { mut_s.proxy.port = parse_u16_val(val, mut_s.proxy.port) }
+        else if key == "proxy_user" { mut_s.proxy.username = val.clone() }
+        else if key == "proxy_auth_set" && parse_bool_val(val, false) {
+            // Runtime secret is supplied separately by the platform credential store.
+            mut_s.proxy.password = "runtime-secret"
+        }
+    }
+    if !validate_settings(mut_s) { return default_settings() }
+    mut_s
+}
+
+/// PBKDF2-HMAC-SHA256 passcode verifier helper (salt 16 bytes, iterations 10k..1M).
+pub fn hash_passcode(passcode: str, salt: [u8; 16], iterations: u32) -> Vec<u8> fails { DeskError } {
+    if passcode.len() < MIN_PASSCODE_LEN || passcode.len() > MAX_PASSCODE_LEN { fail DeskError { kind: DeskErrorKind.InvalidPasscode } }
+    if iterations < MIN_PBKDF2_ITERATIONS || iterations > MAX_PBKDF2_ITERATIONS { fail DeskError { kind: DeskErrorKind.InvalidPasscode } }
+    let salt_bytes: Vec<u8> = []
+    for b in salt { salt_bytes.push(b) }
+    try {
+        std.crypto.pbkdf2_hmac_sha256(std.bytes.of_str(passcode), salt_bytes, iterations, 32u64)?
+    } catch {
+        std.crypto.Pbkdf2Error.InvalidIterations | std.crypto.Pbkdf2Error.EmptyOutput | std.crypto.Pbkdf2Error.OutputTooLong => { fail DeskError { kind: DeskErrorKind.InvalidPasscode } }
+    }
+}
+
+pub fn verify_passcode(passcode: str, salt: [u8; 16], iterations: u32, expected: [u8]) -> bool {
+    if expected.len() != 32u64 { return false }
+    let computed = try { hash_passcode(passcode, salt, iterations)? } catch {
+        DeskError { .. } => return false
+    }
+    std.crypto.ct_eq(computed, expected)
+}
+
+pub fn decide_notification(s: DesktopSettings, ctx: NotificationContext) -> NotificationDecision {
+    if !s.desktop_notifications { return NotificationDecision.SuppressDisabled }
+    if ctx.chat_muted { return NotificationDecision.SuppressMuted }
+    if s.dnd { return NotificationDecision.SuppressDnd }
+    if ctx.app_focused { return NotificationDecision.SuppressFocused }
+    if s.notification_previews { NotificationDecision.Allow } else { NotificationDecision.AllowWithoutPreview }
+}
+
+pub fn notification_title(s: DesktopSettings, sender: str) -> str {
+    if s.notification_previews { sender.clone() } else { tr(resolve_locale(s.locale, "en"), "new_message") }
+}
+
+pub fn notification_body(s: DesktopSettings, body: str) -> str {
+    if s.notification_previews {
+        if body.len() <= 180u64 { return body.clone() }
+        return body[0..180u64].clone()
+    }
+    tr(resolve_locale(s.locale, "en"), "new_message")
+}
+
+fn deep_clean(s: str) -> bool {
+    if s.len() == 0u64 || s.len() > 2048u64 { return false }
+    for b in std.bytes.of_str(s) {
+        if b < 32u8 || b == 127u8 || b == 32u8 { return false }
+    }
+    true
+}
+
+fn valid_link_code(code: str) -> bool {
+    if code.len() < 5u64 || code.len() > 64u64 { return false }
+    for b in std.bytes.of_str(code) {
+        let ok = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn valid_phone_digits(phone: str) -> bool {
+    if phone.len() < 7u64 || phone.len() > 15u64 { return false }
+    for b in std.bytes.of_str(phone) { if b < 48u8 || b > 57u8 { return false } }
+    true
+}
+
+fn query_param(query: str, name: str) -> str {
+    if query.len() == 0u64 { return "" }
+    let pairs = std.text.split(query, "&")
+    for i in 0..pairs.len() {
+        let pair = pairs[i]
+        let eq = std.text.find(pair, "=") ?? std.u64.MAX
+        if eq == std.u64.MAX { continue }
+        let k = pair[0..eq]
+        if k == name { return desk_owned(pair[eq + 1u64..pair.len()]) }
+    }
+    ""
+}
+
+fn desk_owned(s: str) -> str {
+    "${s}"
+}
+
+fn trim_slash(s: str) -> str {
+    if s.len() > 0u64 && s.ends_with("/") { return desk_owned(s[0..s.len() - 1u64]) }
+    desk_owned(s)
+}
+
+/// Parse WhatsApp deep links (wa.me, chat.whatsapp.com, channel links, whatsapp://send).
+pub fn parse_deep_link(url: str) -> Option<DeepLink> fails { DeskError } {
+    if !deep_clean(url) { fail DeskError { kind: DeskErrorKind.InvalidUrl } }
+    let qpos = std.text.find(url, "?") ?? std.u64.MAX
+    let base = if qpos == std.u64.MAX { desk_owned(url) } else { desk_owned(url[0..qpos]) }
+    let query = if qpos == std.u64.MAX { "" } else { desk_owned(url[qpos + 1u64..url.len()]) }
+    if base.starts_with("https://wa.me/") {
+        let rest = desk_owned(base[14..base.len()])
+        let phone = trim_slash(rest)
+        if valid_phone_digits(phone) {
+            let text = query_param(query, "text")
+            return .Some(DeepLink { kind: DeepLinkKind.Phone, target: phone.clone(), text })
+        }
+        if rest.starts_with("message/") {
+            let code = desk_owned(rest[8..rest.len()])
+            if valid_link_code(code) { return .Some(DeepLink { kind: DeepLinkKind.Phone, target: code.clone(), text: "" }) }
+        }
+        return .None
+    }
+    if base.starts_with("https://chat.whatsapp.com/") {
+        let code = trim_slash(desk_owned(base[26..base.len()]))
+        if valid_link_code(code) { return .Some(DeepLink { kind: DeepLinkKind.GroupInvite, target: code.clone(), text: "" }) }
+        return .None
+    }
+    if base.starts_with("https://whatsapp.com/channel/") {
+        let code = trim_slash(desk_owned(base[29..base.len()]))
+        if valid_link_code(code) { return .Some(DeepLink { kind: DeepLinkKind.ChannelInvite, target: code.clone(), text: "" }) }
+        return .None
+    }
+    if base.starts_with("https://www.whatsapp.com/channel/") {
+        let code = trim_slash(desk_owned(base[33..base.len()]))
+        if valid_link_code(code) { return .Some(DeepLink { kind: DeepLinkKind.ChannelInvite, target: code.clone(), text: "" }) }
+        return .None
+    }
+    if base.starts_with("whatsapp://send") {
+        let phone = query_param(query, "phone")
+        if valid_phone_digits(phone) {
+            let text = query_param(query, "text")
+            return .Some(DeepLink { kind: DeepLinkKind.Phone, target: phone, text })
+        }
+        return .None
+    }
+    if base.starts_with("whatsapp://channel/") {
+        let code = trim_slash(desk_owned(base[19..base.len()]))
+        if valid_link_code(code) { return .Some(DeepLink { kind: DeepLinkKind.ChannelInvite, target: code.clone(), text: "" }) }
+        return .None
+    }
+    .None
+}
+
+pub fn deep_link_kind_label(k: DeepLinkKind) -> str {
+    match k {
+        DeepLinkKind.Phone => "phone",
+        DeepLinkKind.GroupInvite => "group-invite",
+        DeepLinkKind.ChannelInvite => "channel-invite",
+    }
+}
