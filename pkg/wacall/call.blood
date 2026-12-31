@@ -1,0 +1,242 @@
+/// M10 call kinds, media/SDP profile, call permission gating and SRTP key derivation.
+namespace wacall
+
+@derive(Copy, Eq, Show)
+pub enum CallKind {
+    Voice,
+    Video,
+    GroupVoice,
+    GroupVideo,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PermissionKind {
+    Microphone,
+    Camera,
+    ScreenShare,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CallErrorKind {
+    InvalidKind,
+    InvalidInput,
+    InvalidCodec,
+    TooManyParticipants,
+    InvalidSdp,
+    InvalidKey,
+    Empty,
+    InvalidState,
+}
+
+@derive(Copy, Eq, Show)
+pub struct CallError {
+    pub kind: CallErrorKind,
+}
+
+pub fn call_error(kind: CallErrorKind) -> CallError {
+    CallError { kind }
+}
+
+@derive(Copy, Eq, Show)
+pub struct PermissionSet {
+    pub microphone: PermissionState,
+    pub camera: PermissionState,
+    pub screen_share: PermissionState,
+}
+
+pub struct CallMediaDescription {
+    pub kind: CallKind,
+    pub audio_codecs: Vec<str>,
+    pub video_codecs: Vec<str>,
+    pub screen: bool,
+    pub max_participants: u32,
+}
+
+pub const MAX_GROUP_PARTICIPANTS: u32 = 32u32
+pub const MAX_SDP_BYTES: u64 = 4096u64
+
+pub fn call_kind_label(kind: CallKind) -> str {
+    match kind {
+        CallKind.Voice => "voice",
+        CallKind.Video => "video",
+        CallKind.GroupVoice => "group_voice",
+        CallKind.GroupVideo => "group_video",
+    }
+}
+
+pub fn call_kind_from_label(label: str) -> Option<CallKind> {
+    if label == "voice" { return .Some(CallKind.Voice) }
+    if label == "video" { return .Some(CallKind.Video) }
+    if label == "group_voice" { return .Some(CallKind.GroupVoice) }
+    if label == "group_video" { return .Some(CallKind.GroupVideo) }
+    .None
+}
+
+pub fn call_kind_is_group(kind: CallKind) -> bool {
+    kind is CallKind.GroupVoice || kind is CallKind.GroupVideo
+}
+
+pub fn call_kind_has_video(kind: CallKind) -> bool {
+    kind is CallKind.Video || kind is CallKind.GroupVideo
+}
+
+pub fn max_participants_for(kind: CallKind) -> u32 {
+    if call_kind_is_group(kind) { MAX_GROUP_PARTICIPANTS } else { 2u32 }
+}
+
+pub fn PermissionSet.none() -> PermissionSet {
+    PermissionSet { microphone: PermissionState.NotRequested, camera: PermissionState.NotRequested, screen_share: PermissionState.NotRequested }
+}
+
+pub fn PermissionSet.requested() -> PermissionSet {
+    PermissionSet { microphone: PermissionState.Requested, camera: PermissionState.Requested, screen_share: PermissionState.Requested }
+}
+
+pub fn PermissionSet.granted() -> PermissionSet {
+    PermissionSet { microphone: PermissionState.Granted, camera: PermissionState.Granted, screen_share: PermissionState.Granted }
+}
+
+pub fn PermissionSet.apply_event(p: PermissionSet, kind: PermissionKind, event: PermissionEvent) -> PermissionSet fails { CallError } {
+    if kind is PermissionKind.Microphone {
+        let next = match permission_state_step(p.microphone, event) { .Ok(s) => s, .Err(_) => fail CallError { kind: CallErrorKind.InvalidState } }
+        PermissionSet { microphone: next, camera: p.camera, screen_share: p.screen_share }
+    } else if kind is PermissionKind.Camera {
+        let next = match permission_state_step(p.camera, event) { .Ok(s) => s, .Err(_) => fail CallError { kind: CallErrorKind.InvalidState } }
+        PermissionSet { microphone: p.microphone, camera: next, screen_share: p.screen_share }
+    } else {
+        let next = match permission_state_step(p.screen_share, event) { .Ok(s) => s, .Err(_) => fail CallError { kind: CallErrorKind.InvalidState } }
+        PermissionSet { microphone: p.microphone, camera: p.camera, screen_share: next }
+    }
+}
+
+pub fn permissions_allow_call(kind: CallKind, perms: PermissionSet) -> bool {
+    if !(perms.microphone is PermissionState.Granted) { return false }
+    if call_kind_has_video(kind) && !(perms.camera is PermissionState.Granted) { return false }
+    true
+}
+
+pub fn permissions_allow_screen(perms: PermissionSet) -> bool {
+    perms.screen_share is PermissionState.Granted
+}
+
+fn valid_audio_codec(c: str) -> bool {
+    c == "opus" || c == "pcmu" || c == "pcma"
+}
+
+fn valid_video_codec(c: str) -> bool {
+    c == "vp8" || c == "h264" || c == "av1"
+}
+
+fn valid_codec_list(codecs: Vec<str>, video: bool) -> bool {
+    for i in 0..codecs.len() {
+        let c = codecs[i]
+        if video {
+            if !valid_video_codec(c) { return false }
+        } else {
+            if !valid_audio_codec(c) { return false }
+        }
+        for j in 0..i {
+            if codecs[j] == c { return false }
+        }
+    }
+    true
+}
+
+pub fn validate_media_description(d: CallMediaDescription) -> bool {
+    if d.audio_codecs.len() == 0u64 || !valid_codec_list(d.audio_codecs, false) { return false }
+    if call_kind_has_video(d.kind) {
+        if d.video_codecs.len() == 0u64 || !valid_codec_list(d.video_codecs, true) { return false }
+    } else {
+        if d.video_codecs.len() != 0u64 { return false }
+    }
+    if d.screen && !call_kind_has_video(d.kind) { return false }
+    if d.max_participants < 2u32 || d.max_participants > max_participants_for(d.kind) { return false }
+    true
+}
+
+/// Canonical SDP-like profile used for deterministic local signaling tests.
+pub fn encode_sdp(d: CallMediaDescription) -> str fails { CallError } {
+    if !validate_media_description(d) { fail CallError { kind: CallErrorKind.InvalidCodec } }
+    let audio = std.text.join(d.audio_codecs, " ")
+    let lines: Vec<str> = ["v=0", "s=${call_kind_label(d.kind)}", "m=audio 9 UDP/TLS/RTP/SAVPF ${audio}"]
+    let video = std.text.join(d.video_codecs, " ")
+    if call_kind_has_video(d.kind) {
+        lines.push("m=video 9 UDP/TLS/RTP/SAVPF ${video}")
+    }
+    lines.push("a=screen:${if d.screen { "1" } else { "0" }}")
+    lines.push("a=max:${d.max_participants}")
+    let out = std.text.join(lines, "\n")
+    if out.len() > MAX_SDP_BYTES { fail CallError { kind: CallErrorKind.InvalidSdp } }
+    "${out}\n"
+}
+
+fn parse_codec_tokens(parts: Vec<str>, start: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in start..parts.len() { out.push(parts[i].clone()) }
+    out
+}
+
+pub fn decode_sdp(sdp: str) -> CallMediaDescription fails { CallError } {
+    if sdp.len() == 0u64 || sdp.len() > MAX_SDP_BYTES { fail CallError { kind: CallErrorKind.InvalidSdp } }
+    let lines = std.text.split(sdp, "\n")
+    let kind: Option<CallKind> = .None
+    let audio: Vec<str> = []
+    let video: Vec<str> = []
+    let screen = false
+    let maxp = 0u32
+    let saw_v = false
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.len() == 0u64 { continue }
+        if line == "v=0" { saw_v = true }
+        else if line.starts_with("s=") {
+            let label = line[2..line.len()]
+            kind = wacall.call_kind_from_label(label)
+        } else if line.starts_with("m=audio ") {
+            let parts = std.text.split_whitespace(line)
+            if parts.len() < 4u64 { fail CallError { kind: CallErrorKind.InvalidSdp } }
+            audio = parse_codec_tokens(parts, 3u64)
+        } else if line.starts_with("m=video ") {
+            let parts = std.text.split_whitespace(line)
+            if parts.len() < 4u64 { fail CallError { kind: CallErrorKind.InvalidSdp } }
+            video = parse_codec_tokens(parts, 3u64)
+        } else if line.starts_with("a=screen:") {
+            if line == "a=screen:1" { screen = true }
+            else if line == "a=screen:0" { screen = false }
+            else { fail CallError { kind: CallErrorKind.InvalidSdp } }
+        } else if line.starts_with("a=max:") {
+            let raw = line[6..line.len()]
+            let n = try { std.num.parse_u32(raw)? } catch {
+                std.Malformed { .. } => { fail CallError { kind: CallErrorKind.InvalidSdp } }
+                std.Overflow { .. } => { fail CallError { kind: CallErrorKind.InvalidCodec } }
+            }
+            maxp = n
+        } else {
+            fail CallError { kind: CallErrorKind.InvalidSdp }
+        }
+    }
+    if !saw_v { fail CallError { kind: CallErrorKind.InvalidSdp } }
+    let k = match kind { .Some(x) => x, .None => fail CallError { kind: CallErrorKind.InvalidSdp } }
+    let desc = CallMediaDescription { kind: k, audio_codecs: audio, video_codecs: video, screen, max_participants: maxp }
+    if !validate_media_description(desc) { fail CallError { kind: CallErrorKind.InvalidSdp } }
+    desc
+}
+
+/// Derive call SRTP keying material from X25519 shared secret + call id salt via HKDF-SHA256.
+pub fn derive_call_key(our_private: [u8; 32], their_public: [u8; 32], call_id: str) -> [u8; 32] fails { CallError } {
+    if call_id.len() == 0u64 || call_id.len() > 128u64 { fail CallError { kind: CallErrorKind.InvalidInput } }
+    let shared = try {
+        wacrypto.x25519_shared(our_private, their_public)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail CallError { kind: CallErrorKind.InvalidKey } }
+    }
+    let salt = std.crypto.sha256(std.bytes.of_str(call_id))
+    let okm = try {
+        wacrypto.hkdf_sha256(salt, shared, b"ZazapCallSRTP", 32u64)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail CallError { kind: CallErrorKind.InvalidKey } }
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = okm[i] }
+    out
+}

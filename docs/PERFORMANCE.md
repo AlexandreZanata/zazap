@@ -52,6 +52,16 @@ avg 687 ms/roundtrip (range 628–813 ms), RSS ~8.8 MiB. Each iteration performs
 each open SQLite and update rows; this is the same per-call store-open cost documented in M6–M8. Long-lived
 Store handles, prepared statements and batched transactions are the top optimization across all phases.
 
+## M10 call benchmark
+
+`bench/m10_call_bench.py` runs `zazap bench-call --dir <tmp> --iterations 15` three times; raw data is in
+`bench/results/zazap_m10_linux.json`. Measured on Linux: 15 mock call roundtrips (start call + connect +
+activate + media/screen update + end + favorite over real SQLite) median 11,958 ms, range 9,768–12,210 ms,
+avg 797 ms/roundtrip (range 651–814 ms), RSS ~8.5 MiB. Each iteration performs six separate API calls that
+each open SQLite and rewrite the call record/event rows; this matches the M6–M9 per-call store-open gap.
+Long-lived Store handles, prepared statements and batched call+event+participant transactions are the
+top optimization before live calls.
+
 ## Prioritized gaps
 
 | Area | Gap / hot path | Proposed optimization | Status |
@@ -62,10 +72,11 @@ Store handles, prepared statements and batched transactions are the top optimiza
 | Noise/transport | `std.crypto.aes_gcm_seal/open` called with key bytes; each call re-derives key schedule; frame path allocates `Vec` for ciphertext + framing; `WsConn.recv` copies binary payload into a new `Vec` | Keep `AesGcmKey` in `CipherState`; reuse a bounded receive buffer / frame decoder; batch small writes (magic/header+length+frame in one buffer) | Pending |
 | Media pipeline | Media upload/download holds full payload/hash/chunks in memory; download uses whole-file reads from mock CDN; cache file writes whole buffers; no streaming or resumable partial on disk yet | Stream chunk files with bounded buffers, resume partial from disk, hash incrementally, move media bytes out of SQLite metadata path | Pending |
 | Receive/decrypt loop | `waclient` mock path uses synchronous copies; real dispatch should avoid decoding nodes twice and avoid cloning large BLOBs | Zero-copy WABinary slice decode for trusted inbound frames, bounded buffers, drop large payloads after persistence; parser streaming limits | Pending |
-| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session/group/sender-key/media/social state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4/M6/M7; statement cache/batching pending |
+| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session/group/sender-key/media/social/call state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4/M6/M7; statement cache/batching pending |
 | Session serialization | Full session blob re-encoded on every save; skipped-key list grows up to 1000 entries | Incremental/packed encoding, cap skipped-key memory with LRU/expiry, prefer compact fixed-width counters | Pending |
 | Crypto memory hygiene | Secret key material lives in ordinary arrays/Vec; zeroization is not systematic | Wrap secret buffers in `std.crypto.Secret`/`wipe` at boundaries; avoid logging errors with values (already enum-only) | Pending |
 | Renderer (UI/full client) | Real window 192 MiB RSS vs 50 MiB core, due wgpu/EGL/LLVM fallback; software fallback retains swapchain/texture allocations | Prefer hardware Vulkan backend where available; lazy font/atlas allocation; release renderer resources when hidden/minimized; measure with `bench/zazap_ui_bench.py` after each change | Open risk; reported honestly in `docs/BENCHMARK.md` |
+| Calls media | No native WebRTC/SRTP transport, capture/playback or OS permission portal adapter yet; pure core only holds signaling/SDP/state/keys | Integrate platform capture/permission adapter (M12) and bounded media engine behind feature gate; measure handshake/CPU/RSS under ZA_LIVE=1 before claiming call support | Pending |
 | Transport/TLS | Pure-Blood TLS + WebSocket in `http`/`tls` is CPU-bound and unaudited; live path allocates per record | Keep one connection, coalesce writes, cap frame size; benchmark handshake/throughput under `ZA_LIVE=1`; evaluate `tls.awslc` behind a platform adapter if owner approves a non-pure backend | Pending |
 | Search/dataset | Synthetic search scans up to 100k messages (~15 ms for the test query) | Inverted index by lowercased token/chat with generation cancellation; incremental index update on local send; cap candidate set | Pending |
 | Startup | Real window first frame 135–148 ms is within target but dominated by renderer/font init | Measure per-phase timings (`--startup-probe`), defer non-essential font/atlas work and prefs I/O until after first frame | Partial (startup probe implemented) |

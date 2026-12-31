@@ -272,7 +272,19 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M9 tests: 6 waclient social tests (3 contract matrices + status flow + channel flow + community flow) + 1 wastore M9 CRUD/wipe test. Workspace total **107/107**, 0 lint.
 - Live-network boundary: local deterministic store/wire only; live status/channel/community sync remains gated by issue #9 / `ZA_LIVE=1`.
 
-## 13. Planned contracts (to implement with each milestone)
+## 13. Implemented contract: M10 calls (`pkg/wacall`, `pkg/wastore`, `pkg/waclient`, CLI)
+
+- `wacall` pure core (`caps: []`): call kinds Voice/Video/GroupVoice/GroupVideo, media SDP-like profile validation/encode/decode (audio codecs opus/pcmu/pcma, video vp8/h264/av1, screen requires video, group max 32/1:1 max 2, 4096-byte limit), permission gating (`PermissionSet` microphone/camera/screen_share), X25519 low-order-checked shared secret + HKDF-SHA256 (`ZazapCallSRTP`, call-id salt) 32-byte call key derivation.
+- `wastore` schema **v7**: migration 7 adds `calls`, `call_events`, `call_participants` + indexes; CRUD `upsert/load/list_call`, `update_call_state`, `add/list_call_events`, `upsert/list/count_call_participants`; `wipe_account` clears calls/events/participants.
+- `waclient/calls.blood`: `start_call` validates JIDs/direction/permissions/video compatibility/group participants (max 32, host + members), stores initial Dialing (outgoing) or Ringing (incoming), participants and start event; `advance_call` uses the contract state machine with terminal timestamps/duration (`connected_at`, `ended_at`, `duration_s`), event log; `update_call_media` only while Active, requires video call for video/screen, enabled video and granted screen permission for screen sharing, records media event; `add_call_participant` host-only group call max 32 idempotent; `set_call_favorite`, `list_call_history`, `list_missed_calls`; WABinary `<call id from to type t><sdp/><pubkey/></call>` signaling encode/decode for Offer/Accept/Reject/Terminate/ScreenShare/MediaUpdate/Reaction.
+- Contracts (`wacall/contract.blood`, `wacall/wacall_tests.blood`):
+  - Call lifecycle: **8 states** `Idle`, `Dialing`, `Ringing`, `Connecting`, `Active`, `Ended`, `Missed`, `Rejected` × **9 events** `StartOutgoing`, `ReceiveIncoming`, `Accept`, `Reject`, `Connected`, `Activated`, `End`, `Timeout`, `Reset` = **72 pairs**, **18 valid / 54 invalid** vs independent oracle.
+  - Permission lifecycle: **4 states** `NotRequested`, `Requested`, `Granted`, `Denied` × **4 events** `Request`, `Grant`, `Deny`, `Reset` = **16 pairs**, **6 valid / 10 invalid**.
+- CLI: `bench-call --dir PATH [--iterations N]` deterministic call lifecycle/media/favorite roundtrip benchmark.
+- M10 tests: 3 wacall tests (2 contracts + SDP/gating/key derivation), 2 waclient call manager tests, 1 wastore call store test. Workspace total **113/113**, 0 lint.
+- Live-network/platform boundary: live WebRTC/SRTP media transport, capture/playback and OS permission portal adapter (camera/mic/screen) are not implemented in pure core; permission contract/gating and signaling/media state are validated locally and live account calls stay gated by #9 / `ZA_LIVE=1`, with native portal wiring tracked in M12.
+
+## 14. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -296,10 +308,12 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Status lifecycle~~ | ~~M9~~ | **Implemented** — see §12 | | |
 | ~~Channel follow state~~ | ~~M9~~ | **Implemented** — see §12 | | |
 | ~~Community lifecycle~~ | ~~M9~~ | **Implemented** — see §12 | | |
+| ~~Call lifecycle~~ | ~~M10~~ | **Implemented** — see §13 | | |
+| ~~Call permissions~~ | ~~M10~~ | **Implemented** — see §13 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 14. Windows parity rule for contracts
+## 15. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

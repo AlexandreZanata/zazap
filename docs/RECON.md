@@ -197,7 +197,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | GROUP-20 | Community subgroups: add existing/create | Yes | M9 | verify — local add/remove/list existing groups (max 50); creating new subgroups pending |
 | GROUP-21 | Community members/admins list | Yes | M9 | verify — local owner/admin/member role store + listing; live pending |
 | GROUP-22 | Community invite links | Yes | M9 | todo |
-| GROUP-23 | Group audio/video calls (up to 32) | Yes (rollout) | M10 | todo |
+| GROUP-23 | Group audio/video calls (up to 32) | Yes (rollout) | M10 | verify — local group call kinds + host participants cap 32 + signaling state; live media pending |
 | GROUP-24 | Community info/icon/description | Yes | M9 | verify — local name/description metadata + edit; icon/media pending |
 | GROUP-25 | Group join request notifications | Yes | M7 | todo |
 | GROUP-26 | Group membership app-state sync | Yes | M4/M7 | verify — local group metadata/membership + app-state core; live server sync pending #9 |
@@ -238,21 +238,21 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| CALL-01 | 1:1 voice call | Yes (rollout) | M10 | todo |
-| CALL-02 | 1:1 video call | Yes (rollout) | M10 | todo |
-| CALL-03 | Group voice/video calls | Yes (rollout) | M10 | todo |
-| CALL-04 | Incoming call notification/ringing/accept/reject | Yes | M10 | todo |
-| CALL-05 | Mute/unmute microphone; video on/off; device selection | Yes | M10 | todo |
-| CALL-06 | End call controls and call duration | Yes | M10 | todo |
-| CALL-07 | Call reactions | Yes | M10 | todo |
-| CALL-08 | Screen sharing | Yes | M10 | todo |
-| CALL-09 | Calls tab + call history/favorites | Yes | M10 | todo |
+| CALL-01 | 1:1 voice call | Yes (rollout) | M10 | verify — local lifecycle/SDP/signaling/voice media state core; live WebRTC media pending |
+| CALL-02 | 1:1 video call | Yes (rollout) | M10 | verify — local lifecycle/video SDP/media toggle core; live WebRTC media pending |
+| CALL-03 | Group voice/video calls | Yes (rollout) | M10 | verify — local group call kinds/participants max 32/signaling state; live media pending |
+| CALL-04 | Incoming call notification/ringing/accept/reject | Yes | M10 | verify — local incoming/dialing/ringing/accept/reject/timeout lifecycle + events; OS notify pending M12 |
+| CALL-05 | Mute/unmute microphone; video on/off; device selection | Yes | M10 | verify — local mute/video/noise/screen state + permission gating; device selection pending |
+| CALL-06 | End call controls and call duration | Yes | M10 | verify — local end/ended_at/duration_s core implemented |
+| CALL-07 | Call reactions | Yes | M10 | verify — signaling reaction node kind supported; local reaction state/UI pending |
+| CALL-08 | Screen sharing | Yes | M10 | verify — local screen-share flag gated by video kind/enabled video/screen permission + SDP/signal; live capture pending |
+| CALL-09 | Calls tab + call history/favorites | Yes | M10 | verify — local call history/favorites/missed events stored; UI tab pending M12 |
 | CALL-10 | Call transfer between phone and Web/desktop | Yes (rollout) | M10 | todo |
 | CALL-11 | Call links + waiting room/approve join | Yes | M10 | todo |
-| CALL-12 | Background noise suppression | Yes (announcement) | M10 | todo |
-| CALL-13 | Missed call notifications | Yes | M10 | todo |
-| CALL-14 | E2EE calls (SRTP/WebRTC) | Yes | M10 | todo |
-| CALL-15 | Call permission handling (camera/mic via portal) | Yes | M10/M12 | todo |
+| CALL-12 | Background noise suppression | Yes (announcement) | M10 | verify — local noise_suppression media flag persisted/evented; DSP pending |
+| CALL-13 | Missed call notifications | Yes | M10 | verify — local timeout->missed lifecycle + list_missed_calls; OS notification pending M12 |
+| CALL-14 | E2EE calls (SRTP/WebRTC) | Yes | M10 | verify — local X25519+HKDF SRTP key derivation + signaling; WebRTC/SRTP transport pending |
+| CALL-15 | Call permission handling (camera/mic via portal) | Yes | M10/M12 | verify — permission 4×4 contract + call/screen gating implemented; OS portal adapter pending M12 |
 | CALL-16 | Emergency number calling | No (web) | N/A | n/a |
 | CALL-17 | Call waiting / switch between calls? | Verify | M10 | verify |
 
@@ -344,11 +344,11 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | NET-09 | Message history/DB encryption at rest | Client concern | M13 | todo |
 | NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | todo |
 | NET-11 | Media upload/download/CDN endpoints | Yes | M8 | verify — local mock CDN upload/download manager + descriptors; live endpoints pending #9 |
-| NET-12 | Call signaling and WebRTC transport | Yes | M10 | todo |
+| NET-12 | Call signaling and WebRTC transport | Yes | M10 | verify — local WABinary signaling nodes/SDP/call keys; live WebRTC transport pending #9 |
 | NET-13 | Status/Channels/Communities/Newsletter sync | Yes | M9 | verify — local schema v6/store/view-event core; live server sync pending #9 |
 | NET-14 | Prekey management, device identity, registration | Yes | M4/M5 | todo |
 | NET-15 | App state recovery after reinstall | Yes | M7 | todo |
-| NET-16 | Group call signaling/screen share | Yes | M10 | todo |
+| NET-16 | Group call signaling/screen share | Yes | M10 | verify — local group call participants/signaling/screen-share state; live pending |
 
 ### UX — Desktop UX and platform
 

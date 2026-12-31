@@ -1,0 +1,205 @@
+/// M10 call lifecycle and permission state contracts.
+namespace wacall
+
+@derive(Copy, Eq, Show)
+pub enum CallPhase {
+    Idle,
+    Dialing,
+    Ringing,
+    Connecting,
+    Active,
+    Ended,
+    Missed,
+    Rejected,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CallLifecycleEvent {
+    StartOutgoing,
+    ReceiveIncoming,
+    Accept,
+    Reject,
+    Connected,
+    Activated,
+    End,
+    Timeout,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CallTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_call_phases() -> Vec<CallPhase> {
+    let out: Vec<CallPhase> = []
+    out.push(CallPhase.Idle)
+    out.push(CallPhase.Dialing)
+    out.push(CallPhase.Ringing)
+    out.push(CallPhase.Connecting)
+    out.push(CallPhase.Active)
+    out.push(CallPhase.Ended)
+    out.push(CallPhase.Missed)
+    out.push(CallPhase.Rejected)
+    out
+}
+
+pub fn all_call_events() -> Vec<CallLifecycleEvent> {
+    let out: Vec<CallLifecycleEvent> = []
+    out.push(CallLifecycleEvent.StartOutgoing)
+    out.push(CallLifecycleEvent.ReceiveIncoming)
+    out.push(CallLifecycleEvent.Accept)
+    out.push(CallLifecycleEvent.Reject)
+    out.push(CallLifecycleEvent.Connected)
+    out.push(CallLifecycleEvent.Activated)
+    out.push(CallLifecycleEvent.End)
+    out.push(CallLifecycleEvent.Timeout)
+    out.push(CallLifecycleEvent.Reset)
+    out
+}
+
+pub fn call_phase_step(phase: CallPhase, event: CallLifecycleEvent) -> Result<CallPhase, CallTransitionError> {
+    match phase {
+        CallPhase.Idle => match event {
+            CallLifecycleEvent.StartOutgoing => .Ok(CallPhase.Dialing),
+            CallLifecycleEvent.ReceiveIncoming => .Ok(CallPhase.Ringing),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Dialing => match event {
+            CallLifecycleEvent.Connected => .Ok(CallPhase.Connecting),
+            CallLifecycleEvent.Reject => .Ok(CallPhase.Rejected),
+            CallLifecycleEvent.End => .Ok(CallPhase.Ended),
+            CallLifecycleEvent.Timeout => .Ok(CallPhase.Missed),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Ringing => match event {
+            CallLifecycleEvent.Accept => .Ok(CallPhase.Connecting),
+            CallLifecycleEvent.Reject => .Ok(CallPhase.Rejected),
+            CallLifecycleEvent.End => .Ok(CallPhase.Ended),
+            CallLifecycleEvent.Timeout => .Ok(CallPhase.Missed),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Connecting => match event {
+            CallLifecycleEvent.Activated => .Ok(CallPhase.Active),
+            CallLifecycleEvent.Reject => .Ok(CallPhase.Rejected),
+            CallLifecycleEvent.End => .Ok(CallPhase.Ended),
+            CallLifecycleEvent.Timeout => .Ok(CallPhase.Missed),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Active => match event {
+            CallLifecycleEvent.End => .Ok(CallPhase.Ended),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Ended => match event {
+            CallLifecycleEvent.Reset => .Ok(CallPhase.Idle),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Missed => match event {
+            CallLifecycleEvent.Reset => .Ok(CallPhase.Idle),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        CallPhase.Rejected => match event {
+            CallLifecycleEvent.Reset => .Ok(CallPhase.Idle),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn call_phase_label(p: CallPhase) -> str {
+    match p {
+        CallPhase.Idle => "idle",
+        CallPhase.Dialing => "dialing",
+        CallPhase.Ringing => "ringing",
+        CallPhase.Connecting => "connecting",
+        CallPhase.Active => "active",
+        CallPhase.Ended => "ended",
+        CallPhase.Missed => "missed",
+        CallPhase.Rejected => "rejected",
+    }
+}
+
+pub fn call_phase_from_label(label: str) -> Option<CallPhase> {
+    if label == "idle" { return .Some(CallPhase.Idle) }
+    if label == "dialing" { return .Some(CallPhase.Dialing) }
+    if label == "ringing" { return .Some(CallPhase.Ringing) }
+    if label == "connecting" { return .Some(CallPhase.Connecting) }
+    if label == "active" { return .Some(CallPhase.Active) }
+    if label == "ended" { return .Some(CallPhase.Ended) }
+    if label == "missed" { return .Some(CallPhase.Missed) }
+    if label == "rejected" { return .Some(CallPhase.Rejected) }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum PermissionState {
+    NotRequested,
+    Requested,
+    Granted,
+    Denied,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PermissionEvent {
+    Request,
+    Grant,
+    Deny,
+    Reset,
+}
+
+pub fn all_permission_states() -> Vec<PermissionState> {
+    let out: Vec<PermissionState> = []
+    out.push(PermissionState.NotRequested)
+    out.push(PermissionState.Requested)
+    out.push(PermissionState.Granted)
+    out.push(PermissionState.Denied)
+    out
+}
+
+pub fn all_permission_events() -> Vec<PermissionEvent> {
+    let out: Vec<PermissionEvent> = []
+    out.push(PermissionEvent.Request)
+    out.push(PermissionEvent.Grant)
+    out.push(PermissionEvent.Deny)
+    out.push(PermissionEvent.Reset)
+    out
+}
+
+pub fn permission_state_step(state: PermissionState, event: PermissionEvent) -> Result<PermissionState, CallTransitionError> {
+    match state {
+        PermissionState.NotRequested => match event {
+            PermissionEvent.Request => .Ok(PermissionState.Requested),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        PermissionState.Requested => match event {
+            PermissionEvent.Grant => .Ok(PermissionState.Granted),
+            PermissionEvent.Deny => .Ok(PermissionState.Denied),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        PermissionState.Granted => match event {
+            PermissionEvent.Reset => .Ok(PermissionState.NotRequested),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+        PermissionState.Denied => match event {
+            PermissionEvent.Request => .Ok(PermissionState.Requested),
+            PermissionEvent.Reset => .Ok(PermissionState.NotRequested),
+            _ => .Err(CallTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn permission_state_label(p: PermissionState) -> str {
+    match p {
+        PermissionState.NotRequested => "not-requested",
+        PermissionState.Requested => "requested",
+        PermissionState.Granted => "granted",
+        PermissionState.Denied => "denied",
+    }
+}
+
+pub fn permission_state_from_label(label: str) -> Option<PermissionState> {
+    if label == "not-requested" { return .Some(PermissionState.NotRequested) }
+    if label == "requested" { return .Some(PermissionState.Requested) }
+    if label == "granted" { return .Some(PermissionState.Granted) }
+    if label == "denied" { return .Some(PermissionState.Denied) }
+    .None
+}

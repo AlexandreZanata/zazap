@@ -1,0 +1,472 @@
+/// M10 calls: call lifecycle manager over wastore, media controls/permission gating,
+/// group-call participants, call history/favorites/missed calls and WABinary signaling nodes.
+namespace waclient
+
+pub const MAX_CALL_SDP_BYTES: u64 = 4096u64
+pub const MAX_CALL_PARTICIPANTS: u64 = 32u64
+
+pub struct CallInitSpec {
+    pub chat_jid: str,
+    pub kind: wacall.CallKind,
+    pub direction: str,
+    pub initiator_jid: str,
+    pub participants: Vec<str>,
+    pub permissions: wacall.PermissionSet,
+    pub audio_muted: bool,
+    pub video_enabled: bool,
+    pub noise_suppression: bool,
+    pub timestamp: i64,
+}
+
+pub struct CallMediaUpdate {
+    pub call_id: str,
+    pub audio_muted: bool,
+    pub video_enabled: bool,
+    pub screen_sharing: bool,
+    pub noise_suppression: bool,
+    pub timestamp: i64,
+}
+
+pub struct CallParticipantAdd {
+    pub call_id: str,
+    pub actor_jid: str,
+    pub member_jid: str,
+    pub timestamp: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CallSignalKind {
+    Offer,
+    Accept,
+    Reject,
+    Terminate,
+    ScreenShare,
+    MediaUpdate,
+    Reaction,
+}
+
+pub struct CallSignal {
+    pub call_id: str,
+    pub from_jid: str,
+    pub to_jid: str,
+    pub kind: CallSignalKind,
+    pub sdp: str,
+    pub public_key: [u8; 32],
+    pub timestamp: i64,
+}
+
+fn call_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn call_err_codec(_e: wabinary.CodecError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn call_err_core(e: wacall.CallError) -> ClientError {
+    let kind = match e.kind {
+        wacall.CallErrorKind.InvalidKind => ClientErrorKind.InvalidInput,
+        wacall.CallErrorKind.InvalidInput => ClientErrorKind.InvalidInput,
+        wacall.CallErrorKind.InvalidCodec => ClientErrorKind.InvalidInput,
+        wacall.CallErrorKind.TooManyParticipants => ClientErrorKind.InvalidInput,
+        wacall.CallErrorKind.InvalidSdp => ClientErrorKind.InvalidInput,
+        wacall.CallErrorKind.InvalidKey => ClientErrorKind.Crypto,
+        wacall.CallErrorKind.Empty => ClientErrorKind.InvalidInput,
+        wacall.CallErrorKind.InvalidState => ClientErrorKind.InvalidState,
+    }
+    ClientError { kind }
+}
+
+fn call_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail call_err_store(e) }
+}
+
+fn call_valid_jid(jid: str) -> bool {
+    !jid.is_empty() && jid.len() <= 128u64 && jid.contains("@")
+}
+
+fn call_valid_group_jid(jid: str) -> bool {
+    jid.len() > 5u64 && jid.len() <= 128u64 && jid.ends_with("@g.us")
+}
+
+fn call_event_label(event: wacall.CallLifecycleEvent) -> str {
+    match event {
+        wacall.CallLifecycleEvent.StartOutgoing => "start_outgoing",
+        wacall.CallLifecycleEvent.ReceiveIncoming => "receive_incoming",
+        wacall.CallLifecycleEvent.Accept => "accept",
+        wacall.CallLifecycleEvent.Reject => "reject",
+        wacall.CallLifecycleEvent.Connected => "connected",
+        wacall.CallLifecycleEvent.Activated => "activated",
+        wacall.CallLifecycleEvent.End => "end",
+        wacall.CallLifecycleEvent.Timeout => "timeout",
+        wacall.CallLifecycleEvent.Reset => "reset",
+    }
+}
+
+pub fn call_signal_kind_label(kind: CallSignalKind) -> str {
+    match kind {
+        CallSignalKind.Offer => "offer",
+        CallSignalKind.Accept => "accept",
+        CallSignalKind.Reject => "reject",
+        CallSignalKind.Terminate => "terminate",
+        CallSignalKind.ScreenShare => "screen",
+        CallSignalKind.MediaUpdate => "media",
+        CallSignalKind.Reaction => "reaction",
+    }
+}
+
+pub fn call_signal_kind_from_label(label: str) -> Option<CallSignalKind> {
+    if label == "offer" { return .Some(CallSignalKind.Offer) }
+    if label == "accept" { return .Some(CallSignalKind.Accept) }
+    if label == "reject" { return .Some(CallSignalKind.Reject) }
+    if label == "terminate" { return .Some(CallSignalKind.Terminate) }
+    if label == "screen" { return .Some(CallSignalKind.ScreenShare) }
+    if label == "media" { return .Some(CallSignalKind.MediaUpdate) }
+    if label == "reaction" { return .Some(CallSignalKind.Reaction) }
+    .None
+}
+
+fn call_make_id(parts: Vec<str>, timestamp: i64) -> str {
+    let input: Vec<u8> = []
+    for i in 0..parts.len() {
+        if i > 0u64 { input.push_str(":") }
+        input.push_bytes(std.bytes.of_str(parts[i]))
+    }
+    input.push_str(":")
+    input.push_str("${timestamp}")
+    std.enc.hex_str(std.crypto.sha256(input))
+}
+
+fn call_clone(c: wastore.CallRecord) -> wastore.CallRecord {
+    wastore.CallRecord {
+        id: c.id.clone(), chat_jid: c.chat_jid.clone(), kind: c.kind.clone(), direction: c.direction.clone(),
+        phase: c.phase.clone(), initiator_jid: c.initiator_jid.clone(), started_at: c.started_at,
+        connected_at: c.connected_at, ended_at: c.ended_at, duration_s: c.duration_s, favorite: c.favorite,
+        audio_muted: c.audio_muted, video_enabled: c.video_enabled, screen_sharing: c.screen_sharing,
+        noise_suppression: c.noise_suppression, mic_perm: c.mic_perm.clone(), camera_perm: c.camera_perm.clone(),
+        screen_perm: c.screen_perm.clone(),
+    }
+}
+
+fn call_update(mut store: wastore.Store, rec: wastore.CallRecord) needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.update_call_state(mut store, wastore.CallStateUpdate {
+            id: rec.id.clone(), phase: rec.phase.clone(), connected_at: rec.connected_at,
+            ended_at: rec.ended_at, duration_s: rec.duration_s, favorite: rec.favorite,
+            audio_muted: rec.audio_muted, video_enabled: rec.video_enabled,
+            screen_sharing: rec.screen_sharing, noise_suppression: rec.noise_suppression,
+        })?
+    } catch { e => fail call_err_store(e) }
+}
+
+fn call_log_event(mut store: wastore.Store, call_id: str, event_kind: str, payload: str, timestamp: i64) needs { std.sys.Fs } fails { ClientError } {
+    let _ = try { wastore.Store.add_call_event(mut store, call_id, event_kind, payload, timestamp)? } catch { e => fail call_err_store(e) }
+}
+
+fn call_load(mut store: wastore.Store, call_id: str) -> wastore.CallRecord needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_call(mut store, call_id)? } catch { e => fail call_err_store(e) }) {
+        .Some(c) => c,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+}
+
+fn call_parse_phase(label: str) -> wacall.CallPhase fails { ClientError } {
+    match wacall.call_phase_from_label(label) {
+        .Some(p) => p,
+        .None => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+}
+
+fn call_perm_allows(kind: wacall.CallKind, rec: wastore.CallRecord) -> bool {
+    if rec.mic_perm != "granted" { return false }
+    if wacall.call_kind_has_video(kind) && rec.camera_perm != "granted" { return false }
+    true
+}
+
+/// Start (outgoing) or register (incoming) a validated call with participants and permissions.
+pub fn start_call(db_path: str, spec: CallInitSpec) -> wastore.CallRecord needs { std.sys.Fs } fails { ClientError } {
+    if !call_valid_jid(spec.chat_jid) || !call_valid_jid(spec.initiator_jid) || spec.timestamp < 0i64 {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if spec.direction != "outgoing" && spec.direction != "incoming" { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if !wacall.permissions_allow_call(spec.kind, spec.permissions) { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let is_group = wacall.call_kind_is_group(spec.kind)
+    if is_group && !call_valid_group_jid(spec.chat_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if !is_group && spec.participants.len() != 0u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if is_group {
+        let total = 1u64 + spec.participants.len()
+        if total > MAX_CALL_PARTICIPANTS { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        for i in 0..spec.participants.len() {
+            let m = spec.participants[i]
+            if !call_valid_jid(m) || m == spec.initiator_jid { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+            for j in 0..i {
+                if spec.participants[j] == m { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+            }
+        }
+    }
+    if spec.video_enabled && !wacall.call_kind_has_video(spec.kind) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let kind_label = wacall.call_kind_label(spec.kind)
+    let parts: Vec<str> = ["call", spec.chat_jid.clone(), kind_label.clone(), spec.initiator_jid.clone(), spec.direction.clone()]
+    let id = "call_${call_make_id(parts, spec.timestamp)}"
+    let initial_phase = if spec.direction == "outgoing" { "dialing" } else { "ringing" }
+    let rec = wastore.CallRecord {
+        id: id.clone(), chat_jid: spec.chat_jid.clone(), kind: kind_label.clone(),
+        direction: spec.direction.clone(), phase: initial_phase.clone(), initiator_jid: spec.initiator_jid.clone(),
+        started_at: spec.timestamp, connected_at: 0i64, ended_at: 0i64, duration_s: 0i64,
+        favorite: false, audio_muted: spec.audio_muted,
+        video_enabled: if wacall.call_kind_has_video(spec.kind) { spec.video_enabled } else { false },
+        screen_sharing: false, noise_suppression: spec.noise_suppression,
+        mic_perm: wacall.permission_state_label(spec.permissions.microphone).clone(),
+        camera_perm: wacall.permission_state_label(spec.permissions.camera).clone(),
+        screen_perm: wacall.permission_state_label(spec.permissions.screen_share).clone(),
+    }
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    match (try { wastore.Store.load_call(mut store, id)? } catch { e => fail call_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    try { wastore.Store.upsert_call(mut store, rec)? } catch { e => fail call_err_store(e) }
+    // Persist initiator as host plus group invitees (1:1 participant is the peer).
+    try {
+        wastore.Store.upsert_call_participant(mut store, wastore.CallParticipantRecord {
+            call_id: id.clone(), member_jid: spec.initiator_jid.clone(), role: "host", joined_at: spec.timestamp,
+        })?
+    } catch { e => fail call_err_store(e) }
+    if is_group {
+        for i in 0..spec.participants.len() {
+            try {
+                wastore.Store.upsert_call_participant(mut store, wastore.CallParticipantRecord {
+                    call_id: id.clone(), member_jid: spec.participants[i].clone(), role: "member", joined_at: spec.timestamp,
+                })?
+            } catch { e => fail call_err_store(e) }
+        }
+    } else {
+        try {
+            wastore.Store.upsert_call_participant(mut store, wastore.CallParticipantRecord {
+                call_id: id.clone(), member_jid: spec.chat_jid.clone(), role: "member", joined_at: spec.timestamp,
+            })?
+        } catch { e => fail call_err_store(e) }
+    }
+    let ev = if spec.direction == "outgoing" { "start_outgoing" } else { "receive_incoming" }
+    call_log_event(mut store, id, ev, kind_label, spec.timestamp)?
+    rec
+}
+
+pub fn load_call(db_path: str, call_id: str) -> Option<wastore.CallRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_call(mut store, call_id)? } catch { e => fail call_err_store(e) }
+}
+
+pub fn list_call_history(db_path: str) -> Vec<wastore.CallRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_calls(mut store)? } catch { e => fail call_err_store(e) }
+}
+
+pub fn list_missed_calls(db_path: str) -> Vec<wastore.CallRecord> needs { std.sys.Fs } fails { ClientError } {
+    let all = list_call_history(db_path)?
+    let out: Vec<wastore.CallRecord> = []
+    for i in 0..all.len() {
+        if all[i].phase == "missed" { out.push(call_clone(all[i])) }
+    }
+    out
+}
+
+pub fn advance_call(db_path: str, call_id: str, event: wacall.CallLifecycleEvent, timestamp: i64) -> wastore.CallRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = call_load(mut store, call_id)?
+    let phase = call_parse_phase(old.phase)?
+    let next = match wacall.call_phase_step(phase, event) {
+        .Ok(p) => p,
+        .Err(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let next_label = wacall.call_phase_label(next)
+    let mut_connected = old.connected_at
+    let mut_ended = old.ended_at
+    let mut_duration = old.duration_s
+    if next is wacall.CallPhase.Active && mut_connected == 0i64 { mut_connected = timestamp }
+    if next is wacall.CallPhase.Ended || next is wacall.CallPhase.Missed || next is wacall.CallPhase.Rejected {
+        mut_ended = timestamp
+        if mut_connected > 0i64 && timestamp >= mut_connected { mut_duration = timestamp - mut_connected } else { mut_duration = 0i64 }
+    }
+    let rec = wastore.CallRecord {
+        id: old.id, chat_jid: old.chat_jid, kind: old.kind, direction: old.direction, phase: next_label.clone(),
+        initiator_jid: old.initiator_jid, started_at: old.started_at, connected_at: mut_connected,
+        ended_at: mut_ended, duration_s: mut_duration, favorite: old.favorite, audio_muted: old.audio_muted,
+        video_enabled: old.video_enabled, screen_sharing: old.screen_sharing, noise_suppression: old.noise_suppression,
+        mic_perm: old.mic_perm, camera_perm: old.camera_perm, screen_perm: old.screen_perm,
+    }
+    call_update(mut store, rec)?
+    call_log_event(mut store, rec.id, call_event_label(event), next_label, timestamp)?
+    rec
+}
+
+pub fn set_call_favorite(db_path: str, call_id: str, favorite: bool, timestamp: i64) -> wastore.CallRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = call_load(mut store, call_id)?
+    let rec = wastore.CallRecord {
+        id: old.id, chat_jid: old.chat_jid, kind: old.kind, direction: old.direction, phase: old.phase,
+        initiator_jid: old.initiator_jid, started_at: old.started_at, connected_at: old.connected_at,
+        ended_at: old.ended_at, duration_s: old.duration_s, favorite, audio_muted: old.audio_muted,
+        video_enabled: old.video_enabled, screen_sharing: old.screen_sharing, noise_suppression: old.noise_suppression,
+        mic_perm: old.mic_perm, camera_perm: old.camera_perm, screen_perm: old.screen_perm,
+    }
+    call_update(mut store, rec)?
+    call_log_event(mut store, rec.id, "favorite", if favorite { "1" } else { "0" }, timestamp)?
+    rec
+}
+
+/// Update media controls while active; video/screen require compatible kind, enabled video and
+/// granted screen permission. Invalid combinations fail closed without changing stored state.
+pub fn update_call_media(db_path: str, spec: CallMediaUpdate) -> wastore.CallRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = call_load(mut store, spec.call_id)?
+    if old.phase != "active" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let kind = match wacall.call_kind_from_label(old.kind) { .Some(k) => k, .None => fail ClientError { kind: ClientErrorKind.Store } }
+    if spec.video_enabled && !wacall.call_kind_has_video(kind) { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if spec.screen_sharing {
+        if !wacall.call_kind_has_video(kind) || !spec.video_enabled { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        if old.screen_perm != "granted" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let rec = wastore.CallRecord {
+        id: old.id, chat_jid: old.chat_jid, kind: old.kind, direction: old.direction, phase: old.phase,
+        initiator_jid: old.initiator_jid, started_at: old.started_at, connected_at: old.connected_at,
+        ended_at: old.ended_at, duration_s: old.duration_s, favorite: old.favorite,
+        audio_muted: spec.audio_muted, video_enabled: spec.video_enabled,
+        screen_sharing: spec.screen_sharing, noise_suppression: spec.noise_suppression,
+        mic_perm: old.mic_perm, camera_perm: old.camera_perm, screen_perm: old.screen_perm,
+    }
+    call_update(mut store, rec)?
+    let payload = "mute=${if spec.audio_muted { "1" } else { "0" }};video=${if spec.video_enabled { "1" } else { "0" }};screen=${if spec.screen_sharing { "1" } else { "0" }};ns=${if spec.noise_suppression { "1" } else { "0" }}"
+    call_log_event(mut store, rec.id, "media_update", payload, spec.timestamp)?
+    rec
+}
+
+pub fn add_call_participant(db_path: str, spec: CallParticipantAdd) -> wastore.CallRecord needs { std.sys.Fs } fails { ClientError } {
+    if !call_valid_jid(spec.member_jid) || !call_valid_jid(spec.actor_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    let call = call_load(mut store, spec.call_id)?
+    let kind = match wacall.call_kind_from_label(call.kind) { .Some(k) => k, .None => fail ClientError { kind: ClientErrorKind.Store } }
+    if !wacall.call_kind_is_group(kind) { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if call.phase == "ended" || call.phase == "missed" || call.phase == "rejected" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if spec.actor_jid != call.initiator_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let existing = try { wastore.Store.list_call_participants(mut store, spec.call_id)? } catch { e => fail call_err_store(e) }
+    for i in 0..existing.len() {
+        if existing[i].member_jid == spec.member_jid { return call }
+    }
+    if existing.len() >= MAX_CALL_PARTICIPANTS { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    try {
+        wastore.Store.upsert_call_participant(mut store, wastore.CallParticipantRecord {
+            call_id: spec.call_id.clone(), member_jid: spec.member_jid.clone(), role: "member", joined_at: spec.timestamp,
+        })?
+    } catch { e => fail call_err_store(e) }
+    call_log_event(mut store, call.id, "participant_added", spec.member_jid, spec.timestamp)?
+    call
+}
+
+pub fn list_call_participants(db_path: str, call_id: str) -> Vec<wastore.CallParticipantRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _c = call_load(mut store, call_id)?
+    try { wastore.Store.list_call_participants(mut store, call_id)? } catch { e => fail call_err_store(e) }
+}
+
+pub fn list_call_events(db_path: str, call_id: str) -> Vec<wastore.CallEventRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = call_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _c = call_load(mut store, call_id)?
+    try { wastore.Store.list_call_events(mut store, call_id)? } catch { e => fail call_err_store(e) }
+}
+
+fn call_arr32(v: [u8]) -> [u8; 32] fails { ClientError } {
+    if v.len() != 32u64 { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+/// Encode call signaling as WABinary `<call id from to type t><sdp/><pubkey/></call>`.
+pub fn encode_call_signal(sig: CallSignal) -> Vec<u8> fails { ClientError } {
+    if sig.call_id.is_empty() || sig.call_id.len() > 128u64 || !call_valid_jid(sig.from_jid) || !call_valid_jid(sig.to_jid) || sig.sdp.len() > MAX_CALL_SDP_BYTES || sig.timestamp < 0i64 {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let sdp_bytes: Vec<u8> = std.bytes.of_str(sig.sdp)
+    let key_bytes: Vec<u8> = []
+    for b in sig.public_key { key_bytes.push(b) }
+    let sdp_node = wabinary.Node { tag: "sdp", attrs: [], content: wabinary.NodeContent.Bytes(sdp_bytes) }
+    let key_node = wabinary.Node { tag: "pubkey", attrs: [], content: wabinary.NodeContent.Bytes(key_bytes) }
+    let children: Vec<wabinary.Node> = [sdp_node, key_node]
+    let node = wabinary.Node {
+        tag: "call",
+        attrs: [
+            wabinary.Attr { key: "id", value: sig.call_id.clone() },
+            wabinary.Attr { key: "from", value: sig.from_jid.clone() },
+            wabinary.Attr { key: "to", value: sig.to_jid.clone() },
+            wabinary.Attr { key: "type", value: call_signal_kind_label(sig.kind).clone() },
+            wabinary.Attr { key: "t", value: "${sig.timestamp}" },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail call_err_codec(e) }
+}
+
+fn call_attr(node: wabinary.Node, key: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].key == key { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+pub fn decode_call_signal(bytes: [u8]) -> CallSignal fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail call_err_codec(e) }
+    if node.tag != "call" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let call_id = call_attr(node, "id")
+    let from = call_attr(node, "from")
+    let to = call_attr(node, "to")
+    let type_label = call_attr(node, "type")
+    let t_raw = call_attr(node, "t")
+    let kind = match call_signal_kind_from_label(type_label) {
+        .Some(k) => k,
+        .None => fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    if call_id.is_empty() || call_id.len() > 128u64 || !call_valid_jid(from) || !call_valid_jid(to) || t_raw.is_empty() {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    let timestamp = try { std.num.parse_i64(t_raw)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    let sdp = ""
+    let pub: Vec<u8> = []
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag == "sdp" {
+                    match child.content {
+                        wabinary.NodeContent.Bytes(b) => {
+                            sdp = try { std.bytes.to_str(b)? } catch { _ => fail ClientError { kind: ClientErrorKind.Protocol } }
+                        }
+                        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+                    }
+                } else if child.tag == "pubkey" {
+                    match child.content {
+                        wabinary.NodeContent.Bytes(b) => pub.push_bytes(b),
+                        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+                    }
+                } else {
+                    fail ClientError { kind: ClientErrorKind.Protocol }
+                }
+            }
+        }
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    if sdp.len() > MAX_CALL_SDP_BYTES || timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let public_key = call_arr32(pub)?
+    CallSignal { call_id, from_jid: from, to_jid: to, kind, sdp, public_key, timestamp }
+}
