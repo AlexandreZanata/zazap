@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **M2 — WABinary + waproto wire/schema subset implemented** (v0.3.0); native Zazap UI library + four-theme demo implemented (local demo, protocol integration pending).
+> Status: **M3 — wacrypto (AES-CBC/HMAC/XEdDSA) + wanoise (Noise XX) implemented**; native Zazap UI library + four-theme demo implemented (local demo).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -44,7 +44,7 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 | **M0** | Repo, architecture, rules, MCP attach, compilable scaffold | Docs committed; `blood_verify` green; Zazap MCP validation passing (this phase is not counted) |
 | **M1** | Workspace split + `wabinary` node codec | **Done (v0.2.0):** workspace `apps/zazap` + `pkg/wabinary` + `pkg/waclient`; codec with token tables, packed nibbles/hex, JID tags, strict limits; golden vectors + round-trip/malformed contract tests (17/17, 0 lint) |
 | **M2** | `waproto` wire subset + schemas | **Done (v0.3.0):** varint/zigzag/fixed32/64/length-delimited wire, strict errors (8 `WireErrorKind`), unknown-field skipping; typed subset for `ClientPayload`/`UserAgent`/`MessageKey`/`Message`/`ExtendedTextMessage`/`PreKeySignalMessage`/prekey records; golden + round-trip + contract tests (workspace 28/28, 0 lint) |
-| **M3** | `wacrypto` gaps + `wanoise` | AES-CBC/HMAC + XEdDSA vectors; Noise XX handshake vectors |
+| **M3** | `wacrypto` gaps + `wanoise` | **Done:** pure-Blood AES-256-CBC/PKCS#7 + encrypt-then-MAC/HKDF + XEdDSA (spec + deployed vectors) and Noise_XX_25519_AESGCM_SHA256 handshake/transport/framing with cacophony + WA-header vectors; 5-phase/9-event contract 45/45 pairs; tests 58/58, 0 lint |
 | **M4** | `wasignal` + `wastore` | Double Ratchet vectors; SQLite schema/migration tests; no key leaks |
 | **M5** | `watransport` + pairing/login + CLI `login`/`status` | Mock-transport state-machine tests; live smoke gated by `ZA_LIVE=1` with own number |
 | **M6** | 1:1 text send/receive, receipts, `watch`, reconnect | Offline tests + minimal live smoke; performance/telemetry report |
@@ -129,7 +129,7 @@ blood test
 blood lint
 ```
 
-Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/zazap_ui`. CLI build: `blood build --release zazap.main -o ./zazap` (binary prints `zazap 0.3.0 (M2: waproto)`). UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/zazap_ui`. CLI build: `blood build --release zazap.main -o ./zazap` (binary prints `zazap 0.3.0 (M2: waproto)`). UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Validation with `blood-mcp`
 

@@ -1,0 +1,87 @@
+/// HMAC-SHA256, HKDF-SHA256 and encrypt-then-MAC helpers over AES-256-CBC.
+namespace wacrypto
+
+pub const HMAC_SHA256_LEN: u64 = 32u64
+
+/// HMAC-SHA256 keyed by `key` over `data`.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] {
+    std.crypto.hmac_sha256(key, data)
+}
+
+/// Constant-time HMAC-SHA256 verification.
+pub fn hmac_sha256_verify(key: [u8], data: [u8], tag: [u8]) -> bool {
+    std.crypto.hmac_sha256_verify(key, data, tag)
+}
+
+/// HKDF-SHA256 (RFC 5869) extract + expand. Empty `salt` maps to 32 zero bytes as stdlib expects.
+pub fn hkdf_sha256(salt: [u8], ikm: [u8], info: [u8], len: u64) -> Vec<u8> fails { CryptoError } {
+    if len > std.crypto.HKDF_SHA256_MAX_LEN { fail CryptoError { kind: CryptoErrorKind.InvalidInput } }
+    let prk = std.crypto.hkdf_sha256_extract(salt, ikm)
+    try {
+        std.crypto.hkdf_sha256_expand(prk, info, len)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => {
+            fail CryptoError { kind: CryptoErrorKind.InvalidInput }
+        }
+    }
+}
+
+/// X25519 shared secret with strict low-order/public-length validation.
+pub fn x25519_shared(private_key: [u8], public_key: [u8]) -> [u8; 32] fails { CryptoError } {
+    if private_key.len() != 32u64 || public_key.len() != 32u64 {
+        fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength }
+    }
+    let k: [u8; 32] = [0u8; 32]
+    let u: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        k[i] = private_key[i]
+        u[i] = public_key[i]
+    }
+    try {
+        std.crypto.x25519_shared(k, u)?
+    } catch {
+        std.crypto.X25519Error.LowOrderPoint => {
+            fail CryptoError { kind: CryptoErrorKind.LowOrderPoint }
+        }
+    }
+}
+
+/// X25519 public key for a 32-byte private key.
+pub fn x25519_public(private_key: [u8]) -> [u8; 32] fails { CryptoError } {
+    if private_key.len() != 32u64 { fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength } }
+    let k: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { k[i] = private_key[i] }
+    std.crypto.x25519_public(k)
+}
+
+/// AES-256-CBC + PKCS#7 then HMAC-SHA256 over `aad || ciphertext`; returns ciphertext || tag.
+pub fn encrypt_then_mac(enc_key: [u8], mac_key: [u8], iv: [u8], aad: [u8], plaintext: [u8]) -> Vec<u8> fails { CryptoError } {
+    if mac_key.len() != HMAC_SHA256_LEN { fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength } }
+    let ct = aes256_cbc_encrypt(enc_key, iv, plaintext)?
+    let mac_input: Vec<u8> = []
+    mac_input.push_bytes(aad)
+    mac_input.push_bytes(ct)
+    let tag = hmac_sha256(mac_key, mac_input)
+    let out: Vec<u8> = []
+    out.push_bytes(ct)
+    for b in tag { out.push(b) }
+    out
+}
+
+/// Verify the trailing HMAC-SHA256 before decrypting; any tamper fails closed.
+pub fn decrypt_then_mac(enc_key: [u8], mac_key: [u8], iv: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> fails { CryptoError } {
+    if mac_key.len() != HMAC_SHA256_LEN { fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength } }
+    if sealed.len() < HMAC_SHA256_LEN + AES_BLOCK_LEN { fail CryptoError { kind: CryptoErrorKind.InvalidBlockLength } }
+    let ct_len = sealed.len() - HMAC_SHA256_LEN
+    let ct: Vec<u8> = []
+    ct.push_bytes(sealed[0..ct_len])
+    let tag: Vec<u8> = []
+    tag.push_bytes(sealed[ct_len..sealed.len()])
+    let mac_input: Vec<u8> = []
+    mac_input.push_bytes(aad)
+    mac_input.push_bytes(ct)
+    if !hmac_sha256_verify(mac_key, mac_input, tag) {
+        fail CryptoError { kind: CryptoErrorKind.TagMismatch }
+    }
+    aes256_cbc_decrypt(enc_key, iv, ct)?
+}

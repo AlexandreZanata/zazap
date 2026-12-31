@@ -1,0 +1,10 @@
+/// Pure Noise_XX_25519_AESGCM_SHA256 handshake, transport cipher and 3-byte framing
+/// (WhatsApp-compatible nonce layout). No host capabilities.
+Package {
+    name: "wanoise"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+    ]
+}

@@ -1,0 +1,213 @@
+/// Noise_XX vectors, transport framing, tamper/nonce atomicity and contract tests (M3).
+namespace wanoise
+
+priv fn unhex(s: str) -> Vec<u8> {
+    std.text.from_hex(s) ?? []
+}
+
+priv fn fixed32(v: Vec<u8>) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+test "Noise_XX cacophony vector: all handshake messages, hash and transport messages" {
+    let init_static = unhex("e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1")
+    let init_ephemeral = unhex("893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a")
+    let resp_static = unhex("4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893")
+    let resp_ephemeral = unhex("bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b")
+    let prologue = unhex("4a6f686e2047616c74")
+    let mut_i = Handshake.new(Role.Initiator, init_static, init_ephemeral, prologue)?
+    let mut_r = Handshake.new(Role.Responder, resp_static, resp_ephemeral, prologue)?
+    let m1 = mut_i.write_message(unhex("4c756477696720766f6e204d69736573"))?
+    assert m1 == unhex("ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79444c756477696720766f6e204d69736573")
+    let p1 = mut_r.read_message(m1)?
+    assert p1 == unhex("4c756477696720766f6e204d69736573")
+    let m2 = mut_r.write_message(unhex("4d757272617920526f746862617264"))?
+    assert m2 == unhex("95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f144808843757117acceb05bd7a45733bc22015c97a9d0cbaf41b80446d5988ff5127235d76b79eade70f473d6a4ef521fdcbeda5340d01e028ba793fc059f2724a83af05f12dda0448a7621a926b379a92477fd")
+    let p2 = mut_i.read_message(m2)?
+    assert p2 == unhex("4d757272617920526f746862617264")
+    let m3 = mut_i.write_message(unhex("462e20412e20486179656b"))?
+    assert m3 == unhex("c90f1cf77eba4e50edb038991565e36c9758943a989229b6051244dc4fbecb6946744b401af2ee1a5881b65fbb87fd07cb6a328ececc9ce6ce84c399dc332d4fd521fa4bb7f467ce909395")
+    let p3 = mut_r.read_message(m3)?
+    assert p3 == unhex("462e20412e20486179656b")
+    assert mut_i.handshake_hash() == fixed32(unhex("1b7aefb1125762aa21a252890d00af54519638b76437444538f9a52f21e2e0dc"))
+    assert mut_r.handshake_hash() == mut_i.handshake_hash()
+    assert mut_i.phase() is NoisePhase.TransportReady
+    assert mut_r.phase() is NoisePhase.TransportReady
+
+    let ti = mut_i.into_transport()?
+    let tr = mut_r.into_transport()?
+    // Cacophony transport messages alternate responder -> initiator -> responder.
+    let c4 = tr.encrypt(unhex("4361726c204d656e676572"))?
+    assert c4 == unhex("bc3fa77f6aca3e8466d7dc6bea10013e88a6a29add5132b461806c")
+    assert ti.decrypt(c4)? == unhex("4361726c204d656e676572")
+    let c5 = ti.encrypt(unhex("4a65616e2d426170746973746520536179"))?
+    assert c5 == unhex("250b01074cdfe0df2ecf8ccbf1737b15a2ddb5b52fd9a396604e9c793cee3b3bb9")
+    assert tr.decrypt(c5)? == unhex("4a65616e2d426170746973746520536179")
+    let c6 = tr.encrypt(unhex("457567656e2042f6686d20766f6e2042617765726b"))?
+    assert c6 == unhex("449d4d433b3cdc3d02bf6fc881774b9df54366ebcffb9689bb13f14709822cd7ef42bcdb4d")
+    assert ti.decrypt(c6)? == unhex("457567656e2042f6686d20766f6e2042617765726b")
+}
+
+test "WhatsApp profile with WA 06 03 header completes handshake and split" {
+    let s_priv = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let e_priv = unhex("fe8d1eb1bcb3432b1db5833ff5f2226d9cb5e65eccef285568c0b4f9a41ef1c3")
+    let r_s_priv = unhex("b03b34c33a1c44f225b662d2bf4859b8135411fa7b0386d45fb75dc5b91b4466")
+    let r_e_priv = unhex("1b27556473e985d462cd51197a9a46c76009549eac6474f206c4ee0844f68389")
+    let mut_i = Handshake.new(Role.Initiator, s_priv, e_priv, WA_CONN_HEADER)?
+    let mut_r = Handshake.new(Role.Responder, r_s_priv, r_e_priv, WA_CONN_HEADER)?
+    let m1 = mut_i.write_message(unhex("7a617a6170"))?
+    assert mut_r.read_message(m1)? == unhex("7a617a6170")
+    let m2 = mut_r.write_message(unhex("736572766572"))?
+    assert mut_i.read_message(m2)? == unhex("736572766572")
+    let m3 = mut_i.write_message(unhex("636c69656e74"))?
+    assert mut_r.read_message(m3)? == unhex("636c69656e74")
+    assert mut_i.handshake_hash() == mut_r.handshake_hash()
+    let ti = mut_i.into_transport()?
+    let tr = mut_r.into_transport()?
+    let c = ti.encrypt(unhex("6672616d65"))?
+    assert tr.decrypt(c)? == unhex("6672616d65")
+    let c2 = tr.encrypt(unhex("7265706c79"))?
+    assert ti.decrypt(c2)? == unhex("7265706c79")
+}
+
+test "transport framing: lengths 0/1/max/max+1, truncated/trailing and tamper atomicity" {
+    let empty: Vec<u8> = []
+    let f0 = frame_encode(empty)?
+    assert f0 == unhex("000000")
+    assert frame_decode(f0)?.is_empty()
+    let one = frame_encode(unhex("aa"))?
+    assert one == unhex("000001aa")
+    assert frame_decode(one)? == unhex("aa")
+    let max_payload = Vec.filled(MAX_FRAME_LEN, 0x5au8)
+    let fmax = frame_encode(max_payload)?
+    assert fmax.len() == 3u64 + MAX_FRAME_LEN
+    assert fmax[0] == 0xffu8 && fmax[1] == 0xffu8 && fmax[2] == 0xffu8
+    let decoded = frame_decode(fmax)?
+    assert decoded.len() == MAX_FRAME_LEN
+    let too_big = Vec.filled(MAX_FRAME_LEN + 1u64, 0u8)
+    let err_big = try { let _ = frame_encode(too_big)?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_big is NoiseErrorKind.FrameTooLarge
+    let err_short = try { let _ = frame_decode(unhex("000002aa"))?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_short is NoiseErrorKind.Truncated
+    let err_trail = try { let _ = frame_decode(unhex("000001aabb"))?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_trail is NoiseErrorKind.TrailingBytes
+    let err_head = try { let _ = frame_decode(unhex("00"))?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_head is NoiseErrorKind.Truncated
+
+    let key_a = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let key_b = unhex("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    let sender = Transport.from_keys(key_a, key_b, 0u64, 0u64, true)?
+    let receiver = Transport.from_keys(key_b, key_a, 0u64, 0u64, false)?
+    let frame = frame_seal(mut sender, unhex("68656c6c6f"))?
+    let bad = frame.clone()
+    bad[bad.len() - 1u64] ^= 1u8
+    let err_tag = try { let _ = frame_open(mut receiver, bad)?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_tag is NoiseErrorKind.DecryptFailed
+    assert receiver.recv_nonce() == 0u64
+    assert frame_open(mut receiver, frame)? == unhex("68656c6c6f")
+    assert receiver.recv_nonce() == 1u64
+    // Bad ciphertext never consumes a nonce.
+    let err_size = try { let _ = frame_decode(unhex("000002"))?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_size is NoiseErrorKind.Truncated
+
+    // Rekey limit enforced at the exact boundary.
+    let limit_sender = Transport.from_keys(key_a, key_b, MAX_REKEY_MESSAGES - 1u64, 0u64, true)?
+    let ok_last = limit_sender.encrypt(unhex("6c617374"))?
+    assert ok_last.len() > 0u64
+    let err_limit = try { let _ = limit_sender.encrypt(unhex("6166746572"))?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_limit is NoiseErrorKind.RekeyLimit
+}
+
+test "Noise constructor rejects bad key/prologue and failed state blocks transport" {
+    let k = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let err_k = try { let _ = Handshake.new(Role.Initiator, unhex("00"), k, [])?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_k is NoiseErrorKind.InvalidKeyLength
+    let big = Vec.filled(MAX_PROLOGUE_LEN + 1u64, 1u8)
+    let err_p = try { let _ = Handshake.new(Role.Initiator, k, k, big)?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_p is NoiseErrorKind.PrologueTooLong
+    let mut_h = Handshake.new(Role.Initiator, k, k, [])?
+    mut_h.fail()
+    assert mut_h.phase() is NoisePhase.Failed
+    let err_state = try { let _ = mut_h.write_message(unhex("00"))?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_state is NoiseErrorKind.InvalidState
+    let err_split = try { let _ = mut_h.into_transport()?; NoiseErrorKind.InvalidState } catch { e => e.kind }
+    assert err_split is NoiseErrorKind.InvalidState
+}
+
+priv fn expected_phase(p: NoisePhase, e: NoiseEvent) -> Option<NoisePhase> {
+    match p {
+        NoisePhase.Init => match e {
+            NoiseEvent.Msg1Written => .Some(NoisePhase.AwaitingResponse),
+            NoiseEvent.Msg1Read => .Some(NoisePhase.AwaitingResponse),
+            NoiseEvent.Fail => .Some(NoisePhase.Failed),
+            _ => .None,
+        },
+        NoisePhase.AwaitingResponse => match e {
+            NoiseEvent.Msg2Written => .Some(NoisePhase.AwaitingFinish),
+            NoiseEvent.Msg2Read => .Some(NoisePhase.AwaitingFinish),
+            NoiseEvent.Fail => .Some(NoisePhase.Failed),
+            _ => .None,
+        },
+        NoisePhase.AwaitingFinish => match e {
+            NoiseEvent.Msg3Written => .Some(NoisePhase.TransportReady),
+            NoiseEvent.Msg3Read => .Some(NoisePhase.TransportReady),
+            NoiseEvent.Fail => .Some(NoisePhase.Failed),
+            _ => .None,
+        },
+        NoisePhase.TransportReady => match e {
+            NoiseEvent.TransportFrame => .Some(NoisePhase.TransportReady),
+            NoiseEvent.Fail => .Some(NoisePhase.Failed),
+            _ => .None,
+        },
+        NoisePhase.Failed => match e {
+            NoiseEvent.Reset => .Some(NoisePhase.Init),
+            _ => .None,
+        },
+    }
+}
+
+test "Noise handshake contract covers all 45 state-event pairs against oracle" {
+    let phases = all_phases()
+    let events = all_events()
+    assert phases.len() == 5u64 && events.len() == 9u64
+    let seen_phases = 0u64
+    let valid = 0u64
+    let invalid = 0u64
+    for p in phases {
+        let dup = false
+        for q in all_phases() { if p == q { dup = true } }
+        assert dup
+        let _ = dup
+        for e in events {
+            let want = expected_phase(p, e)
+            match phase_step(p, e) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; invalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; valid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    let _ = seen_phases
+    assert phases.len() * events.len() == 45u64
+    assert valid == 12u64 && invalid == 33u64
+    assert phase_step(NoisePhase.Failed, NoiseEvent.Reset) is .Ok(NoisePhase.Init)
+    // Reachability of every phase from Init.
+    let a = match phase_step(NoisePhase.Init, NoiseEvent.Msg1Written) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }
+    let b = match phase_step(a, NoiseEvent.Msg2Read) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }
+    let c = match phase_step(b, NoiseEvent.Msg3Written) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }
+    assert c is NoisePhase.TransportReady
+    let f = match phase_step(c, NoiseEvent.Fail) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Init } }
+    assert f is NoisePhase.Failed
+    assert (match phase_step(f, NoiseEvent.Reset) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }) is NoisePhase.Init
+    let r1 = match phase_step(NoisePhase.Init, NoiseEvent.Msg1Read) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }
+    let r2 = match phase_step(r1, NoiseEvent.Msg2Written) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }
+    let r3 = match phase_step(r2, NoiseEvent.Msg3Read) { .Ok(v) => v, .Err(_) => { assert false; NoisePhase.Failed } }
+    assert r3 is NoisePhase.TransportReady
+}

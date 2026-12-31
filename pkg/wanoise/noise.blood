@@ -1,0 +1,430 @@
+/// Noise_XX_25519_AESGCM_SHA256 handshake and transport cipher.
+namespace wanoise
+
+pub const PROTOCOL_NAME: str = "Noise_XX_25519_AESGCM_SHA256"
+pub const PROTOCOL_NAME_PADDED: str = "Noise_XX_25519_AESGCM_SHA256\u{0}\u{0}\u{0}\u{0}"
+pub const WA_CONN_HEADER: [u8; 4] = [0x57u8, 0x41u8, 0x06u8, 0x03u8]
+pub const MAX_PROLOGUE_LEN: u64 = 1024u64
+pub const MAX_REKEY_MESSAGES: u64 = 42_949_672_960u64
+
+@derive(Copy, Eq, Show)
+pub enum NoiseErrorKind {
+    InvalidState,
+    InvalidKeyLength,
+    InvalidKey,
+    InvalidMessage,
+    DecryptFailed,
+    PrologueTooLong,
+    Truncated,
+    BadLength,
+    TrailingBytes,
+    FrameTooLarge,
+    RekeyLimit,
+}
+
+@derive(Copy, Eq, Show)
+pub struct NoiseError {
+    pub kind: NoiseErrorKind,
+}
+
+pub fn noise_error(kind: NoiseErrorKind) -> NoiseError {
+    NoiseError { kind }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Initiator,
+    Responder,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransportDirection {
+    Send,
+    Receive,
+}
+
+@derive(Copy)
+pub struct CipherState {
+    priv key: [u8; 32],
+    priv has_key: bool,
+    priv nonce: u64,
+}
+
+pub fn CipherState.no_key() -> CipherState {
+    CipherState { key: [0u8; 32], has_key: false, nonce: 0u64 }
+}
+
+pub fn CipherState.with_key(key: [u8; 32]) -> CipherState {
+    CipherState { key, has_key: true, nonce: 0u64 }
+}
+
+pub fn CipherState.reset_nonce(mut c: CipherState, nonce: u64) {
+    c.nonce = nonce
+}
+
+pub fn CipherState.nonce(c: CipherState) -> u64 { c.nonce }
+
+pub struct SymmetricState {
+    priv h: [u8; 32],
+    priv ck: [u8; 32],
+    priv cipher: CipherState,
+}
+
+pub struct Handshake {
+    priv role: Role,
+    priv phase: NoisePhase,
+    priv sym: SymmetricState,
+    priv local_static_priv: [u8; 32],
+    priv local_static_pub: [u8; 32],
+    priv local_ephemeral_priv: [u8; 32],
+    priv local_ephemeral_pub: [u8; 32],
+    priv remote_static: [u8; 32],
+    priv remote_ephemeral: [u8; 32],
+    priv has_remote_static: bool,
+    priv split_done: bool,
+}
+
+pub struct Transport {
+    priv send: CipherState,
+    priv recv: CipherState,
+    priv is_initiator: bool,
+}
+
+priv fn copy32(src: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = src[i] }
+    out
+}
+
+priv fn copy_str32(s: str) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = s.byte(i) }
+    out
+}
+
+priv fn sha256_2(a: [u8], b: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update(a)
+    h.update(b)
+    h.finish()
+}
+
+priv fn sha256_3(a: [u8], b: [u8], c: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update(a)
+    h.update(b)
+    h.update(c)
+    h.finish()
+}
+
+priv fn dh(private_key: [u8; 32], public_key: [u8; 32]) -> [u8; 32] fails { NoiseError } {
+    try {
+        wacrypto.x25519_shared(private_key, public_key)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail NoiseError { kind: NoiseErrorKind.InvalidKey } }
+    }
+}
+
+priv fn nonce_bytes(n: u64) -> [u8; 12] {
+    let out: [u8; 12] = [0u8; 12]
+    let v = n
+    let i = 11u64
+    while true {
+        out[i] = (v % 256u64).to_u8()
+        v = v / 256u64
+        if i == 0u64 { break }
+        i -= 1u64
+    }
+    out
+}
+
+priv fn cipher_encrypt(mut c: CipherState, aad: [u8], plaintext: [u8]) -> Vec<u8> fails { NoiseError } {
+    if !c.has_key { fail NoiseError { kind: NoiseErrorKind.InvalidState } }
+    if c.nonce >= MAX_REKEY_MESSAGES { fail NoiseError { kind: NoiseErrorKind.RekeyLimit } }
+    let nonce = nonce_bytes(c.nonce)
+    let out = std.bytes.Bytes.with_capacity(plaintext.len() + 16u64)
+    try {
+        std.crypto.aes_gcm_seal(c.key, nonce, aad, plaintext, mut out)?
+    } catch {
+        _ => { fail NoiseError { kind: NoiseErrorKind.DecryptFailed } }
+    }
+    c.nonce += 1u64
+    out.into_vec()
+}
+
+priv fn cipher_decrypt(mut c: CipherState, aad: [u8], ciphertext: [u8]) -> Vec<u8> fails { NoiseError } {
+    if !c.has_key { fail NoiseError { kind: NoiseErrorKind.InvalidState } }
+    if ciphertext.len() < 16u64 { fail NoiseError { kind: NoiseErrorKind.Truncated } }
+    if c.nonce >= MAX_REKEY_MESSAGES { fail NoiseError { kind: NoiseErrorKind.RekeyLimit } }
+    let nonce = nonce_bytes(c.nonce)
+    let out = std.bytes.Bytes.with_capacity(ciphertext.len() - 16u64)
+    try {
+        std.crypto.aes_gcm_open(c.key, nonce, aad, ciphertext, mut out)?
+    } catch {
+        _ => { fail NoiseError { kind: NoiseErrorKind.DecryptFailed } }
+    }
+    c.nonce += 1u64
+    out.into_vec()
+}
+
+priv fn sym_init() -> SymmetricState {
+    let h = copy_str32(PROTOCOL_NAME_PADDED)
+    let ck = copy_str32(PROTOCOL_NAME_PADDED)
+    SymmetricState { h, ck, cipher: CipherState.no_key() }
+}
+
+priv fn sym_mix_hash(mut s: SymmetricState, data: [u8]) {
+    s.h = sha256_2(s.h, data)
+}
+
+priv fn sym_mix_key(mut s: SymmetricState, ikm: [u8; 32]) fails { NoiseError } {
+    let okm = try {
+        wacrypto.hkdf_sha256(s.ck, ikm, [], 64u64)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail NoiseError { kind: NoiseErrorKind.InvalidState } }
+    }
+    s.ck = copy32(okm[0..32])
+    let k = copy32(okm[32..64])
+    s.cipher = CipherState.with_key(k)
+}
+
+priv fn sym_encrypt_and_hash(mut s: SymmetricState, plaintext: [u8]) -> Vec<u8> fails { NoiseError } {
+    if !s.cipher.has_key {
+        let ct: Vec<u8> = []
+        ct.push_bytes(plaintext)
+        s.h = sha256_2(s.h, ct)
+        return ct
+    }
+    let ct = cipher_encrypt(mut s.cipher, s.h, plaintext)?
+    s.h = sha256_2(s.h, ct)
+    ct
+}
+
+priv fn sym_decrypt_and_hash(mut s: SymmetricState, ciphertext: [u8]) -> Vec<u8> fails { NoiseError } {
+    if !s.cipher.has_key {
+        let pt: Vec<u8> = []
+        pt.push_bytes(ciphertext)
+        s.h = sha256_2(s.h, ciphertext)
+        return pt
+    }
+    let pt = cipher_decrypt(mut s.cipher, s.h, ciphertext)?
+    s.h = sha256_2(s.h, ciphertext)
+    pt
+}
+
+priv fn advance(mut h: Handshake, event: NoiseEvent) fails { NoiseError } {
+    match phase_step(h.phase, event) {
+        .Ok(next) => { h.phase = next }
+        .Err(_) => { fail NoiseError { kind: NoiseErrorKind.InvalidState } }
+    }
+}
+
+pub fn Handshake.new(role: Role, static_private: [u8], ephemeral_private: [u8], prologue: [u8]) -> Handshake fails { NoiseError } {
+    if static_private.len() != 32u64 || ephemeral_private.len() != 32u64 {
+        fail NoiseError { kind: NoiseErrorKind.InvalidKeyLength }
+    }
+    if prologue.len() > MAX_PROLOGUE_LEN { fail NoiseError { kind: NoiseErrorKind.PrologueTooLong } }
+    let sp = copy32(static_private)
+    let ep = copy32(ephemeral_private)
+    let spub = std.crypto.x25519_public(sp)
+    let epub = std.crypto.x25519_public(ep)
+    let sym = sym_init()
+    if prologue.len() > 0u64 { sym_mix_hash(mut sym, prologue) }
+    Handshake {
+        role,
+        phase: NoisePhase.Init,
+        sym,
+        local_static_priv: sp,
+        local_static_pub: spub,
+        local_ephemeral_priv: ep,
+        local_ephemeral_pub: epub,
+        remote_static: [0u8; 32],
+        remote_ephemeral: [0u8; 32],
+        has_remote_static: false,
+        split_done: false,
+    }
+}
+
+pub fn Handshake.phase(h: Handshake) -> NoisePhase { h.phase }
+pub fn Handshake.handshake_hash(h: Handshake) -> [u8; 32] { h.sym.h }
+pub fn Handshake.role(h: Handshake) -> Role { h.role }
+
+pub fn Handshake.remote_static(h: Handshake) -> Option<[u8; 32]> {
+    if h.has_remote_static { .Some(h.remote_static) } else { .None }
+}
+
+pub fn Handshake.fail(mut h: Handshake) {
+    if !(h.phase is NoisePhase.Failed) { h.phase = NoisePhase.Failed }
+}
+
+pub fn Handshake.write_message(mut h: Handshake, payload: [u8]) -> Vec<u8> fails { NoiseError } {
+    match h.role {
+        Role.Initiator => {
+            if h.phase is NoisePhase.Init {
+                let out: Vec<u8> = []
+                out.push_bytes(h.local_ephemeral_pub)
+                sym_mix_hash(mut h.sym, h.local_ephemeral_pub)
+                let ct = sym_encrypt_and_hash(mut h.sym, payload)?
+                out.push_bytes(ct)
+                advance(mut h, NoiseEvent.Msg1Written)?
+                out
+            } else if h.phase is NoisePhase.AwaitingFinish {
+                let out: Vec<u8> = []
+                let enc_s = sym_encrypt_and_hash(mut h.sym, h.local_static_pub)?
+                out.push_bytes(enc_s)
+                let se = dh(h.local_static_priv, h.remote_ephemeral)?
+                sym_mix_key(mut h.sym, se)?
+                let ct = sym_encrypt_and_hash(mut h.sym, payload)?
+                out.push_bytes(ct)
+                advance(mut h, NoiseEvent.Msg3Written)?
+                out
+            } else {
+                h.phase = NoisePhase.Failed
+                fail NoiseError { kind: NoiseErrorKind.InvalidState }
+            }
+        },
+        Role.Responder => {
+            if h.phase is NoisePhase.AwaitingResponse {
+                let out: Vec<u8> = []
+                out.push_bytes(h.local_ephemeral_pub)
+                sym_mix_hash(mut h.sym, h.local_ephemeral_pub)
+                let ee = dh(h.local_ephemeral_priv, h.remote_ephemeral)?
+                sym_mix_key(mut h.sym, ee)?
+                let enc_s = sym_encrypt_and_hash(mut h.sym, h.local_static_pub)?
+                out.push_bytes(enc_s)
+                let es = dh(h.local_static_priv, h.remote_ephemeral)?
+                sym_mix_key(mut h.sym, es)?
+                let ct = sym_encrypt_and_hash(mut h.sym, payload)?
+                out.push_bytes(ct)
+                advance(mut h, NoiseEvent.Msg2Written)?
+                out
+            } else {
+                h.phase = NoisePhase.Failed
+                fail NoiseError { kind: NoiseErrorKind.InvalidState }
+            }
+        },
+    }
+}
+
+pub fn Handshake.read_message(mut h: Handshake, message: [u8]) -> Vec<u8> fails { NoiseError } {
+    match h.role {
+        Role.Responder => {
+            if h.phase is NoisePhase.Init {
+                if message.len() < 32u64 { h.phase = NoisePhase.Failed; fail NoiseError { kind: NoiseErrorKind.Truncated } }
+                h.remote_ephemeral = copy32(message[0..32])
+                sym_mix_hash(mut h.sym, h.remote_ephemeral)
+                let pt = try {
+                    sym_decrypt_and_hash(mut h.sym, message[32..message.len()])?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                advance(mut h, NoiseEvent.Msg1Read)?
+                pt
+            } else if h.phase is NoisePhase.AwaitingFinish {
+                if message.len() < 48u64 { h.phase = NoisePhase.Failed; fail NoiseError { kind: NoiseErrorKind.Truncated } }
+                let static_pt = try {
+                    sym_decrypt_and_hash(mut h.sym, message[0..48])?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                if static_pt.len() != 32u64 { h.phase = NoisePhase.Failed; fail NoiseError { kind: NoiseErrorKind.InvalidMessage } }
+                h.remote_static = copy32(static_pt)
+                h.has_remote_static = true
+                let se = try {
+                    dh(h.local_ephemeral_priv, h.remote_static)?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                sym_mix_key(mut h.sym, se)?
+                let pt = try {
+                    sym_decrypt_and_hash(mut h.sym, message[48..message.len()])?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                advance(mut h, NoiseEvent.Msg3Read)?
+                pt
+            } else {
+                h.phase = NoisePhase.Failed
+                fail NoiseError { kind: NoiseErrorKind.InvalidState }
+            }
+        },
+        Role.Initiator => {
+            if h.phase is NoisePhase.AwaitingResponse {
+                if message.len() < 80u64 { h.phase = NoisePhase.Failed; fail NoiseError { kind: NoiseErrorKind.Truncated } }
+                h.remote_ephemeral = copy32(message[0..32])
+                sym_mix_hash(mut h.sym, h.remote_ephemeral)
+                let ee = try {
+                    dh(h.local_ephemeral_priv, h.remote_ephemeral)?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                sym_mix_key(mut h.sym, ee)?
+                let static_pt = try {
+                    sym_decrypt_and_hash(mut h.sym, message[32..80])?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                if static_pt.len() != 32u64 { h.phase = NoisePhase.Failed; fail NoiseError { kind: NoiseErrorKind.InvalidMessage } }
+                h.remote_static = copy32(static_pt)
+                h.has_remote_static = true
+                let es = try {
+                    dh(h.local_ephemeral_priv, h.remote_static)?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                sym_mix_key(mut h.sym, es)?
+                let pt = try {
+                    sym_decrypt_and_hash(mut h.sym, message[80..message.len()])?
+                } catch {
+                    e => { h.phase = NoisePhase.Failed; fail e }
+                }
+                advance(mut h, NoiseEvent.Msg2Read)?
+                pt
+            } else {
+                h.phase = NoisePhase.Failed
+                fail NoiseError { kind: NoiseErrorKind.InvalidState }
+            }
+        },
+    }
+}
+
+/// Split into transport cipher states after the handshake; initiator sends with HKDF output 1.
+pub fn Handshake.into_transport(mut h: Handshake) -> Transport fails { NoiseError } {
+    if !(h.phase is NoisePhase.TransportReady) || h.split_done {
+        fail NoiseError { kind: NoiseErrorKind.InvalidState }
+    }
+    let okm = try {
+        wacrypto.hkdf_sha256(h.sym.ck, [], [], 64u64)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail NoiseError { kind: NoiseErrorKind.InvalidState } }
+    }
+    let k1 = copy32(okm[0..32])
+    let k2 = copy32(okm[32..64])
+    h.split_done = true
+    match h.role {
+        Role.Initiator => Transport { send: CipherState.with_key(k1), recv: CipherState.with_key(k2), is_initiator: true },
+        Role.Responder => Transport { send: CipherState.with_key(k2), recv: CipherState.with_key(k1), is_initiator: false },
+    }
+}
+
+pub fn Transport.encrypt(mut t: Transport, plaintext: [u8]) -> Vec<u8> fails { NoiseError } {
+    cipher_encrypt(mut t.send, [], plaintext)?
+}
+
+pub fn Transport.decrypt(mut t: Transport, ciphertext: [u8]) -> Vec<u8> fails { NoiseError } {
+    cipher_decrypt(mut t.recv, [], ciphertext)?
+}
+
+pub fn Transport.send_nonce(t: Transport) -> u64 { t.send.nonce }
+pub fn Transport.recv_nonce(t: Transport) -> u64 { t.recv.nonce }
+pub fn Transport.is_initiator(t: Transport) -> bool { t.is_initiator }
+
+/// Construct a transport from raw directional keys (used by store resume and limit tests).
+pub fn Transport.from_keys(send_key: [u8], recv_key: [u8], send_nonce: u64, recv_nonce: u64, is_initiator: bool) -> Transport fails { NoiseError } {
+    if send_key.len() != 32u64 || recv_key.len() != 32u64 { fail NoiseError { kind: NoiseErrorKind.InvalidKeyLength } }
+    let s = CipherState.with_key(copy32(send_key))
+    let r = CipherState.with_key(copy32(recv_key))
+    s.reset_nonce(send_nonce)
+    r.reset_nonce(recv_nonce)
+    Transport { send: s, recv: r, is_initiator }
+}

@@ -46,6 +46,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | M1 | workspace split + WABinary codec + contracts | opencode-go/deepseek-v4.1-flash | 457 | 17/17 | 0 | 36943413 | 0.00 |
 | M2 | waproto wire subset + typed MVP schemas + contracts | opencode-go/deepseek-v4.1-flash | 268 | 28/28 | 0 | 50339668 | 0.00 |
 | UI | native UI library + four themes + deterministic demo + captures/benchmark | opencode-go/deepseek-v4.1-flash | — | 49/49 | 0 | — | — |
+| M3 | wacrypto AES-256-CBC/HMAC/XEdDSA + wanoise Noise XX + vectors | opencode-go/deepseek-v4.1-flash | — | 58/58 | 0 | — | — |
 
 ## Files
 
