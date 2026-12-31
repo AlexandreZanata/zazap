@@ -1,0 +1,53 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Clang and Blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+          curl -fsSL https://blood-lang.org/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Verify
+        run: |
+          blood --version
+          blood check
+          blood test
+          blood lint
+
+      - name: Build release binary and smoke test
+        run: |
+          blood build --release -o ./zazap
+          ./zazap
+
+      - name: Checksum and package
+        run: |
+          mkdir -p dist
+          cp ./zazap dist/zazap-linux-x86_64
+          (cd dist && sha256sum zazap-linux-x86_64 > zazap-linux-x86_64.sha256)
+          ls -lh dist
+          cat dist/zazap-linux-x86_64.sha256
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3.1.1
+        with:
+          files: |
+            dist/zazap-linux-x86_64
+            dist/zazap-linux-x86_64.sha256
+          generate_release_notes: true

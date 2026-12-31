@@ -41,6 +41,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 
 ## Files
 
+- `bench/results/` — benchmark raw JSON (WhatSie baseline + future Zazap runs; see `docs/BENCHMARK.md`); separate from per-session telemetry.
 - `metrics/schema.json` — machine-readable schema.
 - `metrics/telemetry.jsonl` — official entries (starts empty at M0; first entry in M1).
 - `metrics/README.md` — this document + per-milestone summary table (updated from JSONL).

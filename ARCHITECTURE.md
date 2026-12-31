@@ -10,10 +10,11 @@ Status: **closed for MVP** (Phase 0). Changes require an ADR-style note in the c
 2. Offline-first validation: every codec, crypto primitive, handshake and state transition is testable deterministically without network or a real phone.
 3. Fast, measurable iteration with Blood and `blood-mcp` (check/test/lint/verify loop, exact API lookup, telemetry).
 4. Open source (MIT), minimal host capabilities, no secrets in the repository, no code copied from non-license-compatible sources.
+5. Beat the installed **WhatSie 6.1.1** (Flatpak/QtWebEngine) baseline in loading speed, peak/steady memory, CPU, process count and install footprint — measured with the same reproducible protocol (`docs/BENCHMARK.md`). Rust-grade engineering and fast deployment are binding architectural concerns (§8–§9).
 
-**Non-goals (post-MVP)**
+**Post-MVP (full catalog, built incrementally)**
 
-Groups, media upload/download, stickers, presence/last-seen, status/stories, calls, newsletters, communities, WhatsApp Business Cloud API, multi-account, TUI, push notifications, Windows/macOS specific UX. Live sending is limited to the owner's own test account and must be opt-in (`ZA_LIVE=1`).
+The complete WhatsApp Web feature inventory (chats, groups, media, status, channels/newsletters, communities, calls, business tools, desktop UX, protocol sync, settings) is catalogued in [`docs/RECON.md`](docs/RECON.md) and scheduled as phases **M7–M13** after the MVP. Nothing from the catalog is silently dropped; items that WhatsApp itself does not support on linked devices are marked `N/A` with the reason. WhatsApp Business Cloud API (different protocol) remains out of scope. Live sending is limited to the owner's own test account and must be opt-in (`ZA_LIVE=1`).
 
 ## 2. Layered architecture
 
@@ -180,3 +181,25 @@ Rules: secrets never appear in logs, error messages, metrics or commits; store e
 ## 7. Phase 0 scaffold note
 
 Phase 0 is intentionally a single root package (`package.blood` + `main.blood` + `tests.blood`) so `blood check/test/lint` and the `blood-mcp` integration test work immediately. M1 converts it to the `workspace.blood` layout above without changing the architecture contract.
+
+## 8. Rust-grade engineering practices in Blood
+
+Blood already provides ownership/borrowing, explicit effects and typed failures; Zazap applies the engineering discipline of high-quality Rust crates on top of it:
+
+1. **Make illegal states unrepresentable.** Model protocol states, frames, content types and client states with dedicated structs/enums and newtypes (no stringly-typed protocol fields). Parse, don't validate: decode bytes once into typed values at boundaries. Use exhaustive `match` and pattern guards; no catch-all that hides new variants.
+2. **Ownership and borrowing are design tools.** Parameters borrow by default; mutation is explicit (`mut x`) and moves explicit (`move x`). Prefer borrowed views (`[u8]`, `str`) in parsing/crypto APIs; clone only when ownership must cross a boundary and measure it. No clone ladders: refactor lifetimes/ownership first. `std.mem.take/replace` for state swaps; `defer`/`errdefer` for cleanup.
+3. **Errors are part of the API.** Every fallible function declares `fails { ... }` with concrete enums; use `?`/`??`; never panic/`unwrap` in library/protocol paths (only `assert` invariants in tests/preconditions with proof). Malformed input returns typed errors; errors never include key material or message contents. Fail closed.
+4. **Small, focused crates/modules with minimal APIs.** One responsibility per package (`wabinary`, `waproto`, ...). Traits only at real boundaries (`Transport`, `SessionStore`), not speculative abstractions; generics only where they remove real duplication. Keep `pub` deliberate and documented; YAGNI.
+5. **Safety and determinism.** No `.Net`/`std.Unsafe`/FFI in core packages; least-privilege `caps`; constant-time `ct_eq` for MACs/secrets; explicit bounds/size limits before allocation; deterministic RNG/time injection in protocol code; forbid panics from untrusted bytes; test empty/huge/truncated/malformed inputs.
+6. **Performance is measured, never guessed.** Avoid hidden allocations/copies and unnecessary clones; use views/bounded buffers; keep hot paths linear; no premature optimization. Each optimization needs a benchmark or profile before/after; compare against the WhatSie baseline protocol (`docs/BENCHMARK.md`) and keep regression data in `bench/results/`.
+7. **Tests and lints are gates.** Unit/vector/round-trip/malformed tests for every protocol change; golden vectors carry provenance; no skipped tests without documented reason. Zero `blood lint` findings acts as the clippy gate; `blood check`/`blood test`/`blood lint` are part of the build contract.
+8. **Dependencies and toolchain discipline.** Prefer stdlib/first-party Blood packages; every dependency needs justification, minimal capabilities and lockfile pinning (`package.lock`); CI pins the tested Blood version; semantic versioning, changelog entries and docs for public behavior.
+
+## 9. Fast deployment
+
+1. **Single native binary, zero runtime dependencies.** Zazap ships as a self-contained Linux x86_64 binary (no Flatpak/Electron/Qt/WebEngine/Node runtime). Additional platforms/architectures come after Linux x86_64. Optional dictionaries/assets are separate opt-in files, never required to launch.
+2. **Local loop budgets (to validate from M1):** `blood check` < 5 s, offline `blood test` < 30 s, `blood build --release` < 60 s on the reference machine; the release binary target is **< 20 MiB** (stretch < 10 MiB). Budgets are measured and reported, not assumed.
+3. **Reproducible CI/CD.** `ci.yml` runs check/test/lint on every push/PR. `release.yml` runs on `v*` tags: installs Clang+Blood (exact toolchain pin restored in M1 with `package.lock`/manifest), runs check/test/lint, builds `blood build --release -o zazap`, smokes the binary, writes SHA-256 checksums, and publishes artifacts to the GitHub Release.
+4. **Fast install and rollback.** Users install by downloading one binary + checksum (`chmod +x`), verify SHA-256, run `zazap`. Every release keeps the previous artifact/tag for rollback. No auto-update daemon in the MVP; update checks are explicit.
+5. **Release gate:** zero check diagnostics, all tests passing, zero lint findings, benchmark run (3+ runs) compared with `docs/BENCHMARK.md`, telemetry entry for the session, changelog/version bumped, no secrets in `git status`/artifacts. Missing the gate blocks release.
+6. **Runtime minimalism:** no network calls except WhatsApp endpoints (or configured proxy), no telemetry uploads, no background services beyond the client process; startup path avoids disk/network work before the first interactive frame; DB/cache work is lazy and bounded.

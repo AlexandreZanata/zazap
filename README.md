@@ -5,8 +5,10 @@
 > Status: **Phase 0 — architecture and rules closed, implementation not started.**
 > Resource accounting starts at **M1** (see [metrics/README.md](metrics/README.md)).
 
-- Architecture: [ARCHITECTURE.md](ARCHITECTURE.md)
+- Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
 - Engineering and safety rules: [RULES.md](RULES.md)
+- Full WhatsApp Web feature reconnaissance: [docs/RECON.md](docs/RECON.md)
+- WhatSie 6.1.1 benchmark baseline: [docs/BENCHMARK.md](docs/BENCHMARK.md)
 - Agent/contributor workflow: [AGENTS.md](AGENTS.md)
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
 - License: [MIT](LICENSE)
@@ -44,8 +46,13 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 | **M4** | `wasignal` + `wastore` | Double Ratchet vectors; SQLite schema/migration tests; no key leaks |
 | **M5** | `watransport` + pairing/login + CLI `login`/`status` | Mock-transport state-machine tests; live smoke gated by `ZA_LIVE=1` with own number |
 | **M6** | 1:1 text send/receive, receipts, `watch`, reconnect | Offline tests + minimal live smoke; performance/telemetry report |
+| **M7–M13** | Groups, media, status/channels/communities, calls, business, desktop UX (WhatSie parity), hardening/packaging | Feature-by-feature against the master catalog in [docs/RECON.md](docs/RECON.md) |
 
-Groups, media, stickers, presence and TUI are explicitly post-MVP.
+The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [docs/RECON.md](docs/RECON.md); nothing is dropped, features are implemented incrementally with `todo → verify → done` status.
+
+## Baseline: WhatSie 6.1.1 (case-study comparison)
+
+The installed **WhatSie 6.1.1** Flatpak is the comparison baseline (loading speed, peak/steady RSS·PSS, CPU, process count, disk). Measured baseline on this machine: **peak RSS 1812.7 MiB median (range 1483.5–1830.6)**, **peak PSS 1445.8 MiB**, **9 processes**, **16.51 CPU-s over 30 s**, **1345.3 MiB app+runtime** — see [docs/BENCHMARK.md](docs/BENCHMARK.md), script `bench/whatsie_baseline.py`, raw JSON `bench/results/whatsie_6.1.1_installed.json`.
 
 ## Quick start (Blood)
 

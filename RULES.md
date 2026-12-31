@@ -75,3 +75,16 @@ A change is done only when:
 ## R10 — Language
 
 - Repository code, docs, commit messages and issues are in English. Conversation with the owner may be in Portuguese.
+
+## R11 — Rust-grade engineering and baseline measurements
+
+- Apply the practices in ARCHITECTURE.md §8: make illegal states unrepresentable, parse-don't-validate, borrowed views over copies, explicit typed errors, no panics in protocol/library paths, no speculative abstractions, minimal `pub`, constant-time secret comparisons, deterministic tests.
+- **WhatSie 6.1.1 (installed Flatpak) is the official case-study baseline** for loading speed, peak/steady memory, CPU, process count and install footprint. Protocol and results: `docs/BENCHMARK.md`; script: `bench/whatsie_baseline.py`.
+- Performance claims require measurement: at least 3 runs, same machine/session recorded (OS, kernel, CPU, RAM, Wayland/X11), median and range reported, raw JSON saved under `bench/results/`. Never compare cold vs warm or fresh-profile vs existing-profile asymmetrically. Report missed targets honestly.
+
+## R12 — Fast deployment
+
+- Ship a single native binary per platform with no runtime dependencies (no Flatpak/Electron/Qt/WebEngine/Node). Linux x86_64 first.
+- Release gate (all required): `blood_verify` green (0 lint), benchmark run recorded, release build succeeds, smoke test passes, SHA-256 generated, version/changelog updated, no secrets in artifacts, MCP validation passes.
+- CI (`ci.yml`) must stay green on every push/PR; release (`release.yml`) is tag-driven, reproducible, and `package.lock` pins dependencies (exact Blood toolchain pin lands in M1). Keep build/test/release inside the budgets in ARCHITECTURE.md §9; if a budget is exceeded, measure and report it instead of hiding it.
+- No telemetry upload, no background services, no network calls other than WhatsApp endpoints or the user's configured proxy; update checks are explicit, never an auto-update daemon in the MVP.

@@ -1,6 +1,6 @@
 # Zazap agent instructions
 
-Read `README.md`, `ARCHITECTURE.md` and `RULES.md` before coding. Architecture and rules are closed for the MVP.
+Read `README.md`, `ARCHITECTURE.md`, `RULES.md` and `docs/RECON.md` before coding. Architecture and rules are closed for the MVP; `docs/RECON.md` is the master feature catalog (`todo → verify → done`), and `docs/BENCHMARK.md` defines the WhatSie 6.1.1 baseline protocol/targets.
 
 ## Tooling
 
@@ -19,6 +19,8 @@ Read `README.md`, `ARCHITECTURE.md` and `RULES.md` before coding. Architecture a
 4. Update docs if behavior/flow changes.
 5. Starting at M1, append a telemetry entry to `metrics/telemetry.jsonl` (schema in `metrics/README.md`) using measured values only; M0 is baseline and not counted.
 6. Commit with conventional commits. Never commit secrets, DBs, `.env`, keys or QR payloads.
+7. Map each implemented feature to its ID in `docs/RECON.md` and update its status. Measure performance against `docs/BENCHMARK.md` (3+ runs, raw JSON in `bench/results/`); never claim performance without measurements.
+8. Fast deployment: keep the release binary single/no runtime deps; release gate in `RULES.md` R12 and `ARCHITECTURE.md` §9.
 
 ## Non-negotiables
 
