@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v5, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v6, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 5u32
+        assert Store.schema_version(mut mut_v1)? == 6u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 
@@ -166,7 +166,7 @@ test "M7 store CRUD: groups/members, sender keys, app state, chats and history s
         let path = std.path.join(td.path(), "m7.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 5u32
+        assert Store.schema_version(mut store)? == 6u32
         Store.upsert_group(mut store, GroupRecord {
             jid: "120363000000000001@g.us",
             subject: "Grupo Teste",
@@ -252,7 +252,7 @@ test "M8 store media records: CRUD, status updates, list ordering and wipe" {
         let path = std.path.join(td.path(), "m8.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 5u32
+        assert Store.schema_version(mut store)? == 6u32
         let rec = MediaRecord {
             id: "abc123", chat: "chat1", kind: "image", mime: "image/jpeg", filename: "foto.jpg",
             caption: "oi", file_size: 100u64, encrypted_size: 138u64,
@@ -297,5 +297,69 @@ test "M8 store media records: CRUD, status updates, list ordering and wipe" {
         assert Store.count_media(mut store)? == 1u64
         Store.wipe_account(mut store)?
         assert Store.count_media(mut store)? == 0u64
+    }
+}
+
+test "M9 store social tables: statuses/views, channels/updates/reactions, communities and view events" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_m9_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "m9.db")
+        let store = Store.open(path)?
+        defer Store.close(move store)
+        assert Store.schema_version(mut store)? == 6u32
+        let st = StatusPost {
+            id: "status_1", owner_jid: "alice@s.whatsapp.net", kind: "text", text: "oi", media_id: "",
+            created_at: 100i64, expires_at: 200i64, audience: "contacts", muted: false, kept: false, deleted: false,
+        }
+        Store.upsert_status(mut store, st)?
+        Store.upsert_status_view(mut store, StatusView { status_id: "status_1", viewer_jid: "bob@s.whatsapp.net", viewed_at: 110i64, reaction: "❤", reply_text: "" })? 
+        assert Store.list_statuses(mut store)?.len() == 1u64
+        assert Store.load_status(mut store, "status_1")? is .Some(_)
+        assert Store.load_status_view(mut store, "status_1", "bob@s.whatsapp.net")? is .Some(_)
+        assert Store.list_status_views(mut store, "status_1")?.len() == 1u64
+        Store.update_status_flags(mut store, StatusFlagsUpdate { id: "status_1", audience: "selected", muted: true, kept: true, deleted: false, expires_at: 300i64 })? 
+        match Store.load_status(mut store, "status_1")? {
+            .Some(s) => assert s.kept && s.muted && s.audience == "selected" && s.expires_at == 300i64,
+            .None => assert false,
+        }
+        let ch = ChannelRecord { jid: "120363000000000001@newsletter", name: "C", description: "d", verified: true, followers: 1u64, following: false, muted: false, created_at: 1i64, updated_at: 1i64 }
+        Store.upsert_channel(mut store, ch)? 
+        assert Store.load_channel(mut store, "120363000000000001@newsletter")? is .Some(_)
+        assert Store.list_channels(mut store)?.len() == 1u64
+        Store.update_channel_flags(mut store, ChannelFlagsUpdate { jid: "120363000000000001@newsletter", followers: 2u64, following: true, muted: true, updated_at: 2i64 })? 
+        let upd = ChannelUpdateRecord { id: "upd_1", channel_jid: "120363000000000001@newsletter", text: "post", media_id: "", created_at: 3i64, deleted: false }
+        Store.upsert_channel_update(mut store, upd)? 
+        assert Store.load_channel_update(mut store, "upd_1")? is .Some(_)
+        assert Store.list_channel_updates(mut store, "120363000000000001@newsletter")?.len() == 1u64
+        assert Store.set_channel_update_deleted(mut store, "upd_1", true)? 
+        Store.put_channel_reaction(mut store, ChannelReactionRecord { update_id: "upd_1", actor_jid: "bob@s.whatsapp.net", emoji: "👍", updated_at: 4i64 })? 
+        assert Store.load_channel_reaction(mut store, "upd_1", "bob@s.whatsapp.net")? is .Some(_)
+        assert Store.list_channel_reactions(mut store, "upd_1")?.len() == 1u64
+
+        let jid = "120363000000000009@community"
+        Store.upsert_community(mut store, CommunityRecord { jid: jid.clone(), name: "Cm", description: "d", announcement_group_jid: "1@g.us", created_at: 1i64, updated_at: 1i64 })? 
+        Store.upsert_community_member(mut store, CommunityMemberRecord { community_jid: jid.clone(), member_jid: "alice@s.whatsapp.net", role: "owner" })? 
+        Store.add_community_subgroup(mut store, jid, "1@g.us")? 
+        assert Store.load_community(mut store, jid)? is .Some(_)
+        assert Store.list_communities(mut store)?.len() == 1u64
+        assert Store.load_community_member(mut store, jid, "alice@s.whatsapp.net")? is .Some(_)
+        assert Store.list_community_members(mut store, jid)?.len() == 1u64
+        assert Store.list_community_subgroups(mut store, jid)?.len() == 1u64
+        assert Store.remove_community_subgroup(mut store, jid, "1@g.us")? 
+        assert !Store.remove_community_subgroup(mut store, jid, "missing@g.us")? 
+        assert Store.remove_community_member(mut store, jid, "alice@s.whatsapp.net")? 
+
+        let ev_id = Store.upsert_view_event(mut store, ViewEventRecord { id: 0u64, target_kind: "status", target_id: "status_1", viewer_jid: "bob@s.whatsapp.net", event_kind: "view", payload: "", created_at: 10i64 })? 
+        let ev_id2 = Store.upsert_view_event(mut store, ViewEventRecord { id: 0u64, target_kind: "status", target_id: "status_1", viewer_jid: "bob@s.whatsapp.net", event_kind: "view", payload: "", created_at: 20i64 })? 
+        assert ev_id == ev_id2
+        assert Store.count_view_events(mut store)? == 1u64
+        assert Store.list_view_events(mut store, "status", "status_1")?.len() == 1u64
+        assert Store.delete_community(mut store, jid)? 
+        assert Store.load_community(mut store, jid)? is .None
+        Store.wipe_account(mut store)? 
+        assert Store.list_statuses(mut store)?.len() == 0u64
+        assert Store.list_channels(mut store)?.len() == 0u64
+        assert Store.count_view_events(mut store)? == 0u64
     }
 }

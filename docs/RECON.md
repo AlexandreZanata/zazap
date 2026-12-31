@@ -192,13 +192,13 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | GROUP-15 | Groups in common | Yes | M7 | todo |
 | GROUP-16 | Group mentions/replies/reactions | Yes | M7 | todo |
 | GROUP-17 | Group polls/events | Yes | M9 | todo |
-| GROUP-18 | Community: create/manage/join/leave | Yes | M9 | todo |
-| GROUP-19 | Community announcement group | Yes | M9 | todo |
-| GROUP-20 | Community subgroups: add existing/create | Yes | M9 | todo |
-| GROUP-21 | Community members/admins list | Yes | M9 | todo |
+| GROUP-18 | Community: create/manage/join/leave | Yes | M9 | verify — local create/edit/member roles/join/leave/delete core; live pending #9 |
+| GROUP-19 | Community announcement group | Yes | M9 | verify — local announcement group association + node; live pending #9 |
+| GROUP-20 | Community subgroups: add existing/create | Yes | M9 | verify — local add/remove/list existing groups (max 50); creating new subgroups pending |
+| GROUP-21 | Community members/admins list | Yes | M9 | verify — local owner/admin/member role store + listing; live pending |
 | GROUP-22 | Community invite links | Yes | M9 | todo |
 | GROUP-23 | Group audio/video calls (up to 32) | Yes (rollout) | M10 | todo |
-| GROUP-24 | Community info/icon/description | Yes | M9 | todo |
+| GROUP-24 | Community info/icon/description | Yes | M9 | verify — local name/description metadata + edit; icon/media pending |
 | GROUP-25 | Group join request notifications | Yes | M7 | todo |
 | GROUP-26 | Group membership app-state sync | Yes | M4/M7 | verify — local group metadata/membership + app-state core; live server sync pending #9 |
 | GROUP-27 | Broadcast lists | No (linked devices unsupported) | N/A | n/a |
@@ -207,30 +207,30 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| STATUS-01 | View status updates from contacts | Yes | M9 | todo |
-| STATUS-02 | Mark status as viewed / viewer list | Yes | M9 | todo |
-| STATUS-03 | Post text/photo/video status | Yes (verify on account) | M9 | verify |
-| STATUS-04 | Delete own status | Yes (verify on account) | M9 | verify |
-| STATUS-05 | Reply to status / react to status | Yes (verify) | M9 | verify |
-| STATUS-06 | Status privacy/audience settings | Verify | M9 | verify |
-| STATUS-07 | Mute status notifications / unseen ring | Verify | M9 | verify |
+| STATUS-01 | View status updates from contacts | Yes | M9 | verify — local feed/TTL/kept/delete/views core; live pending #9 |
+| STATUS-02 | Mark status as viewed / viewer list | Yes | M9 | verify — local views, viewer list owner check, dedup view events implemented |
+| STATUS-03 | Post text/photo/video status | Yes (verify on account) | M9 | verify — local text/image/video metadata validation+post; live media upload pending |
+| STATUS-04 | Delete own status | Yes (verify on account) | M9 | verify — local owner soft-delete implemented |
+| STATUS-05 | Reply to status / react to status | Yes (verify) | M9 | verify — local reactions/replies stored per viewer + view events |
+| STATUS-06 | Status privacy/audience settings | Verify | M9 | verify — local audience validation/flag persisted; live enforcement pending |
+| STATUS-07 | Mute status notifications / unseen ring | Verify | M9 | verify — local muted flag persisted; UI/unseen ring pending |
 | STATUS-08 | Status mentions/links/formatting | Verify | M9 | verify |
-| STATUS-09 | Status archive/kept | Verify | M9 | verify |
+| STATUS-09 | Status archive/kept | Verify | M9 | verify — local kept flag preserves status and blocks post-expiry keep; live pending |
 
 ### CHANNEL — Channels (Newsletters)
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| CHANNEL-01 | Channels list / followed channels | Yes | M9 | todo |
+| CHANNEL-01 | Channels list / followed channels | Yes | M9 | verify — local list + following filter; live sync pending |
 | CHANNEL-02 | Channels directory: search, categories, region, popular/new | Yes | M9 | todo |
-| CHANNEL-03 | Channel preview before follow | Yes | M9 | todo |
-| CHANNEL-04 | Follow/unfollow channel | Yes | M9 | todo |
-| CHANNEL-05 | Channel update feed (text/media/links) | Yes | M9 | todo |
-| CHANNEL-06 | Channel info (description, verified badge, followers) | Yes | M9 | todo |
-| CHANNEL-07 | Channel notifications on/off / mute | Yes | M9 | todo |
-| CHANNEL-08 | React to channel updates | Yes | M9 | todo |
+| CHANNEL-03 | Channel preview before follow | Yes | M9 | verify — local metadata load/preview state contract; UI preview pending |
+| CHANNEL-04 | Follow/unfollow channel | Yes | M9 | verify — local follow/unfollow + follower count + contract implemented |
+| CHANNEL-05 | Channel update feed (text/media/links) | Yes | M9 | verify — local update post/feed/delete with text/media_id; live pending |
+| CHANNEL-06 | Channel info (description, verified badge, followers) | Yes | M9 | verify — local metadata + WABinary node implemented |
+| CHANNEL-07 | Channel notifications on/off / mute | Yes | M9 | verify — local muted flag via follow spec; live notifications pending |
+| CHANNEL-08 | React to channel updates | Yes | M9 | verify — local reactions + view events implemented; live pending |
 | CHANNEL-09 | Forward/share channel updates | Yes | M9 | todo |
-| CHANNEL-10 | Create/manage own channel | Yes (rollout/verify) | M9 | verify |
+| CHANNEL-10 | Create/manage own channel | Yes (rollout/verify) | M9 | verify — local create/channel metadata + update post/delete core; live pending |
 | CHANNEL-11 | Channel links deep-link handling | Yes | M9/M12 | todo |
 | CHANNEL-12 | Channel admin posts/edits? | Verify | M9 | verify |
 
@@ -345,7 +345,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | todo |
 | NET-11 | Media upload/download/CDN endpoints | Yes | M8 | verify — local mock CDN upload/download manager + descriptors; live endpoints pending #9 |
 | NET-12 | Call signaling and WebRTC transport | Yes | M10 | todo |
-| NET-13 | Status/Channels/Communities/Newsletter sync | Yes | M9 | todo |
+| NET-13 | Status/Channels/Communities/Newsletter sync | Yes | M9 | verify — local schema v6/store/view-event core; live server sync pending #9 |
 | NET-14 | Prekey management, device identity, registration | Yes | M4/M5 | todo |
 | NET-15 | App state recovery after reinstall | Yes | M7 | todo |
 | NET-16 | Group call signaling/screen share | Yes | M10 | todo |

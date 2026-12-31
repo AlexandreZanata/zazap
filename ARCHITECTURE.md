@@ -201,6 +201,8 @@ M7 adds `wasignal/sender_key.blood` (group sender keys), `wastore` schema v4 (gr
 
 M8 adds pure `pkg/wamedia` (media limits/validation, media-key HKDF + AES-256-CBC/HMAC, progressive chunk assembler, MediaDescriptor ↔ waproto Image/Video/Audio/Document messages, transfer contract), waproto media message codecs, `wastore` schema v5 media records and `waclient/media.blood` upload/download manager over a deterministic mock CDN/local cache with failure injection, pause/retry, tamper atomicity, LRU byte/entry eviction and drag-drop/paste admission sources. Workspace total after M8: **100/100 tests, 0 lint**; benchmark `bench/results/zazap_m8_linux.json`.
 
+M9 adds status/channels/communities core in `waclient/social.blood` with `wastore` schema v6 tables (statuses/views, channels/updates/reactions, communities/members/subgroups, unified deduplicated view_events), WABinary status/channel/community metadata nodes, three contracts (status 6×7=42, channel 5×7=35, community 4×8=32) and CLI `bench-social`; benchmark raw data in `bench/results/zazap_m9_linux.json`. Workspace total after M9: **107/107 tests, 0 lint**.
+
 ## 8. Rust-grade engineering practices in Blood
 
 Blood already provides ownership/borrowing, explicit effects and typed failures; Zazap applies the engineering discipline of high-quality Rust crates on top of it:

@@ -1,0 +1,973 @@
+/// M9 social core: status posts/views/reactions/replies/privacy, channels/newsletters with
+/// follow/mute/feed/reactions, communities with roles/subgroups/announcement group, unified
+/// view-event log and WABinary metadata/status nodes.
+namespace waclient
+
+pub const MAX_STATUS_TEXT: u64 = 700u64
+pub const MAX_STATUS_TTL_SECONDS: u64 = 86_400u64
+pub const MAX_CHANNEL_NAME: u64 = 128u64
+pub const MAX_CHANNEL_DESCRIPTION: u64 = 1024u64
+pub const MAX_CHANNEL_TEXT: u64 = 4096u64
+pub const MAX_COMMUNITY_NAME: u64 = 128u64
+pub const MAX_COMMUNITY_DESCRIPTION: u64 = 1024u64
+pub const MAX_COMMUNITY_SUBGROUPS: u64 = 50u64
+pub const MAX_REACTION_BYTES: u64 = 32u64
+pub const MAX_VIEW_PAYLOAD: u64 = 4096u64
+
+pub struct StatusPostSpec {
+    pub owner_jid: str,
+    pub kind: str,
+    pub text: str,
+    pub media_id: str,
+    pub created_at: i64,
+    pub ttl_seconds: u64,
+    pub audience: str,
+}
+
+pub struct StatusInteraction {
+    pub status_id: str,
+    pub viewer_jid: str,
+    pub value: str,
+    pub timestamp: i64,
+}
+
+pub struct StatusFlagsSpec {
+    pub status_id: str,
+    pub owner_jid: str,
+    pub audience: str,
+    pub muted: bool,
+    pub kept: bool,
+    pub timestamp: i64,
+}
+
+pub struct ChannelSpec {
+    pub jid: str,
+    pub name: str,
+    pub description: str,
+    pub verified: bool,
+    pub followers: u64,
+    pub created_at: i64,
+}
+
+pub struct ChannelUpdateSpec {
+    pub channel_jid: str,
+    pub text: str,
+    pub media_id: str,
+    pub created_at: i64,
+}
+
+pub struct ChannelFollowSpec {
+    pub channel_jid: str,
+    pub follow: bool,
+    pub muted: bool,
+    pub timestamp: i64,
+}
+
+pub struct ChannelReactionSpec {
+    pub update_id: str,
+    pub actor_jid: str,
+    pub emoji: str,
+    pub timestamp: i64,
+}
+
+pub struct CommunitySpec {
+    pub jid: str,
+    pub name: str,
+    pub description: str,
+    pub announcement_group_jid: str,
+    pub owner_jid: str,
+    pub created_at: i64,
+}
+
+pub struct CommunityMemberSpec {
+    pub community_jid: str,
+    pub actor_jid: str,
+    pub member_jid: str,
+    pub role: str,
+    pub timestamp: i64,
+}
+
+pub struct CommunitySubgroupSpec {
+    pub community_jid: str,
+    pub actor_jid: str,
+    pub group_jid: str,
+    pub timestamp: i64,
+}
+
+pub struct CommunitySubgroupRemove {
+    pub community_jid: str,
+    pub actor_jid: str,
+    pub group_jid: str,
+}
+
+pub struct CommunityEditSpec {
+    pub community_jid: str,
+    pub actor_jid: str,
+    pub name: str,
+    pub description: str,
+    pub timestamp: i64,
+}
+
+pub struct ViewEventSpec {
+    pub target_kind: str,
+    pub target_id: str,
+    pub viewer_jid: str,
+    pub event_kind: str,
+    pub payload: str,
+    pub created_at: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct CommunityLeaveResult {
+    pub remaining: u64,
+    pub deleted: bool,
+}
+
+fn soc_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn soc_err_codec(_e: wabinary.CodecError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn soc_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail soc_err_store(e) }
+}
+
+fn valid_user_jid(jid: str) -> bool {
+    !jid.is_empty() && jid.len() <= 128u64 && jid.contains("@")
+}
+
+fn valid_channel_jid(jid: str) -> bool {
+    jid.len() > 12u64 && jid.len() <= 128u64 && jid.ends_with("@newsletter")
+}
+
+fn valid_community_jid(jid: str) -> bool {
+    jid.len() > 12u64 && jid.len() <= 128u64 && jid.ends_with("@community")
+}
+
+fn valid_group_jid(jid: str) -> bool {
+    jid.len() > 5u64 && jid.len() <= 128u64 && jid.ends_with("@g.us")
+}
+
+fn valid_audience(a: str) -> bool {
+    a == "contacts" || a == "contacts_except" || a == "selected"
+}
+
+fn valid_emoji(emoji: str) -> bool {
+    emoji.len() > 0u64 && emoji.len() <= MAX_REACTION_BYTES
+}
+
+fn valid_text(text: str, max_len: u64, allow_empty: bool) -> bool {
+    if text.len() > max_len { return false }
+    if !allow_empty && text.len() == 0u64 { return false }
+    for b in std.bytes.of_str(text) {
+        if b == 0u8 { return false }
+    }
+    true
+}
+
+fn soc_make_id(parts: Vec<str>, timestamp: i64) -> str {
+    let input: Vec<u8> = []
+    for i in 0..parts.len() {
+        if i > 0u64 { input.push_str(":") }
+        input.push_bytes(std.bytes.of_str(parts[i]))
+    }
+    input.push_str(":")
+    input.push_str("${timestamp}")
+    std.enc.hex_str(std.crypto.sha256(input))
+}
+
+fn status_clone(st: wastore.StatusPost) -> wastore.StatusPost {
+    wastore.StatusPost {
+        id: st.id.clone(), owner_jid: st.owner_jid.clone(), kind: st.kind.clone(), text: st.text.clone(),
+        media_id: st.media_id.clone(), created_at: st.created_at, expires_at: st.expires_at,
+        audience: st.audience.clone(), muted: st.muted, kept: st.kept, deleted: st.deleted,
+    }
+}
+
+fn channel_clone(c: wastore.ChannelRecord) -> wastore.ChannelRecord {
+    wastore.ChannelRecord {
+        jid: c.jid.clone(), name: c.name.clone(), description: c.description.clone(), verified: c.verified,
+        followers: c.followers, following: c.following, muted: c.muted, created_at: c.created_at, updated_at: c.updated_at,
+    }
+}
+
+fn channel_update_clone(u: wastore.ChannelUpdateRecord) -> wastore.ChannelUpdateRecord {
+    wastore.ChannelUpdateRecord {
+        id: u.id.clone(), channel_jid: u.channel_jid.clone(), text: u.text.clone(),
+        media_id: u.media_id.clone(), created_at: u.created_at, deleted: u.deleted,
+    }
+}
+
+fn view_event_clone(e: wastore.ViewEventRecord) -> wastore.ViewEventRecord {
+    wastore.ViewEventRecord {
+        id: e.id, target_kind: e.target_kind.clone(), target_id: e.target_id.clone(),
+        viewer_jid: e.viewer_jid.clone(), event_kind: e.event_kind.clone(), payload: e.payload.clone(),
+        created_at: e.created_at,
+    }
+}
+
+fn status_save(mut store: wastore.Store, st: wastore.StatusPost) needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.upsert_status(mut store, st)? } catch { e => fail soc_err_store(e) }
+}
+
+fn status_load(mut store: wastore.Store, id: str) -> wastore.StatusPost needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_status(mut store, id)? } catch { e => fail soc_err_store(e) }) {
+        .Some(s) => s,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+}
+
+fn status_ensure_viewable(st: wastore.StatusPost, now: i64) fails { ClientError } {
+    if st.deleted { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if !st.kept && st.expires_at <= now { fail ClientError { kind: ClientErrorKind.InvalidState } }
+}
+
+fn soc_record_event(mut store: wastore.Store, e: wastore.ViewEventRecord) -> wastore.ViewEventRecord needs { std.sys.Fs } fails { ClientError } {
+    let id = try { wastore.Store.upsert_view_event(mut store, e)? } catch { err => fail soc_err_store(err) }
+    wastore.ViewEventRecord {
+        id, target_kind: e.target_kind.clone(), target_id: e.target_id.clone(), viewer_jid: e.viewer_jid.clone(),
+        event_kind: e.event_kind.clone(), payload: e.payload.clone(), created_at: e.created_at,
+    }
+}
+
+fn status_view_or_create(mut store: wastore.Store, st: wastore.StatusPost, viewer_jid: str, timestamp: i64) -> wastore.StatusView needs { std.sys.Fs } fails { ClientError } {
+    status_ensure_viewable(st, timestamp)?
+    if viewer_jid == st.owner_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let existing = try { wastore.Store.load_status_view(mut store, st.id, viewer_jid)? } catch { e => fail soc_err_store(e) }
+    let view = match existing {
+        .Some(v) => v,
+        .None => wastore.StatusView {
+            status_id: st.id.clone(), viewer_jid: viewer_jid.clone(), viewed_at: timestamp, reaction: "", reply_text: "",
+        }
+    }
+    try { wastore.Store.upsert_status_view(mut store, view)? } catch { e => fail soc_err_store(e) }
+    let _ev = soc_record_event(mut store, wastore.ViewEventRecord {
+        id: 0u64, target_kind: "status", target_id: st.id.clone(), viewer_jid: viewer_jid.clone(),
+        event_kind: "view", payload: "", created_at: timestamp,
+    })?
+    view
+}
+
+// ---------------------------------------------------------------------------
+// Status updates
+// ---------------------------------------------------------------------------
+
+pub fn post_status(db_path: str, spec: StatusPostSpec) -> wastore.StatusPost needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(spec.owner_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if !valid_audience(spec.audience) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if spec.ttl_seconds == 0u64 || spec.ttl_seconds > MAX_STATUS_TTL_SECONDS { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if spec.created_at < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if spec.kind == "text" {
+        if !valid_text(spec.text, MAX_STATUS_TEXT, false) || !spec.media_id.is_empty() {
+            fail ClientError { kind: ClientErrorKind.InvalidInput }
+        }
+    } else if spec.kind == "image" || spec.kind == "video" {
+        if !valid_text(spec.text, MAX_STATUS_TEXT, true) || spec.media_id.is_empty() || spec.media_id.len() > 128u64 {
+            fail ClientError { kind: ClientErrorKind.InvalidInput }
+        }
+    } else {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let parts: Vec<str> = ["status", spec.owner_jid.clone(), spec.kind.clone(), spec.text.clone(), spec.media_id.clone()]
+    let id = "status_${soc_make_id(parts, spec.created_at)}"
+    let expires = spec.created_at + spec.ttl_seconds.to_i64()
+    let st = wastore.StatusPost {
+        id: id.clone(), owner_jid: spec.owner_jid.clone(), kind: spec.kind.clone(), text: spec.text.clone(), media_id: spec.media_id.clone(),
+        created_at: spec.created_at, expires_at: expires, audience: spec.audience.clone(),
+        muted: false, kept: false, deleted: false,
+    }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    match (try { wastore.Store.load_status(mut store, id)? } catch { e => fail soc_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    status_save(mut store, st)?
+    st
+}
+
+pub fn load_status_post(db_path: str, status_id: str) -> Option<wastore.StatusPost> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_status(mut store, status_id)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn list_status_feed(db_path: str, now: i64) -> Vec<wastore.StatusPost> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let all = try { wastore.Store.list_statuses(mut store)? } catch { e => fail soc_err_store(e) }
+    let out: Vec<wastore.StatusPost> = []
+    for i in 0..all.len() {
+        let st = all[i]
+        if !st.deleted && (st.kept || st.expires_at > now) { out.push(status_clone(st)) }
+    }
+    out
+}
+
+pub fn status_phase_of(post: wastore.StatusPost, now: i64, viewed: bool) -> StatusPhase {
+    if post.deleted { return StatusPhase.Deleted }
+    if post.kept { return StatusPhase.Kept }
+    if post.expires_at <= now { return StatusPhase.Expired }
+    if viewed { return StatusPhase.Viewed }
+    StatusPhase.Active
+}
+
+pub fn view_status(db_path: str, status_id: str, viewer_jid: str, timestamp: i64) -> wastore.StatusView needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(viewer_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let st = status_load(mut store, status_id)?
+    status_view_or_create(mut store, st, viewer_jid, timestamp)?
+}
+
+pub fn list_status_viewers(db_path: str, status_id: str, owner_jid: str) -> Vec<wastore.StatusView> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let st = status_load(mut store, status_id)?
+    if st.owner_jid != owner_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    try { wastore.Store.list_status_views(mut store, status_id)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn react_to_status(db_path: str, spec: StatusInteraction) -> wastore.StatusView needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(spec.viewer_jid) || !valid_emoji(spec.value) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let st = status_load(mut store, spec.status_id)?
+    let existing = status_view_or_create(mut store, st, spec.viewer_jid, spec.timestamp)?
+    let updated = wastore.StatusView {
+        status_id: existing.status_id, viewer_jid: existing.viewer_jid, viewed_at: existing.viewed_at,
+        reaction: spec.value.clone(), reply_text: existing.reply_text,
+    }
+    try { wastore.Store.upsert_status_view(mut store, updated)? } catch { e => fail soc_err_store(e) }
+    let _ev = soc_record_event(mut store, wastore.ViewEventRecord {
+        id: 0u64, target_kind: "status", target_id: spec.status_id.clone(), viewer_jid: spec.viewer_jid.clone(),
+        event_kind: "reaction", payload: spec.value.clone(), created_at: spec.timestamp,
+    })?
+    updated
+}
+
+pub fn reply_to_status(db_path: str, spec: StatusInteraction) -> wastore.StatusView needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(spec.viewer_jid) || !valid_text(spec.value, MAX_STATUS_TEXT, false) {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let st = status_load(mut store, spec.status_id)?
+    let existing = status_view_or_create(mut store, st, spec.viewer_jid, spec.timestamp)?
+    let updated = wastore.StatusView {
+        status_id: existing.status_id, viewer_jid: existing.viewer_jid, viewed_at: existing.viewed_at,
+        reaction: existing.reaction, reply_text: spec.value.clone(),
+    }
+    try { wastore.Store.upsert_status_view(mut store, updated)? } catch { e => fail soc_err_store(e) }
+    let _ev = soc_record_event(mut store, wastore.ViewEventRecord {
+        id: 0u64, target_kind: "status", target_id: spec.status_id.clone(), viewer_jid: spec.viewer_jid.clone(),
+        event_kind: "reply", payload: spec.value.clone(), created_at: spec.timestamp,
+    })?
+    updated
+}
+
+pub fn delete_status(db_path: str, status_id: str, owner_jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let st = status_load(mut store, status_id)?
+    if st.owner_jid != owner_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if st.deleted { return false }
+    try {
+        wastore.Store.update_status_flags(mut store, wastore.StatusFlagsUpdate {
+            id: st.id, audience: st.audience, muted: st.muted, kept: st.kept, deleted: true, expires_at: st.expires_at,
+        })?
+    } catch { e => fail soc_err_store(e) }
+    true
+}
+
+pub fn set_status_flags(db_path: str, spec: StatusFlagsSpec) -> wastore.StatusPost needs { std.sys.Fs } fails { ClientError } {
+    if !valid_audience(spec.audience) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let st = status_load(mut store, spec.status_id)?
+    if st.owner_jid != spec.owner_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if st.deleted { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if spec.kept && st.expires_at <= spec.timestamp { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    try {
+        wastore.Store.update_status_flags(mut store, wastore.StatusFlagsUpdate {
+            id: st.id.clone(), audience: spec.audience.clone(), muted: spec.muted, kept: spec.kept, deleted: false, expires_at: st.expires_at,
+        })?
+    } catch { e => fail soc_err_store(e) }
+    wastore.StatusPost {
+        id: st.id.clone(), owner_jid: st.owner_jid.clone(), kind: st.kind.clone(), text: st.text.clone(), media_id: st.media_id.clone(),
+        created_at: st.created_at, expires_at: st.expires_at, audience: spec.audience.clone(),
+        muted: spec.muted, kept: spec.kept, deleted: false,
+    }
+}
+
+/// WABinary `<status>` node for a status post (metadata + text body).
+pub fn encode_status_node(st: wastore.StatusPost) -> Vec<u8> fails { ClientError } {
+    let body: Vec<u8> = std.bytes.of_str(st.text)
+    let text_node = wabinary.Node { tag: "text", attrs: [], content: wabinary.NodeContent.Bytes(body) }
+    let children: Vec<wabinary.Node> = [text_node]
+    let node = wabinary.Node {
+        tag: "status",
+        attrs: [
+            wabinary.Attr { key: "id", value: st.id.clone() },
+            wabinary.Attr { key: "owner", value: st.owner_jid.clone() },
+            wabinary.Attr { key: "kind", value: st.kind.clone() },
+            wabinary.Attr { key: "media_id", value: st.media_id.clone() },
+            wabinary.Attr { key: "created_at", value: "${st.created_at}" },
+            wabinary.Attr { key: "expires_at", value: "${st.expires_at}" },
+            wabinary.Attr { key: "audience", value: st.audience.clone() },
+            wabinary.Attr { key: "muted", value: if st.muted { "1" } else { "0" } },
+            wabinary.Attr { key: "kept", value: if st.kept { "1" } else { "0" } },
+            wabinary.Attr { key: "deleted", value: if st.deleted { "1" } else { "0" } },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail soc_err_codec(e) }
+}
+
+fn soc_attr(node: wabinary.Node, key: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].key == key { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+fn soc_parse_i64(s: str) -> i64 fails { ClientError } {
+    try { std.num.parse_i64(s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+fn soc_parse_bool(s: str) -> bool fails { ClientError } {
+    if s == "1" { return true }
+    if s == "0" { return false }
+    fail ClientError { kind: ClientErrorKind.Protocol }
+}
+
+pub fn decode_status_node(bytes: [u8]) -> wastore.StatusPost fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail soc_err_codec(e) }
+    if node.tag != "status" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let id = soc_attr(node, "id")
+    let owner = soc_attr(node, "owner")
+    let kind = soc_attr(node, "kind")
+    let media_id = soc_attr(node, "media_id")
+    let audience = soc_attr(node, "audience")
+    let created = soc_parse_i64(soc_attr(node, "created_at"))?
+    let expires = soc_parse_i64(soc_attr(node, "expires_at"))?
+    let muted = soc_parse_bool(soc_attr(node, "muted"))?
+    let kept = soc_parse_bool(soc_attr(node, "kept"))?
+    let deleted = soc_parse_bool(soc_attr(node, "deleted"))?
+    let text = match node.content {
+        wabinary.NodeContent.Children(children) => {
+            let found = ""
+            for child in children {
+                if child.tag == "text" {
+                    match child.content {
+                        wabinary.NodeContent.Bytes(b) => {
+                            found = try { std.bytes.to_str(b)? } catch { _ => fail ClientError { kind: ClientErrorKind.Protocol } }
+                        }
+                        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+                    }
+                }
+            }
+            found
+        }
+        _ => ""
+    }
+    if id.is_empty() || !valid_user_jid(owner) || !valid_audience(audience) || expires <= created {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    if kind == "text" {
+        if !valid_text(text, MAX_STATUS_TEXT, false) || !media_id.is_empty() { fail ClientError { kind: ClientErrorKind.Protocol } }
+    } else if kind == "image" || kind == "video" {
+        if !valid_text(text, MAX_STATUS_TEXT, true) || media_id.is_empty() { fail ClientError { kind: ClientErrorKind.Protocol } }
+    } else {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    wastore.StatusPost { id, owner_jid: owner, kind, text, media_id, created_at: created, expires_at: expires, audience, muted, kept, deleted }
+}
+
+// ---------------------------------------------------------------------------
+// Channels / newsletters
+// ---------------------------------------------------------------------------
+
+fn channel_load(mut store: wastore.Store, jid: str) -> wastore.ChannelRecord needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_channel(mut store, jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(c) => c,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+}
+
+pub fn create_channel(db_path: str, spec: ChannelSpec) -> wastore.ChannelRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_channel_jid(spec.jid) || spec.name.len() == 0u64 || spec.name.len() > MAX_CHANNEL_NAME || spec.description.len() > MAX_CHANNEL_DESCRIPTION {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if spec.created_at < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    match (try { wastore.Store.load_channel(mut store, spec.jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    let rec = wastore.ChannelRecord {
+        jid: spec.jid.clone(), name: spec.name.clone(), description: spec.description.clone(), verified: spec.verified,
+        followers: spec.followers, following: false, muted: false, created_at: spec.created_at, updated_at: spec.created_at,
+    }
+    try { wastore.Store.upsert_channel(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    rec
+}
+
+pub fn load_channel_metadata(db_path: str, jid: str) -> Option<wastore.ChannelRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_channel(mut store, jid)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn list_channel_metadata(db_path: str, only_following: bool) -> Vec<wastore.ChannelRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let all = try { wastore.Store.list_channels(mut store)? } catch { e => fail soc_err_store(e) }
+    let out: Vec<wastore.ChannelRecord> = []
+    for i in 0..all.len() {
+        if !only_following || all[i].following { out.push(channel_clone(all[i])) }
+    }
+    out
+}
+
+pub fn set_channel_follow(db_path: str, spec: ChannelFollowSpec) -> wastore.ChannelRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = channel_load(mut store, spec.channel_jid)?
+    let mut_followers = old.followers
+    if spec.follow && !old.following { mut_followers += 1u64 }
+    if !spec.follow && old.following && mut_followers > 0u64 { mut_followers -= 1u64 }
+    let new_muted = if spec.follow { spec.muted } else { false }
+    try {
+        wastore.Store.update_channel_flags(mut store, wastore.ChannelFlagsUpdate {
+            jid: old.jid.clone(), followers: mut_followers, following: spec.follow, muted: new_muted, updated_at: spec.timestamp,
+        })?
+    } catch { e => fail soc_err_store(e) }
+    wastore.ChannelRecord {
+        jid: old.jid, name: old.name, description: old.description, verified: old.verified,
+        followers: mut_followers, following: spec.follow, muted: new_muted, created_at: old.created_at, updated_at: spec.timestamp,
+    }
+}
+
+pub fn post_channel_update(db_path: str, spec: ChannelUpdateSpec) -> wastore.ChannelUpdateRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_text(spec.text, MAX_CHANNEL_TEXT, true) || (spec.text.len() == 0u64 && spec.media_id.is_empty()) {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if spec.created_at < 0i64 || spec.media_id.len() > 128u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _ch = channel_load(mut store, spec.channel_jid)?
+    let parts: Vec<str> = ["channel_update", spec.channel_jid.clone(), spec.text.clone(), spec.media_id.clone()]
+    let id = "upd_${soc_make_id(parts, spec.created_at)}"
+    match (try { wastore.Store.load_channel_update(mut store, id)? } catch { e => fail soc_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    let rec = wastore.ChannelUpdateRecord {
+        id: id.clone(), channel_jid: spec.channel_jid.clone(), text: spec.text.clone(), media_id: spec.media_id.clone(),
+        created_at: spec.created_at, deleted: false,
+    }
+    try { wastore.Store.upsert_channel_update(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    rec
+}
+
+pub fn list_channel_feed(db_path: str, channel_jid: str) -> Vec<wastore.ChannelUpdateRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _ch = channel_load(mut store, channel_jid)?
+    let all = try { wastore.Store.list_channel_updates(mut store, channel_jid)? } catch { e => fail soc_err_store(e) }
+    let out: Vec<wastore.ChannelUpdateRecord> = []
+    for i in 0..all.len() {
+        if !all[i].deleted { out.push(channel_update_clone(all[i])) }
+    }
+    out
+}
+
+pub fn delete_channel_update(db_path: str, update_id: str, channel_jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let upd = match (try { wastore.Store.load_channel_update(mut store, update_id)? } catch { e => fail soc_err_store(e) }) {
+        .Some(u) => u,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    if upd.channel_jid != channel_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if upd.deleted { return false }
+    try { wastore.Store.set_channel_update_deleted(mut store, update_id, true)? } catch { e => fail soc_err_store(e) }
+}
+
+fn channel_update_require(mut store: wastore.Store, update_id: str) -> wastore.ChannelUpdateRecord needs { std.sys.Fs } fails { ClientError } {
+    let upd = match (try { wastore.Store.load_channel_update(mut store, update_id)? } catch { e => fail soc_err_store(e) }) {
+        .Some(u) => u,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    if upd.deleted { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    upd
+}
+
+pub fn view_channel_update(db_path: str, update_id: str, viewer_jid: str, timestamp: i64) -> wastore.ViewEventRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(viewer_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _upd = channel_update_require(mut store, update_id)?
+    soc_record_event(mut store, wastore.ViewEventRecord {
+        id: 0u64, target_kind: "channel_update", target_id: update_id.clone(), viewer_jid: viewer_jid.clone(),
+        event_kind: "view", payload: "", created_at: timestamp,
+    })?
+}
+
+pub fn react_to_channel_update(db_path: str, spec: ChannelReactionSpec) -> wastore.ChannelReactionRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(spec.actor_jid) || !valid_emoji(spec.emoji) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _upd = channel_update_require(mut store, spec.update_id)?
+    let rec = wastore.ChannelReactionRecord {
+        update_id: spec.update_id.clone(), actor_jid: spec.actor_jid.clone(), emoji: spec.emoji.clone(), updated_at: spec.timestamp,
+    }
+    try { wastore.Store.put_channel_reaction(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    let _ev = soc_record_event(mut store, wastore.ViewEventRecord {
+        id: 0u64, target_kind: "channel_update", target_id: spec.update_id.clone(), viewer_jid: spec.actor_jid.clone(),
+        event_kind: "reaction", payload: spec.emoji.clone(), created_at: spec.timestamp,
+    })?
+    rec
+}
+
+pub fn list_channel_reactions(db_path: str, update_id: str) -> Vec<wastore.ChannelReactionRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _upd = channel_update_require(mut store, update_id)?
+    try { wastore.Store.list_channel_reactions(mut store, update_id)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn encode_channel_node(c: wastore.ChannelRecord) -> Vec<u8> fails { ClientError } {
+    if !valid_channel_jid(c.jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let node = wabinary.Node {
+        tag: "channel",
+        attrs: [
+            wabinary.Attr { key: "id", value: c.jid.clone() },
+            wabinary.Attr { key: "name", value: c.name.clone() },
+            wabinary.Attr { key: "description", value: c.description.clone() },
+            wabinary.Attr { key: "verified", value: if c.verified { "1" } else { "0" } },
+            wabinary.Attr { key: "followers", value: "${c.followers}" },
+            wabinary.Attr { key: "following", value: if c.following { "1" } else { "0" } },
+            wabinary.Attr { key: "muted", value: if c.muted { "1" } else { "0" } },
+            wabinary.Attr { key: "created_at", value: "${c.created_at}" },
+            wabinary.Attr { key: "updated_at", value: "${c.updated_at}" },
+        ],
+        content: wabinary.NodeContent.Empty,
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail soc_err_codec(e) }
+}
+
+fn soc_parse_u64(s: str) -> u64 fails { ClientError } {
+    try { std.num.parse_u64(s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+pub fn decode_channel_node(bytes: [u8]) -> wastore.ChannelRecord fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail soc_err_codec(e) }
+    if node.tag != "channel" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let jid = soc_attr(node, "id")
+    let name = soc_attr(node, "name")
+    if !valid_channel_jid(jid) || name.len() == 0u64 || name.len() > MAX_CHANNEL_NAME { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let description = soc_attr(node, "description")
+    if description.len() > MAX_CHANNEL_DESCRIPTION { fail ClientError { kind: ClientErrorKind.Protocol } }
+    wastore.ChannelRecord {
+        jid, name, description,
+        verified: soc_parse_bool(soc_attr(node, "verified"))?,
+        followers: soc_parse_u64(soc_attr(node, "followers"))?,
+        following: soc_parse_bool(soc_attr(node, "following"))?,
+        muted: soc_parse_bool(soc_attr(node, "muted"))?,
+        created_at: soc_parse_i64(soc_attr(node, "created_at"))?,
+        updated_at: soc_parse_i64(soc_attr(node, "updated_at"))?,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Communities
+// ---------------------------------------------------------------------------
+
+fn community_load(mut store: wastore.Store, jid: str) -> wastore.CommunityRecord needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_community(mut store, jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(c) => c,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+}
+
+fn community_role(mut store: wastore.Store, jid: str, member_jid: str) -> Option<str> needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_community_member(mut store, jid, member_jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(m) => .Some(m.role),
+        .None => .None,
+    }
+}
+
+fn community_require_admin(mut store: wastore.Store, jid: str, actor_jid: str) -> str needs { std.sys.Fs } fails { ClientError } {
+    let role = match community_role(mut store, jid, actor_jid)? {
+        .Some(r) => r,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    if role != "owner" && role != "admin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    role
+}
+
+pub fn create_community(db_path: str, spec: CommunitySpec) -> wastore.CommunityRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_community_jid(spec.jid) || spec.name.len() == 0u64 || spec.name.len() > MAX_COMMUNITY_NAME || spec.description.len() > MAX_COMMUNITY_DESCRIPTION {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if !valid_group_jid(spec.announcement_group_jid) || !valid_user_jid(spec.owner_jid) || spec.created_at < 0i64 {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    match (try { wastore.Store.load_community(mut store, spec.jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    let rec = wastore.CommunityRecord {
+        jid: spec.jid.clone(), name: spec.name.clone(), description: spec.description.clone(),
+        announcement_group_jid: spec.announcement_group_jid.clone(), created_at: spec.created_at, updated_at: spec.created_at,
+    }
+    try { wastore.Store.upsert_community(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    try {
+        wastore.Store.upsert_community_member(mut store, wastore.CommunityMemberRecord {
+            community_jid: spec.jid.clone(), member_jid: spec.owner_jid.clone(), role: "owner",
+        })?
+    } catch { e => fail soc_err_store(e) }
+    rec
+}
+
+pub fn load_community_metadata(db_path: str, jid: str) -> Option<wastore.CommunityRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_community(mut store, jid)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn list_community_metadata(db_path: str) -> Vec<wastore.CommunityRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_communities(mut store)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn edit_community_metadata(db_path: str, spec: CommunityEditSpec) -> wastore.CommunityRecord needs { std.sys.Fs } fails { ClientError } {
+    if spec.name.len() == 0u64 || spec.name.len() > MAX_COMMUNITY_NAME || spec.description.len() > MAX_COMMUNITY_DESCRIPTION {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = community_load(mut store, spec.community_jid)?
+    let role = match community_role(mut store, spec.community_jid, spec.actor_jid)? { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if role != "owner" && role != "admin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let rec = wastore.CommunityRecord {
+        jid: old.jid, name: spec.name.clone(), description: spec.description.clone(),
+        announcement_group_jid: old.announcement_group_jid, created_at: old.created_at, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_community(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    rec
+}
+
+pub fn set_community_announcement(db_path: str, spec: CommunitySubgroupSpec) -> wastore.CommunityRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = community_load(mut store, spec.community_jid)?
+    let role = match community_role(mut store, spec.community_jid, spec.actor_jid)? { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if role != "owner" && role != "admin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if !valid_group_jid(spec.group_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    match (try { wastore.Store.load_group(mut store, spec.group_jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(_) => {}
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let rec = wastore.CommunityRecord {
+        jid: old.jid, name: old.name, description: old.description,
+        announcement_group_jid: spec.group_jid.clone(), created_at: old.created_at, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_community(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    rec
+}
+
+pub fn set_community_member(db_path: str, spec: CommunityMemberSpec) -> wastore.CommunityMemberRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(spec.member_jid) || (spec.role != "member" && spec.role != "admin") {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, spec.community_jid)?
+    let actor_role = community_require_admin(mut store, spec.community_jid, spec.actor_jid)?
+    let existing = community_role(mut store, spec.community_jid, spec.member_jid)?
+    match existing {
+        .Some(r) => {
+            if r == "owner" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+            if r == "admin" && actor_role != "owner" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+            if spec.role == "admin" && actor_role != "owner" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        }
+        .None => {
+            if spec.role == "admin" && actor_role != "owner" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        }
+    }
+    let rec = wastore.CommunityMemberRecord { community_jid: spec.community_jid.clone(), member_jid: spec.member_jid.clone(), role: spec.role.clone() }
+    try { wastore.Store.upsert_community_member(mut store, rec)? } catch { e => fail soc_err_store(e) }
+    rec
+}
+
+pub fn list_community_members(db_path: str, community_jid: str) -> Vec<wastore.CommunityMemberRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, community_jid)?
+    try { wastore.Store.list_community_members(mut store, community_jid)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn add_community_subgroup(db_path: str, spec: CommunitySubgroupSpec) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, spec.community_jid)?
+    let _role = community_require_admin(mut store, spec.community_jid, spec.actor_jid)?
+    if !valid_group_jid(spec.group_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    match (try { wastore.Store.load_group(mut store, spec.group_jid)? } catch { e => fail soc_err_store(e) }) {
+        .Some(_) => {}
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let existing = try { wastore.Store.list_community_subgroups(mut store, spec.community_jid)? } catch { e => fail soc_err_store(e) }
+    for i in 0..existing.len() {
+        if existing[i] == spec.group_jid { return false }
+    }
+    if existing.len() >= MAX_COMMUNITY_SUBGROUPS { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    try { wastore.Store.add_community_subgroup(mut store, spec.community_jid, spec.group_jid)? } catch { e => fail soc_err_store(e) }
+    true
+}
+
+pub fn remove_community_subgroup(db_path: str, spec: CommunitySubgroupRemove) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, spec.community_jid)?
+    let _role = community_require_admin(mut store, spec.community_jid, spec.actor_jid)?
+    try { wastore.Store.remove_community_subgroup(mut store, spec.community_jid, spec.group_jid)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn list_community_subgroups(db_path: str, community_jid: str) -> Vec<str> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, community_jid)?
+    try { wastore.Store.list_community_subgroups(mut store, community_jid)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn leave_community(db_path: str, community_jid: str, actor_jid: str) -> CommunityLeaveResult needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, community_jid)?
+    let role = match community_role(mut store, community_jid, actor_jid)? {
+        .Some(r) => r,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    if role == "owner" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let _removed = try { wastore.Store.remove_community_member(mut store, community_jid, actor_jid)? } catch { e => fail soc_err_store(e) }
+    let remaining = try { wastore.Store.list_community_members(mut store, community_jid)? } catch { e => fail soc_err_store(e) }
+    CommunityLeaveResult { remaining: remaining.len(), deleted: false }
+}
+
+pub fn delete_community(db_path: str, community_jid: str, actor_jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let _cm = community_load(mut store, community_jid)?
+    let role = match community_role(mut store, community_jid, actor_jid)? {
+        .Some(r) => r,
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    if role != "owner" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    try { wastore.Store.delete_community(mut store, community_jid)? } catch { e => fail soc_err_store(e) }
+}
+
+pub fn encode_community_node(db_path: str, community_jid: str) -> Vec<u8> needs { std.sys.Fs } fails { ClientError } {
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let cm = community_load(mut store, community_jid)?
+    let subs = try { wastore.Store.list_community_subgroups(mut store, community_jid)? } catch { e => fail soc_err_store(e) }
+    let children: Vec<wabinary.Node> = []
+    for i in 0..subs.len() {
+        children.push(wabinary.Node {
+            tag: "subgroup", attrs: [wabinary.Attr { key: "jid", value: subs[i].clone() }], content: wabinary.NodeContent.Empty,
+        })
+    }
+    let node = wabinary.Node {
+        tag: "community",
+        attrs: [
+            wabinary.Attr { key: "id", value: cm.jid.clone() },
+            wabinary.Attr { key: "name", value: cm.name.clone() },
+            wabinary.Attr { key: "description", value: cm.description.clone() },
+            wabinary.Attr { key: "announcement", value: cm.announcement_group_jid.clone() },
+            wabinary.Attr { key: "created_at", value: "${cm.created_at}" },
+            wabinary.Attr { key: "updated_at", value: "${cm.updated_at}" },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail soc_err_codec(e) }
+}
+
+pub fn decode_community_node(bytes: [u8]) -> (wastore.CommunityRecord, Vec<str>) fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail soc_err_codec(e) }
+    if node.tag != "community" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let jid = soc_attr(node, "id")
+    let name = soc_attr(node, "name")
+    let description = soc_attr(node, "description")
+    let announcement = soc_attr(node, "announcement")
+    if !valid_community_jid(jid) || name.len() == 0u64 || name.len() > MAX_COMMUNITY_NAME || description.len() > MAX_COMMUNITY_DESCRIPTION || !valid_group_jid(announcement) {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    let rec = wastore.CommunityRecord {
+        jid, name, description, announcement_group_jid: announcement,
+        created_at: soc_parse_i64(soc_attr(node, "created_at"))?, updated_at: soc_parse_i64(soc_attr(node, "updated_at"))?,
+    }
+    let subs: Vec<str> = []
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag != "subgroup" { fail ClientError { kind: ClientErrorKind.Protocol } }
+                let gj = soc_attr(child, "jid")
+                if !valid_group_jid(gj) { fail ClientError { kind: ClientErrorKind.Protocol } }
+                subs.push(gj)
+            }
+        }
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    (rec, subs)
+}
+
+// ---------------------------------------------------------------------------
+// Unified view events
+// ---------------------------------------------------------------------------
+
+pub fn record_view_event(db_path: str, spec: ViewEventSpec) -> wastore.ViewEventRecord needs { std.sys.Fs } fails { ClientError } {
+    if !valid_user_jid(spec.viewer_jid) || spec.payload.len() > MAX_VIEW_PAYLOAD || spec.created_at < 0i64 {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if spec.event_kind != "view" && spec.event_kind != "reaction" && spec.event_kind != "reply" {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if spec.target_kind != "status" && spec.target_kind != "channel_update" {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    if spec.target_kind == "status" {
+        let _st = status_load(mut store, spec.target_id)?
+    } else {
+        let _upd = channel_update_require(mut store, spec.target_id)?
+    }
+    soc_record_event(mut store, wastore.ViewEventRecord {
+        id: 0u64, target_kind: spec.target_kind.clone(), target_id: spec.target_id.clone(), viewer_jid: spec.viewer_jid.clone(),
+        event_kind: spec.event_kind.clone(), payload: spec.payload.clone(), created_at: spec.created_at,
+    })?
+}
+
+pub fn list_view_events(db_path: str, target_kind: str, target_id: str) -> Vec<wastore.ViewEventRecord> needs { std.sys.Fs } fails { ClientError } {
+    if target_kind != "status" && target_kind != "channel_update" { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = soc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_view_events(mut store, target_kind, target_id)? } catch { e => fail soc_err_store(e) }
+}

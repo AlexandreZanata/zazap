@@ -1,0 +1,437 @@
+/// M9 social tests: status/channel/community contracts, status lifecycle/views/privacy,
+/// channels/newsletters feed/follow/reactions, communities roles/subgroups/announcement and
+/// unified view-event validation plus WABinary metadata nodes.
+namespace waclient
+
+priv fn expected_status_phase(s: StatusPhase, e: StatusEvent) -> Option<StatusPhase> {
+    match s {
+        StatusPhase.Empty => match e {
+            StatusEvent.Post => .Some(StatusPhase.Active),
+            _ => .None,
+        },
+        StatusPhase.Active => match e {
+            StatusEvent.View => .Some(StatusPhase.Viewed),
+            StatusEvent.Keep => .Some(StatusPhase.Kept),
+            StatusEvent.Expire => .Some(StatusPhase.Expired),
+            StatusEvent.Delete => .Some(StatusPhase.Deleted),
+            _ => .None,
+        },
+        StatusPhase.Viewed => match e {
+            StatusEvent.View => .Some(StatusPhase.Viewed),
+            StatusEvent.Keep => .Some(StatusPhase.Kept),
+            StatusEvent.Expire => .Some(StatusPhase.Expired),
+            StatusEvent.Delete => .Some(StatusPhase.Deleted),
+            _ => .None,
+        },
+        StatusPhase.Kept => match e {
+            StatusEvent.View => .Some(StatusPhase.Kept),
+            StatusEvent.Unkeep => .Some(StatusPhase.Active),
+            StatusEvent.Delete => .Some(StatusPhase.Deleted),
+            _ => .None,
+        },
+        StatusPhase.Expired => match e {
+            StatusEvent.Delete => .Some(StatusPhase.Deleted),
+            StatusEvent.Reset => .Some(StatusPhase.Empty),
+            _ => .None,
+        },
+        StatusPhase.Deleted => match e {
+            StatusEvent.Reset => .Some(StatusPhase.Empty),
+            _ => .None,
+        },
+    }
+}
+
+test "status lifecycle contract covers all 42 phase-event pairs against oracle" {
+    let phases = all_status_phases()
+    let events = all_status_events()
+    assert phases.len() == 6u64 && events.len() == 7u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_status_phase(st, ev)
+            match status_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 42u64
+    assert valid == 15u64 && invalid == 27u64
+    assert status_phase_label(StatusPhase.Kept) == "kept"
+    assert status_phase_step(StatusPhase.Kept, StatusEvent.Unkeep) is .Ok(StatusPhase.Active)
+}
+
+priv fn expected_channel_phase(s: ChannelPhase, e: ChannelEvent) -> Option<ChannelPhase> {
+    match s {
+        ChannelPhase.Unknown => match e {
+            ChannelEvent.Discover => .Some(ChannelPhase.Preview),
+            _ => .None,
+        },
+        ChannelPhase.Preview => match e {
+            ChannelEvent.Preview => .Some(ChannelPhase.Preview),
+            ChannelEvent.Follow => .Some(ChannelPhase.Following),
+            ChannelEvent.Reset => .Some(ChannelPhase.Unknown),
+            _ => .None,
+        },
+        ChannelPhase.Following => match e {
+            ChannelEvent.Mute => .Some(ChannelPhase.Muted),
+            ChannelEvent.Unfollow => .Some(ChannelPhase.Unfollowed),
+            ChannelEvent.Reset => .Some(ChannelPhase.Unknown),
+            _ => .None,
+        },
+        ChannelPhase.Muted => match e {
+            ChannelEvent.Unmute => .Some(ChannelPhase.Following),
+            ChannelEvent.Unfollow => .Some(ChannelPhase.Unfollowed),
+            ChannelEvent.Reset => .Some(ChannelPhase.Unknown),
+            _ => .None,
+        },
+        ChannelPhase.Unfollowed => match e {
+            ChannelEvent.Preview => .Some(ChannelPhase.Preview),
+            ChannelEvent.Follow => .Some(ChannelPhase.Following),
+            ChannelEvent.Reset => .Some(ChannelPhase.Unknown),
+            _ => .None,
+        },
+    }
+}
+
+test "channel follow contract covers all 35 phase-event pairs against oracle" {
+    let phases = all_channel_phases()
+    let events = all_channel_events()
+    assert phases.len() == 5u64 && events.len() == 7u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_channel_phase(st, ev)
+            match channel_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 35u64
+    assert valid == 13u64 && invalid == 22u64
+    assert channel_phase_label(ChannelPhase.Muted) == "muted"
+    assert channel_phase_step(ChannelPhase.Muted, ChannelEvent.Unmute) is .Ok(ChannelPhase.Following)
+}
+
+priv fn expected_community_phase(s: CommunityPhase, e: CommunityEvent) -> Option<CommunityPhase> {
+    match s {
+        CommunityPhase.Absent => match e {
+            CommunityEvent.Create => .Some(CommunityPhase.Created),
+            _ => .None,
+        },
+        CommunityPhase.Created => match e {
+            CommunityEvent.SetAnnouncement => .Some(CommunityPhase.Active),
+            CommunityEvent.AddSubgroup => .Some(CommunityPhase.Created),
+            CommunityEvent.AddMember => .Some(CommunityPhase.Created),
+            CommunityEvent.Delete => .Some(CommunityPhase.Deleted),
+            _ => .None,
+        },
+        CommunityPhase.Active => match e {
+            CommunityEvent.AddSubgroup => .Some(CommunityPhase.Active),
+            CommunityEvent.AddMember => .Some(CommunityPhase.Active),
+            CommunityEvent.Promote => .Some(CommunityPhase.Active),
+            CommunityEvent.Leave => .Some(CommunityPhase.Active),
+            CommunityEvent.Delete => .Some(CommunityPhase.Deleted),
+            _ => .None,
+        },
+        CommunityPhase.Deleted => match e {
+            CommunityEvent.Reset => .Some(CommunityPhase.Absent),
+            _ => .None,
+        },
+    }
+}
+
+test "community lifecycle contract covers all 32 phase-event pairs against oracle" {
+    let phases = all_community_phases()
+    let events = all_community_events()
+    assert phases.len() == 4u64 && events.len() == 8u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_community_phase(st, ev)
+            match community_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 32u64
+    assert valid == 11u64 && invalid == 21u64
+    assert community_phase_label(CommunityPhase.Active) == "active"
+    assert community_phase_step(CommunityPhase.Created, CommunityEvent.SetAnnouncement) is .Ok(CommunityPhase.Active)
+}
+
+priv fn status_spec(owner: str, kind: str, text: str, media_id: str, ts: i64) -> StatusPostSpec {
+    StatusPostSpec { owner_jid: owner.clone(), kind: kind.clone(), text: text.clone(), media_id: media_id.clone(), created_at: ts, ttl_seconds: 86_400u64, audience: "contacts" }
+}
+
+priv fn status_interaction(status_id: str, viewer: str, value: str, ts: i64) -> StatusInteraction {
+    StatusInteraction { status_id: status_id.clone(), viewer_jid: viewer.clone(), value: value.clone(), timestamp: ts }
+}
+
+test "status lifecycle: post/feed/view/viewers/reactions/replies/privacy/expiry/delete and wire node" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_social_status_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "social.db")
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+        let carol = "carol@s.whatsapp.net"
+        let st = post_status(db, status_spec(alice, "text", "Olá status", "", 1000i64))?
+        assert st.owner_jid == alice && st.kind == "text" && st.expires_at == 87_400i64
+        assert status_phase_of(st, 1500i64, false) is StatusPhase.Active
+        let st_img = post_status(db, status_spec(alice, "image", "foto", "media-1", 1010i64))?
+        let st_vid = post_status(db, status_spec(alice, "video", "", "media-2", 1020i64))?
+        assert st_img.kind == "image" && st_img.media_id == "media-1" && st_vid.kind == "video"
+        let feed = list_status_feed(db, 2000i64)?
+        assert feed.len() == 3u64 && feed[0u64].id == st.id
+
+        let v1 = view_status(db, st.id, bob, 1600i64)?
+        assert v1.viewer_jid == bob && v1.viewed_at == 1600i64 && v1.reaction == "" && v1.reply_text == ""
+        let v2 = view_status(db, st.id, bob, 1700i64)?
+        assert v2.viewed_at == 1600i64
+        let e_owner_view = try { let _ = view_status(db, st.id, alice, 1701i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_owner_view is ClientErrorKind.InvalidState
+        let _ = view_status(db, st.id, carol, 1702i64)?
+        let viewers = list_status_viewers(db, st.id, alice)?
+        assert viewers.len() == 2u64
+        let e_not_owner = try { let _ = list_status_viewers(db, st.id, bob)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_not_owner is ClientErrorKind.InvalidState
+        let reacted = react_to_status(db, status_interaction(st.id, bob, "❤️", 1800i64))?
+        assert reacted.reaction == "❤️" && reacted.reply_text == ""
+        let replied = reply_to_status(db, status_interaction(st.id, carol, "Muito bom", 1801i64))?
+        assert replied.reply_text == "Muito bom"
+        let events = list_view_events(db, "status", st.id)?
+        assert events.len() == 4u64
+        let _dup_event = record_view_event(db, ViewEventSpec { target_kind: "status", target_id: st.id.clone(), viewer_jid: bob.clone(), event_kind: "reaction", payload: "🔥", created_at: 1802i64 })?
+        let events2 = list_view_events(db, "status", st.id)?
+        assert events2.len() == 4u64
+        let found_reaction = false
+        for i in 0..events2.len() {
+            if events2[i].event_kind == "reaction" {
+                assert events2[i].payload == "🔥" && events2[i].viewer_jid == bob
+                found_reaction = true
+            }
+        }
+        assert found_reaction
+
+        let flagged = set_status_flags(db, StatusFlagsSpec { status_id: st.id.clone(), owner_jid: alice.clone(), audience: "selected", muted: true, kept: true, timestamp: 1900i64 })?
+        assert flagged.kept && flagged.muted && flagged.audience == "selected"
+        assert status_phase_of(flagged, 200_000i64, true) is StatusPhase.Kept
+        let feed_late = list_status_feed(db, 200_000i64)?
+        assert feed_late.len() == 1u64 && feed_late[0u64].id == st.id
+        assert encode_status_node(flagged)? == encode_status_node(flagged)?
+        let decoded = decode_status_node(encode_status_node(flagged)?)?
+        assert decoded.id == flagged.id && decoded.kept && decoded.muted && decoded.text == "Olá status" && decoded.audience == "selected"
+        let e_decode = try { let _ = decode_status_node([1u8, 2u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e_decode is ClientErrorKind.Protocol
+
+        let e_del_bob = try { let _ = delete_status(db, st.id, bob)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_del_bob is ClientErrorKind.InvalidState
+        assert delete_status(db, st.id, alice)?
+        assert !delete_status(db, st.id, alice)?
+        assert list_status_feed(db, 2000i64)?.len() == 2u64
+        let e_view_deleted = try { let _ = view_status(db, st.id, bob, 2001i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_view_deleted is ClientErrorKind.InvalidState
+
+        // Expired unkept status disappears from feed; cannot be viewed or kept after expiry.
+        let short_ttl = StatusPostSpec { owner_jid: alice.clone(), kind: "text", text: "curto", media_id: "", created_at: 3000i64, ttl_seconds: 10u64, audience: "contacts" }
+        let short = post_status(db, short_ttl)?
+        assert list_status_feed(db, 3011i64)?.len() == 2u64
+        let e_exp_view = try { let _ = view_status(db, short.id, bob, 3011i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_exp_view is ClientErrorKind.InvalidState
+        let e_exp_keep = try { let _ = set_status_flags(db, StatusFlagsSpec { status_id: short.id.clone(), owner_jid: alice.clone(), audience: "contacts", muted: false, kept: true, timestamp: 3011i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_exp_keep is ClientErrorKind.InvalidState
+
+        // Validation failures.
+        let e_empty = try { let _ = post_status(db, status_spec(alice, "text", "", "", 4000i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_empty is ClientErrorKind.InvalidInput
+        let e_media = try { let _ = post_status(db, status_spec(alice, "image", "", "", 4001i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_media is ClientErrorKind.InvalidInput
+        let e_kind = try { let _ = post_status(db, status_spec(alice, "audio", "x", "", 4002i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_kind is ClientErrorKind.InvalidInput
+        let e_ttl = try { let _ = post_status(db, StatusPostSpec { owner_jid: alice.clone(), kind: "text", text: "x", media_id: "", created_at: 4003i64, ttl_seconds: 86_401u64, audience: "contacts" })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_ttl is ClientErrorKind.InvalidInput
+        let e_aud = try { let _ = post_status(db, StatusPostSpec { owner_jid: alice.clone(), kind: "text", text: "x", media_id: "", created_at: 4004i64, ttl_seconds: 10u64, audience: "public" })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_aud is ClientErrorKind.InvalidInput
+        let _ = post_status(db, status_spec(alice, "text", "dup", "", 4005i64))?
+        let e_dup = try { let _ = post_status(db, status_spec(alice, "text", "dup", "", 4005i64))?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup is ClientErrorKind.InvalidState
+        let e_ev = try { let _ = record_view_event(db, ViewEventSpec { target_kind: "status", target_id: "missing", viewer_jid: bob.clone(), event_kind: "view", payload: "", created_at: 5000i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_ev is ClientErrorKind.NotFound
+    }
+}
+
+priv fn channel_spec(jid: str, ts: i64) -> ChannelSpec {
+    ChannelSpec { jid: jid.clone(), name: "Canal Teste", description: "desc", verified: true, followers: 10u64, created_at: ts }
+}
+
+priv fn channel_update_spec(jid: str, text: str, media_id: str, ts: i64) -> ChannelUpdateSpec {
+    ChannelUpdateSpec { channel_jid: jid.clone(), text: text.clone(), media_id: media_id.clone(), created_at: ts }
+}
+
+test "channels: metadata, follow/unfollow/mute, feed, reactions, deletion and wire node" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_social_channel_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "social.db")
+        let cid = "120363000000000123@newsletter"
+        let bob = "bob@s.whatsapp.net"
+        let ch = create_channel(db, channel_spec(cid, 1000i64))?
+        assert ch.following == false && ch.muted == false && ch.followers == 10u64 && ch.verified
+        assert load_channel_metadata(db, cid)? is .Some(_)
+        assert list_channel_metadata(db, false)?.len() == 1u64
+        let e_dup = try { let _ = create_channel(db, channel_spec(cid, 1001i64))?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup is ClientErrorKind.InvalidState
+        let followed = set_channel_follow(db, ChannelFollowSpec { channel_jid: cid.clone(), follow: true, muted: true, timestamp: 1100i64 })?
+        assert followed.following && followed.muted && followed.followers == 11u64
+        let followed2 = set_channel_follow(db, ChannelFollowSpec { channel_jid: cid.clone(), follow: true, muted: false, timestamp: 1101i64 })?
+        assert followed2.followers == 11u64 && !followed2.muted
+        assert list_channel_metadata(db, true)?.len() == 1u64
+        let unfollowed = set_channel_follow(db, ChannelFollowSpec { channel_jid: cid.clone(), follow: false, muted: true, timestamp: 1102i64 })?
+        assert !unfollowed.following && !unfollowed.muted && unfollowed.followers == 10u64
+        assert list_channel_metadata(db, true)?.len() == 0u64
+
+        let upd1 = post_channel_update(db, channel_update_spec(cid, "Olá canal", "", 1200i64))?
+        let upd2 = post_channel_update(db, channel_update_spec(cid, "foto", "media-9", 1201i64))?
+        assert upd1.channel_jid == cid && upd2.media_id == "media-9"
+        assert list_channel_feed(db, cid)?.len() == 2u64
+        let e_dup_upd = try { let _ = post_channel_update(db, channel_update_spec(cid, "Olá canal", "", 1200i64))?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup_upd is ClientErrorKind.InvalidState
+        let v_ev = view_channel_update(db, upd1.id, bob, 1300i64)?
+        assert v_ev.target_kind == "channel_update" && v_ev.event_kind == "view" && v_ev.id > 0u64
+        let reaction = react_to_channel_update(db, ChannelReactionSpec { update_id: upd1.id.clone(), actor_jid: bob.clone(), emoji: "👍", timestamp: 1301i64 })?
+        assert reaction.emoji == "👍"
+        let reactions = list_channel_reactions(db, upd1.id)?
+        assert reactions.len() == 1u64 && reactions[0u64].actor_jid == bob
+        let events = list_view_events(db, "channel_update", upd1.id)?
+        assert events.len() == 2u64
+        let e_del_wrong = try { let _ = delete_channel_update(db, upd1.id, "120363000000000999@newsletter")?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_del_wrong is ClientErrorKind.InvalidState
+        assert delete_channel_update(db, upd1.id, cid)?
+        assert !delete_channel_update(db, upd1.id, cid)?
+        assert list_channel_feed(db, cid)?.len() == 1u64
+        let e_view_deleted = try { let _ = view_channel_update(db, upd1.id, bob, 1400i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_view_deleted is ClientErrorKind.InvalidState
+        let e_react_deleted = try { let _ = react_to_channel_update(db, ChannelReactionSpec { update_id: upd1.id.clone(), actor_jid: bob.clone(), emoji: "👍", timestamp: 1401i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_react_deleted is ClientErrorKind.InvalidState
+
+        let loaded = match load_channel_metadata(db, cid)? { .Some(c) => c, .None => { assert false; ch } }
+        let decoded = decode_channel_node(encode_channel_node(loaded)?)?
+        assert decoded.jid == cid && decoded.name == "Canal Teste" && decoded.verified && decoded.followers == 10u64
+        let e_decode = try { let _ = decode_channel_node([7u8, 8u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e_decode is ClientErrorKind.Protocol
+        let e_bad = try { let _ = create_channel(db, ChannelSpec { jid: "bad", name: "x", description: "", verified: false, followers: 0u64, created_at: 1i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad is ClientErrorKind.InvalidInput
+        let e_upd = try { let _ = post_channel_update(db, channel_update_spec(cid, "", "", 1500i64))?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_upd is ClientErrorKind.InvalidInput
+        let e_missing = try { let _ = post_channel_update(db, channel_update_spec("120363000000000999@newsletter", "x", "", 1501i64))?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_missing is ClientErrorKind.NotFound
+    }
+}
+
+test "communities: roles, subgroups, announcement group, edit/leave/delete and wire node" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_social_community_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "social.db")
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+        let carol = "carol@s.whatsapp.net"
+        let g1 = "120363000000000111@g.us"
+        let g2 = "120363000000000222@g.us"
+        let a_others: Vec<str> = []
+        let _ = create_group(db, CreateGroupSpec { group_jid: g1.clone(), subject: "Ann", creator_jid: alice.clone(), member_jids: a_others.clone(), timestamp: 900i64 })?
+        let _ = create_group(db, CreateGroupSpec { group_jid: g2.clone(), subject: "Sub", creator_jid: alice.clone(), member_jids: a_others, timestamp: 901i64 })?
+        let cid = "120363000000000555@community"
+        let cm = create_community(db, CommunitySpec {
+            jid: cid.clone(), name: "Comunidade", description: "desc",
+            announcement_group_jid: g1.clone(), owner_jid: alice.clone(), created_at: 1000i64,
+        })?
+        assert cm.jid == cid && cm.announcement_group_jid == g1
+        assert load_community_metadata(db, cid)? is .Some(_)
+        assert list_community_metadata(db)?.len() == 1u64
+        let members = list_community_members(db, cid)?
+        assert members.len() == 1u64 && members[0u64].role == "owner" && members[0u64].member_jid == alice
+        let e_dup = try { let _ = create_community(db, CommunitySpec { jid: cid.clone(), name: "x", description: "", announcement_group_jid: g1.clone(), owner_jid: alice.clone(), created_at: 1001i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_dup is ClientErrorKind.InvalidState
+
+        let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: alice.clone(), member_jid: bob.clone(), role: "member", timestamp: 1100i64 })?
+        let e_bob_add = try { let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: bob.clone(), member_jid: carol.clone(), role: "member", timestamp: 1101i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_bob_add is ClientErrorKind.InvalidState
+        let admin_bob = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: alice.clone(), member_jid: bob.clone(), role: "admin", timestamp: 1102i64 })?
+        assert admin_bob.role == "admin"
+        let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: bob.clone(), member_jid: carol.clone(), role: "member", timestamp: 1103i64 })?
+        let e_bob_promote = try { let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: bob.clone(), member_jid: carol.clone(), role: "admin", timestamp: 1104i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_bob_promote is ClientErrorKind.InvalidState
+        let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: alice.clone(), member_jid: carol.clone(), role: "admin", timestamp: 1105i64 })?
+        let e_bob_mod_admin = try { let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: bob.clone(), member_jid: carol.clone(), role: "member", timestamp: 1106i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_bob_mod_admin is ClientErrorKind.InvalidState
+        let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: alice.clone(), member_jid: carol.clone(), role: "member", timestamp: 1107i64 })?
+        let e_owner_role = try { let _ = set_community_member(db, CommunityMemberSpec { community_jid: cid.clone(), actor_jid: alice.clone(), member_jid: alice.clone(), role: "admin", timestamp: 1108i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_owner_role is ClientErrorKind.InvalidState
+        assert list_community_members(db, cid)?.len() == 3u64
+
+        assert add_community_subgroup(db, CommunitySubgroupSpec { community_jid: cid.clone(), actor_jid: alice.clone(), group_jid: g2.clone(), timestamp: 1200i64 })?
+        assert !add_community_subgroup(db, CommunitySubgroupSpec { community_jid: cid.clone(), actor_jid: alice.clone(), group_jid: g2.clone(), timestamp: 1201i64 })?
+        assert list_community_subgroups(db, cid)?.len() == 1u64
+        let e_sub_missing = try { let _ = add_community_subgroup(db, CommunitySubgroupSpec { community_jid: cid.clone(), actor_jid: alice.clone(), group_jid: "120363000000000999@g.us", timestamp: 1202i64 })?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_sub_missing is ClientErrorKind.NotFound
+        let edited = edit_community_metadata(db, CommunityEditSpec { community_jid: cid.clone(), actor_jid: bob.clone(), name: "Comunidade 2", description: "nova", timestamp: 1300i64 })?
+        assert edited.name == "Comunidade 2" && edited.description == "nova"
+        let e_member_edit = try { let _ = edit_community_metadata(db, CommunityEditSpec { community_jid: cid.clone(), actor_jid: carol.clone(), name: "x", description: "", timestamp: 1301i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_member_edit is ClientErrorKind.InvalidState
+        let announced = set_community_announcement(db, CommunitySubgroupSpec { community_jid: cid.clone(), actor_jid: alice.clone(), group_jid: g2.clone(), timestamp: 1302i64 })?
+        assert announced.announcement_group_jid == g2
+
+        let node = encode_community_node(db, cid)?
+        let (rec_dec, subs_dec) = decode_community_node(node)?
+        assert rec_dec.jid == cid && rec_dec.name == "Comunidade 2" && rec_dec.announcement_group_jid == g2
+        assert subs_dec.len() == 1u64 && subs_dec[0u64] == g2
+        let e_decode = try { let _ = decode_community_node([4u8, 5u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e_decode is ClientErrorKind.Protocol
+        assert remove_community_subgroup(db, CommunitySubgroupRemove { community_jid: cid.clone(), actor_jid: bob.clone(), group_jid: g2.clone() })?
+        assert list_community_subgroups(db, cid)?.len() == 0u64
+
+        let leave_carol = leave_community(db, cid, carol)?
+        assert leave_carol.remaining == 2u64 && !leave_carol.deleted
+        let e_owner_leave = try { let _ = leave_community(db, cid, alice)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_owner_leave is ClientErrorKind.InvalidState
+        let e_owner_dup_leave = try { let _ = leave_community(db, cid, carol)?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_owner_dup_leave is ClientErrorKind.NotFound
+        let e_del_bob = try { let _ = delete_community(db, cid, bob)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_del_bob is ClientErrorKind.InvalidState
+        assert delete_community(db, cid, alice)?
+        assert load_community_metadata(db, cid)? is .None
+        let e_del_missing = try { let _ = delete_community(db, cid, alice)?; ClientErrorKind.NotFound } catch { e => e.kind }
+        assert e_del_missing is ClientErrorKind.NotFound
+
+        // Validation failures.
+        let e_bad = try { let _ = create_community(db, CommunitySpec { jid: "bad", name: "x", description: "", announcement_group_jid: g1.clone(), owner_jid: alice.clone(), created_at: 1i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad is ClientErrorKind.InvalidInput
+        let e_bad_group = try { let _ = create_community(db, CommunitySpec { jid: "120363000000000556@community", name: "x", description: "", announcement_group_jid: "bad", owner_jid: alice.clone(), created_at: 1i64 })?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad_group is ClientErrorKind.InvalidInput
+    }
+}

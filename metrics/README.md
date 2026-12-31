@@ -14,7 +14,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | Field | Type | Description |
 |---|---|---|
 | `session_id` | string | UTC timestamp/ID, e.g. `2026-12-30T20:10:00Z-m1-wabinary` |
-| `phase` | string | Milestone: `M1`..`M8`, `UI` (native UI library slice) or `post-MVP` |
+| `phase` | string | Milestone: `M1`..`M9`, `UI` (native UI library slice) or `post-MVP` |
 | `task` | string | Short task name |
 | `model` | string | OpenCode model id, e.g. `opencode-go/deepseek-v4.1-flash` |
 | `started_at` / `ended_at` | string/null | ISO-8601 UTC |
@@ -52,6 +52,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | M6 | 1:1 messaging/receipts/outbox retry + Noise-framed mock transport + CLI send/watch/bench | opencode-go/deepseek-v4.1-flash | — | 77/77 | 0 | — | — |
 | M7 | groups & sync core (sender keys, group messaging, app-state/history sync) + CI efficiency | opencode-go/deepseek-v4.1-flash | — | 92/92 | 0 | — | — |
 | M8 | media core (validation/crypto/progressive/proto) + upload/download manager + cache bounds + bench-media | opencode-go/deepseek-v4.1-flash | — | 100/100 | 0 | — | — |
+| M9 | status/channels/communities/view events core + contracts + schema v6 + bench-social | opencode-go/deepseek-v4.1-flash | — | 107/107 | 0 | — | — |
 
 ## Files
 
