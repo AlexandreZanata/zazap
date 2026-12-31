@@ -1,0 +1,282 @@
+/// Appearance tokens and theme resolution for Zazap UI.
+/// Values mirror docs/design/zazap/zazap-tokens.json (reference px / 2 = logical points at 2x).
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum ThemeId {
+    ClassicDark,
+    ClassicLight,
+    MinimalLight,
+    MinimalDark,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ColorRole {
+    Canvas,
+    Rail,
+    Panel,
+    Field,
+    Divider,
+    ControlBorder,
+    Text,
+    Muted,
+    Selected,
+    Accent,
+    OnAccent,
+    Active,
+    OnActive,
+    Badge,
+    OnBadge,
+    Received,
+    Author,
+    Sent,
+    OnSent,
+    SentMeta,
+    Receipt,
+    Code,
+    Keyword,
+    Function,
+    Type,
+    Focus,
+    CodeBadge,
+    OnCodeBadge,
+}
+
+@derive(Copy, Eq, Show)
+pub enum WallpaperMode {
+    Doodles,
+    None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum AvatarMode {
+    Color,
+    GrayscaleGroups,
+}
+
+pub fn default_theme() -> ThemeId { ThemeId.ClassicDark }
+
+pub fn all_themes() -> Vec<ThemeId> {
+    let out: Vec<ThemeId> = [
+        ThemeId.ClassicDark,
+        ThemeId.ClassicLight,
+        ThemeId.MinimalLight,
+        ThemeId.MinimalDark,
+    ]
+    out
+}
+
+pub fn theme_key(theme: ThemeId) -> str {
+    match theme {
+        ThemeId.ClassicDark => "classic-dark",
+        ThemeId.ClassicLight => "classic-light",
+        ThemeId.MinimalLight => "minimal-light",
+        ThemeId.MinimalDark => "minimal-dark",
+    }
+}
+
+pub fn theme_from_key(key: str) -> Option<ThemeId> {
+    if key == "classic-dark" { return .Some(ThemeId.ClassicDark) }
+    if key == "classic-light" { return .Some(ThemeId.ClassicLight) }
+    if key == "minimal-light" { return .Some(ThemeId.MinimalLight) }
+    if key == "minimal-dark" { return .Some(ThemeId.MinimalDark) }
+    .None
+}
+
+pub fn theme_label_pt(theme: ThemeId) -> str {
+    match theme {
+        ThemeId.ClassicDark => "Clássico escuro",
+        ThemeId.ClassicLight => "Clássico claro",
+        ThemeId.MinimalLight => "Minimalista claro",
+        ThemeId.MinimalDark => "Minimalista escuro",
+    }
+}
+
+pub fn wallpaper_mode(theme: ThemeId) -> WallpaperMode {
+    match theme {
+        ThemeId.ClassicDark => WallpaperMode.Doodles,
+        ThemeId.ClassicLight => WallpaperMode.Doodles,
+        ThemeId.MinimalLight => WallpaperMode.None,
+        ThemeId.MinimalDark => WallpaperMode.None,
+    }
+}
+
+pub fn is_minimal(theme: ThemeId) -> bool {
+    theme is ThemeId.MinimalLight || theme is ThemeId.MinimalDark
+}
+
+pub fn avatar_mode(theme: ThemeId) -> AvatarMode {
+    if is_minimal(theme) { AvatarMode.GrayscaleGroups } else { AvatarMode.Color }
+}
+
+/// Colour resolved by role, never read from JSON at paint time.
+pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
+    match theme {
+        ThemeId.ClassicDark => match role {
+            ColorRole.Canvas => 0x070B0Eu32,
+            ColorRole.Rail => 0x0C1013u32,
+            ColorRole.Panel => 0x0B0F12u32,
+            ColorRole.Field => 0x171B1Fu32,
+            ColorRole.Divider => 0x2B3136u32,
+            ColorRole.ControlBorder => 0x717C84u32,
+            ColorRole.Text => 0xF5F7F8u32,
+            ColorRole.Muted => 0xB6C0C6u32,
+            ColorRole.Selected => 0x242A2Eu32,
+            ColorRole.Accent => 0x55F5AAu32,
+            ColorRole.OnAccent => 0x071A13u32,
+            ColorRole.Active => 0x084635u32,
+            ColorRole.OnActive => 0x99FFCCu32,
+            ColorRole.Badge => 0x55F5AAu32,
+            ColorRole.OnBadge => 0x06120Bu32,
+            ColorRole.Received => 0x1D2327u32,
+            ColorRole.Author => 0xFFC299u32,
+            ColorRole.Sent => 0x074A3Au32,
+            ColorRole.OnSent => 0xF6FAF8u32,
+            ColorRole.SentMeta => 0xC3E6DBu32,
+            ColorRole.Receipt => 0x64DAFFu32,
+            ColorRole.Code => 0x111619u32,
+            ColorRole.Keyword => 0xE4A4FFu32,
+            ColorRole.Function => 0x79D6FFu32,
+            ColorRole.Type => 0xFFE090u32,
+            ColorRole.Focus => 0x64F6B8u32,
+            ColorRole.CodeBadge => 0x0967CBu32,
+            ColorRole.OnCodeBadge => 0xFFFFFFu32,
+        },
+        ThemeId.ClassicLight => match role {
+            ColorRole.Canvas => 0xF1F7F5u32,
+            ColorRole.Rail => 0xF4F9F7u32,
+            ColorRole.Panel => 0xFFFFFFu32,
+            ColorRole.Field => 0xF5F7F6u32,
+            ColorRole.Divider => 0xD9E2DFu32,
+            ColorRole.ControlBorder => 0x77817Cu32,
+            ColorRole.Text => 0x101715u32,
+            ColorRole.Muted => 0x475451u32,
+            ColorRole.Selected => 0xE2FDECu32,
+            ColorRole.Accent => 0x00743Eu32,
+            ColorRole.OnAccent => 0xFFFFFFu32,
+            ColorRole.Active => 0xCBFADEu32,
+            ColorRole.OnActive => 0x005331u32,
+            ColorRole.Badge => 0x00D56Bu32,
+            ColorRole.OnBadge => 0x06180Cu32,
+            ColorRole.Received => 0xFFFFFFu32,
+            ColorRole.Author => 0x9C3415u32,
+            ColorRole.Sent => 0xD1FDE2u32,
+            ColorRole.OnSent => 0x0A1F18u32,
+            ColorRole.SentMeta => 0x32594Eu32,
+            ColorRole.Receipt => 0x006176u32,
+            ColorRole.Code => 0xF9FAFAu32,
+            ColorRole.Keyword => 0x791BA7u32,
+            ColorRole.Function => 0x005C8Cu32,
+            ColorRole.Type => 0x845000u32,
+            ColorRole.Focus => 0x006A38u32,
+            ColorRole.CodeBadge => 0x0967CBu32,
+            ColorRole.OnCodeBadge => 0xFFFFFFu32,
+        },
+        ThemeId.MinimalLight => match role {
+            ColorRole.Canvas => 0xFFFFFFu32,
+            ColorRole.Rail => 0xFFFFFFu32,
+            ColorRole.Panel => 0xFFFFFFu32,
+            ColorRole.Field => 0xFFFFFFu32,
+            ColorRole.Divider => 0xE2E2E2u32,
+            ColorRole.ControlBorder => 0x858585u32,
+            ColorRole.Text => 0x101010u32,
+            ColorRole.Muted => 0x505050u32,
+            ColorRole.Selected => 0xEDEDEDu32,
+            ColorRole.Accent => 0x000000u32,
+            ColorRole.OnAccent => 0xFFFFFFu32,
+            ColorRole.Active => 0x000000u32,
+            ColorRole.OnActive => 0xFFFFFFu32,
+            ColorRole.Badge => 0x000000u32,
+            ColorRole.OnBadge => 0xFFFFFFu32,
+            ColorRole.Received => 0xF1F1F1u32,
+            ColorRole.Author => 0x9C3415u32,
+            ColorRole.Sent => 0x000000u32,
+            ColorRole.OnSent => 0xFFFFFFu32,
+            ColorRole.SentMeta => 0xD6D6D6u32,
+            ColorRole.Receipt => 0xFFFFFFu32,
+            ColorRole.Code => 0xFFFFFFu32,
+            ColorRole.Keyword => 0x791BA7u32,
+            ColorRole.Function => 0x005C8Cu32,
+            ColorRole.Type => 0x845000u32,
+            ColorRole.Focus => 0x000000u32,
+            ColorRole.CodeBadge => 0x0967CBu32,
+            ColorRole.OnCodeBadge => 0xFFFFFFu32,
+        },
+        ThemeId.MinimalDark => match role {
+            ColorRole.Canvas => 0x000000u32,
+            ColorRole.Rail => 0x000000u32,
+            ColorRole.Panel => 0x000000u32,
+            ColorRole.Field => 0x000000u32,
+            ColorRole.Divider => 0x292929u32,
+            ColorRole.ControlBorder => 0x737373u32,
+            ColorRole.Text => 0xF9F9F9u32,
+            ColorRole.Muted => 0xBFBFBFu32,
+            ColorRole.Selected => 0x1E1E1Eu32,
+            ColorRole.Accent => 0xFFFFFFu32,
+            ColorRole.OnAccent => 0x000000u32,
+            ColorRole.Active => 0xFFFFFFu32,
+            ColorRole.OnActive => 0x000000u32,
+            ColorRole.Badge => 0xFFFFFFu32,
+            ColorRole.OnBadge => 0x000000u32,
+            ColorRole.Received => 0x1C1C1Cu32,
+            ColorRole.Author => 0xFFC299u32,
+            ColorRole.Sent => 0xFFFFFFu32,
+            ColorRole.OnSent => 0x000000u32,
+            ColorRole.SentMeta => 0x414141u32,
+            ColorRole.Receipt => 0x000000u32,
+            ColorRole.Code => 0x0B0B0Bu32,
+            ColorRole.Keyword => 0xE4A4FFu32,
+            ColorRole.Function => 0x79D6FFu32,
+            ColorRole.Type => 0xFFE090u32,
+            ColorRole.Focus => 0xFFFFFFu32,
+            ColorRole.CodeBadge => 0x0967CBu32,
+            ColorRole.OnCodeBadge => 0xFFFFFFu32,
+        },
+    }
+}
+
+pub fn canvas(theme: ThemeId) -> u32 { color(theme, ColorRole.Canvas) }
+pub fn received(theme: ThemeId) -> u32 { color(theme, ColorRole.Received) }
+pub fn sent(theme: ThemeId) -> u32 { color(theme, ColorRole.Sent) }
+pub fn on_sent(theme: ThemeId) -> u32 { color(theme, ColorRole.OnSent) }
+pub fn author(theme: ThemeId) -> u32 { color(theme, ColorRole.Author) }
+pub fn keyword(theme: ThemeId) -> u32 { color(theme, ColorRole.Keyword) }
+pub fn focus_color(theme: ThemeId) -> u32 { color(theme, ColorRole.Focus) }
+
+pub fn rgb_channels(c: u32) -> [u8; 3] {
+    [((c >> 16u32) & 255u32).to_u8(), ((c >> 8u32) & 255u32).to_u8(), (c & 255u32).to_u8()]
+}
+
+fn linear_channel(v: u8) -> f32 {
+    let s = v.to_f32() / 255.0
+    if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) }
+}
+
+fn relative_luminance(c: u32) -> f32 {
+    let ch = rgb_channels(c)
+    0.2126 * linear_channel(ch[0]) + 0.7152 * linear_channel(ch[1]) + 0.0722 * linear_channel(ch[2])
+}
+
+pub fn contrast_ratio(a: u32, b: u32) -> f32 {
+    let la = relative_luminance(a)
+    let lb = relative_luminance(b)
+    let hi = std.f32.max(la, lb)
+    let lo = std.f32.min(la, lb)
+    (hi + 0.05) / (lo + 0.05)
+}
+
+pub fn grayscale(c: u32) -> u32 {
+    let ch = rgb_channels(c)
+    let y = (ch[0].to_u32() * 2126u32 + ch[1].to_u32() * 7152u32 + ch[2].to_u32() * 722u32) / 10000u32
+    (y << 16u32) | (y << 8u32) | y
+}
+
+pub fn is_neutral(c: u32) -> bool {
+    let ch = rgb_channels(c)
+    let hi = std.num.max<u64>(ch[0].to_u64(), std.num.max<u64>(ch[1].to_u64(), ch[2].to_u64()))
+    let lo = std.num.min<u64>(ch[0].to_u64(), std.num.min<u64>(ch[1].to_u64(), ch[2].to_u64()))
+    hi - lo <= 2u64
+}
+
+/// Minimal themes keep only three colour exceptions: person avatars, author names, code syntax.
+pub fn ui_color_must_be_neutral(theme: ThemeId) -> bool { is_minimal(theme) }

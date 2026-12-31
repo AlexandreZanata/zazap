@@ -1,0 +1,162 @@
+/// Layout geometry in logical points (reference image px / 2 at 2x backing scale).
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect { Rect { x, y, w, h } }
+pub fn Rect.right(r: Rect) -> f32 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f32 { r.y + r.h }
+pub fn Rect.contains(r: Rect, x: f32, y: f32) -> bool { x >= r.x && x <= r.right() && y >= r.y && y <= r.bottom() }
+
+pub const REFERENCE_PX_W: f32 = 1585.0
+pub const REFERENCE_PX_H: f32 = 992.0
+pub const REF_W: f32 = 793.0
+pub const REF_H: f32 = 496.0
+
+pub const RAIL_W: f32 = 40.0
+pub const SIDEBAR_W: f32 = 206.0
+pub const HEADER_H: f32 = 44.0
+pub const CHAT_ROW_H: f32 = 42.5
+pub const AVATAR: f32 = 32.0
+pub const AUTHOR_AVATAR: f32 = 32.0
+pub const COMPOSER_H: f32 = 35.0
+pub const COMPOSER_INSET_X: f32 = 10.0
+pub const COMPOSER_INSET_BOTTOM: f32 = 12.0
+
+pub const RADIUS_ROW: f32 = 5.0
+pub const RADIUS_BUBBLE: f32 = 7.0
+pub const RADIUS_COMPOSER: f32 = 9.0
+pub const RADIUS_CODE: f32 = 6.0
+
+pub const FONT_BRAND: f32 = 16.0
+pub const FONT_CHAT_TITLE: f32 = 13.0
+pub const FONT_CONTACT: f32 = 10.0
+pub const FONT_PREVIEW: f32 = 8.5
+pub const FONT_MESSAGE: f32 = 10.5
+pub const FONT_META: f32 = 8.0
+pub const FONT_CODE: f32 = 9.5
+
+pub const NARROW_BREAKPOINT: f32 = 560.0
+
+@derive(Copy, Eq, Show)
+pub struct FrameLayout {
+    pub width: f32,
+    pub height: f32,
+    pub narrow: bool,
+    pub rail_w: f32,
+    pub sidebar_w: f32,
+    pub chat_x: f32,
+    pub chat_w: f32,
+    pub header_h: f32,
+    pub row_h: f32,
+    pub avatar: f32,
+    pub composer_h: f32,
+    pub composer_inset_x: f32,
+    pub composer_inset_bottom: f32,
+    pub sidebar_pad: f32,
+}
+
+pub fn layout_for(width: f32, height: f32) -> FrameLayout {
+    if width < NARROW_BREAKPOINT {
+        FrameLayout {
+            width,
+            height,
+            narrow: true,
+            rail_w: 0.0,
+            sidebar_w: width,
+            chat_x: 0.0,
+            chat_w: width,
+            header_h: HEADER_H,
+            row_h: CHAT_ROW_H,
+            avatar: AVATAR,
+            composer_h: COMPOSER_H,
+            composer_inset_x: 8.0,
+            composer_inset_bottom: 10.0,
+            sidebar_pad: 4.0,
+        }
+    } else {
+        let avail_chat = width - RAIL_W - SIDEBAR_W
+        let sidebar_w = if avail_chat < 300.0 {
+            std.num.max<f32>(170.0, width - RAIL_W - 300.0)
+        } else {
+            SIDEBAR_W
+        }
+        FrameLayout {
+            width,
+            height,
+            narrow: false,
+            rail_w: RAIL_W,
+            sidebar_w,
+            chat_x: RAIL_W + sidebar_w,
+            chat_w: width - RAIL_W - sidebar_w,
+            header_h: HEADER_H,
+            row_h: CHAT_ROW_H,
+            avatar: AVATAR,
+            composer_h: COMPOSER_H,
+            composer_inset_x: COMPOSER_INSET_X,
+            composer_inset_bottom: COMPOSER_INSET_BOTTOM,
+            sidebar_pad: 4.0,
+        }
+    }
+}
+
+pub fn rail_rect(l: FrameLayout) -> Rect { rect(0.0, 0.0, l.rail_w, l.height) }
+pub fn sidebar_rect(l: FrameLayout) -> Rect { rect(l.rail_w, 0.0, l.sidebar_w, l.height) }
+pub fn chat_rect(l: FrameLayout) -> Rect { rect(l.chat_x, 0.0, l.chat_w, l.height) }
+pub fn chat_header_rect(l: FrameLayout) -> Rect { rect(l.chat_x, 0.0, l.chat_w, l.header_h) }
+pub fn chat_body_rect(l: FrameLayout) -> Rect {
+    let top = l.header_h
+    let h = std.num.max<f32>(0.0, l.height - top - l.composer_h - l.composer_inset_bottom - 8.0)
+    rect(l.chat_x, top, l.chat_w, h)
+}
+pub fn composer_rect(l: FrameLayout) -> Rect {
+    rect(
+        l.chat_x + l.composer_inset_x,
+        l.height - l.composer_inset_bottom - l.composer_h,
+        l.chat_w - 2.0 * l.composer_inset_x,
+        l.composer_h,
+    )
+}
+pub fn sidebar_brand_rect(l: FrameLayout) -> Rect {
+    rect(l.rail_w + l.sidebar_pad, 0.0, l.sidebar_w - 2.0 * l.sidebar_pad, 40.0)
+}
+pub fn sidebar_search_rect(l: FrameLayout) -> Rect {
+    rect(l.rail_w + 7.0, 43.0, l.sidebar_w - 14.0, 24.0)
+}
+pub fn sidebar_filters_rect(l: FrameLayout) -> Rect {
+    rect(l.rail_w + 6.0, 73.0, l.sidebar_w - 12.0, 20.0)
+}
+pub fn sidebar_list_rect(l: FrameLayout) -> Rect {
+    let top = 104.0
+    rect(l.rail_w, top, l.sidebar_w, std.num.max<f32>(0.0, l.height - top))
+}
+pub fn contact_row_rect(l: FrameLayout, visible_index: u64) -> Rect {
+    rect(
+        l.rail_w + 2.0,
+        104.0 + visible_index.to_f32() * l.row_h,
+        l.sidebar_w - 8.0,
+        l.row_h,
+    )
+}
+
+pub fn narrow_back_rect(l: FrameLayout) -> Rect { rect(6.0, 8.0, 28.0, 28.0) }
+pub fn narrow_rail_visible(l: FrameLayout, screen_narrow_list: bool) -> bool { !l.narrow || screen_narrow_list }
+
+/// Visible range bounds for a vertical list with uniform row height.
+pub fn visible_uniform_range(scroll: f32, viewport_h: f32, row_h: f32, count: u64, overscan: u64) -> (u64, u64) {
+    if count == 0u64 || row_h <= 0.0 || viewport_h <= 0.0 { return (0u64, 0u64) }
+    let first = if scroll <= 0.0 { 0u64 } else { (scroll / row_h).to_u64() }
+    let mut_start = first
+    if first > overscan {
+        mut_start = first - overscan
+    }
+    let visible = (viewport_h / row_h).to_u64() + 2u64
+    let end = std.num.min<u64>(count, mut_start + visible + overscan * 2u64)
+    (mut_start, end)
+}

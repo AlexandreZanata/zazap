@@ -14,7 +14,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | Field | Type | Description |
 |---|---|---|
 | `session_id` | string | UTC timestamp/ID, e.g. `2026-12-30T20:10:00Z-m1-wabinary` |
-| `phase` | string | Milestone: `M1`..`M6` (or `post-MVP`) |
+| `phase` | string | Milestone: `M1`..`M6`, `UI` (native UI library slice) or `post-MVP` |
 | `task` | string | Short task name |
 | `model` | string | OpenCode model id, e.g. `opencode-go/deepseek-v4.1-flash` |
 | `started_at` / `ended_at` | string/null | ISO-8601 UTC |
@@ -45,6 +45,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 |---|---|---|---|---|---|---|---|
 | M1 | workspace split + WABinary codec + contracts | opencode-go/deepseek-v4.1-flash | 457 | 17/17 | 0 | 36943413 | 0.00 |
 | M2 | waproto wire subset + typed MVP schemas + contracts | opencode-go/deepseek-v4.1-flash | 268 | 28/28 | 0 | 50339668 | 0.00 |
+| UI | native UI library + four themes + deterministic demo + captures/benchmark | opencode-go/deepseek-v4.1-flash | — | 49/49 | 0 | — | — |
 
 ## Files
 

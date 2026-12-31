@@ -1,0 +1,174 @@
+/// Platform-independent syntax analysis for code blocks. Intervals are computed once and
+/// reused across theme changes; painting only resolves each span's role to a color.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum SyntaxKind {
+    Plain,
+    Keyword,
+    Function,
+    Type,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start: u64,
+    pub len: u64,
+    pub kind: SyntaxKind,
+}
+
+pub const CODE_LANGUAGE: str = "TypeScript"
+pub const CODE_SOURCE: str = "function autonomia(litros: number, kmL: number) {\n  return litros * kmL\n}"
+
+fn is_ident_start(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 36u8
+}
+
+fn is_ident_continue(b: u8) -> bool {
+    is_ident_start(b) || (b >= 48u8 && b <= 57u8)
+}
+
+fn is_space(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+fn is_keyword(word: str) -> bool {
+    if word == "function" || word == "return" || word == "const" || word == "let" || word == "var" { return true }
+    if word == "if" || word == "else" || word == "for" || word == "while" || word == "class" { return true }
+    if word == "interface" || word == "type" || word == "import" || word == "export" || word == "from" { return true }
+    if word == "new" || word == "async" || word == "await" || word == "throw" || word == "try" || word == "catch" { return true }
+    if word == "true" || word == "false" || word == "null" || word == "undefined" { return true }
+    false
+}
+
+fn is_builtin_type(word: str) -> bool {
+    word == "number" || word == "string" || word == "boolean" || word == "any" || word == "void"
+        || word == "unknown" || word == "never" || word == "object"
+}
+
+fn push_span(mut spans: Vec<Span>, start: u64, len: u64, kind: SyntaxKind) {
+    if len == 0u64 { return }
+    if spans.len() > 0u64 {
+        let last_ix = spans.len() - 1u64
+        let last = spans[last_ix]
+        if last.kind == kind && last.start + last.len == start {
+            spans[last_ix] = Span { start: last.start, len: last.len + len, kind }
+            return
+        }
+    }
+    spans.push(Span { start, len, kind })
+}
+
+pub fn highlight_ts(source: str) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    let n = source.len()
+    let i = 0u64
+    let expect_function = false
+    let expect_type = false
+    while i < n {
+        let b = source.byte(i)
+        if is_space(b) || b == 34u8 || b == 39u8 || b == 96u8 {
+            // Whitespace and string literals are plain; strings are kept opaque in this subset.
+            let start = i
+            if b == 34u8 || b == 39u8 || b == 96u8 {
+                let quote = b
+                i = i + 1u64
+                while i < n && source.byte(i) != quote {
+                    if source.byte(i) == 92u8 && i + 1u64 < n { i = i + 2u64 } else { i = i + 1u64 }
+                }
+                if i < n { i = i + 1u64 }
+            } else {
+                while i < n && is_space(source.byte(i)) { i = i + 1u64 }
+            }
+            push_span(mut spans, start, i - start, SyntaxKind.Plain)
+        } else if is_ident_start(b) {
+            let start = i
+            i = i + 1u64
+            while i < n && is_ident_continue(source.byte(i)) { i = i + 1u64 }
+            let word = source[start..i]
+            let kind = if is_keyword(word) {
+                SyntaxKind.Keyword
+            } else if expect_function {
+                SyntaxKind.Function
+            } else if expect_type && is_builtin_type(word) {
+                SyntaxKind.Type
+            } else {
+                SyntaxKind.Plain
+            }
+            expect_function = word == "function"
+            if expect_function {
+                // `function` keyword is followed by the function name.
+                expect_function = true
+            } else {
+                expect_function = false
+            }
+            if kind == SyntaxKind.Function { expect_function = false }
+            if kind != SyntaxKind.Type { expect_type = false }
+            push_span(mut spans, start, i - start, kind)
+        } else if b >= 48u8 && b <= 57u8 {
+            let start = i
+            while i < n && ((source.byte(i) >= 48u8 && source.byte(i) <= 57u8) || source.byte(i) == 46u8) { i = i + 1u64 }
+            push_span(mut spans, start, i - start, SyntaxKind.Plain)
+            expect_type = false
+        } else {
+            let start = i
+            i = i + 1u64
+            if b == 58u8 {
+                expect_type = true
+            } else if b == 44u8 || b == 41u8 || b == 40u8 || b == 59u8 || b == 123u8 || b == 125u8 || b == 61u8 {
+                expect_type = false
+            }
+            push_span(mut spans, start, i - start, SyntaxKind.Plain)
+        }
+    }
+    spans
+}
+
+pub fn highlight(language: str, source: str) -> Vec<Span> {
+    if source.is_empty() { return [] }
+    let lang = trim_lower(language)
+    if lang == "typescript" || lang == "ts" || lang == "tsx" {
+        highlight_ts(source)
+    } else {
+        let spans: Vec<Span> = []
+        spans.push(Span { start: 0u64, len: source.len(), kind: SyntaxKind.Plain })
+        spans
+    }
+}
+
+fn trim_lower(s: str) -> str {
+    let n = s.len()
+    let start = 0u64
+    let end = n
+    while start < end && is_space(s.byte(start)) { start = start + 1u64 }
+    while end > start && is_space(s.byte(end - 1u64)) { end = end - 1u64 }
+    let out: Vec<u8> = []
+    for i in start..end {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    std.text.from_utf8_slice(out) ?? s.clone()
+}
+
+/// Caches parsed spans for the current code block so a palette change reuses the intervals.
+pub struct SyntaxCache {
+    pub language: str = "",
+    pub source: str = "",
+    pub spans: Vec<Span> = [],
+    pub hits: u64 = 0u64,
+    pub misses: u64 = 0u64,
+}
+
+pub fn syntax_cache_get(mut c: SyntaxCache, language: str, source: str) -> Vec<Span> {
+    if c.language == language && c.source == source && c.spans.len() > 0u64 {
+        c.hits += 1u64
+        return c.spans.clone()
+    }
+    c.language = language.clone()
+    c.source = source.clone()
+    c.spans = highlight(language, source)
+    c.misses += 1u64
+    c.spans.clone()
+}

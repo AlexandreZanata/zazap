@@ -1,6 +1,6 @@
 # Zazap — Logical contracts and state coverage
 
-**Status:** M2 — `ClientState` contract, WABinary codec contract and waproto wire/schema contract implemented.
+**Status:** M2 + UI — `ClientState` contract, WABinary codec contract, waproto wire/schema contract and the Zazap UI shell/state contract implemented.
 
 Every state machine, persisted enum and protocol state transition in Zazap is specified as a **logical contract** and protected by tests that cover **all states and all inputs/events**.
 
@@ -98,7 +98,51 @@ Invariants: decoder total (`T` or `WireError`), no panic on malformed input, len
 
 Tests: 11 waproto tests; workspace total 28/28, 0 lint.
 
-## 5. Planned contracts (to implement with each milestone)
+## 5. Implemented contract: Zazap UI shell and state (`pkg/zazap_ui`, `apps/zazap-ui`)
+
+The UI library is split into a pure, capability-free core (`pkg/zazap_ui`, `caps: []`) and a native platform adapter (`apps/zazap-ui`, `pkg/ui` + FFI allowed only in the adapter). The core owns tokens, layout metrics, syntax spans, demo data, virtual indexing, state transitions, persistence encoding and the shell contract; the adapter only draws and routes window/input/clipboard/filesystem effects.
+
+### Shell state machine (`state.blood::shell_step`)
+
+Universe: **6 states** — `WideChat`, `WideSettings`, `NarrowList`, `NarrowChat`, `NarrowListSettings`, `NarrowChatSettings`.
+Events: **6** — `OpenSettings`, `CloseSettings`, `SelectChat`, `Back`, `ResizeNarrow`, `ResizeWide`.
+Allowed transitions: **16** of **36** pairs; the remaining **20** return `.Err(InvalidShellTransition)`.
+
+| State \ Event | OpenSettings | CloseSettings | SelectChat | Back | ResizeNarrow | ResizeWide |
+|---|---|---|---|---|---|---|
+| `WideChat` | WideSettings | Err | WideChat | Err | NarrowChat | Err |
+| `WideSettings` | Err | WideChat | Err | Err | NarrowChatSettings | Err |
+| `NarrowList` | NarrowListSettings | Err | NarrowChat | Err | Err | WideChat |
+| `NarrowChat` | NarrowChatSettings | Err | NarrowChat | NarrowList | Err | WideChat |
+| `NarrowListSettings` | Err | NarrowList | Err | Err | Err | WideSettings |
+| `NarrowChatSettings` | Err | NarrowChat | Err | Err | Err | WideSettings |
+
+Invariants tested (`pkg/zazap_ui/zazap_ui_tests.blood`):
+
+- All 6 states and 6 events are complete, distinct universes; all 36 pairs match an independent oracle; 16 valid, 20 invalid.
+- Every state is reachable from the initial `WideChat`: `WideChat --OpenSettings--> WideSettings --ResizeNarrow--> NarrowChatSettings`, `NarrowChatSettings --CloseSettings--> NarrowChat --Back--> NarrowList --OpenSettings--> NarrowListSettings` (and `ResizeWide` returns to the wide counterpart).
+- `Esc` closes the active layer: settings, search focus/query, then narrow chat back to list; unsupported transitions never silently change state.
+- Accessibility labels exist for all six screen states (`screen_accessible_label`) and the adapter exposes click/field/action labels; focus order is exercised by the Scene keyboard tests.
+- Theme persistence: `prefs_encode(theme)` / `prefs_decode(text)` round-trips all four themes with unknown/empty values falling back to `classic-dark`; the adapter persists via `std.sys.Fs` (`config_dir/zazap/ui.prefs`) and restores on startup unless `--ephemeral` is passed.
+
+### Pure UI contracts and coverage
+
+| Area | Module | Tested invariants |
+|---|---|---|
+| Themes/tokens | `theme.blood` | Four role-based palettes matching `docs/design/zazap/zazap-tokens.json`; default `classic-dark`; exact colors for canvas/accent/sent/author/keyword/focus; WCAG ≥4.5:1 for text pairs and ≥3:1 for focus/borders/receipts in all four themes; minimal themes neutral on every UI role, with exactly the three exceptions (person avatars natural, bubble author terracotta/peach, TS badge + code syntax colors); group/brand/landscape grayscale in minimal themes |
+| Layout | `layout.blood` | Reference geometry at 793×496 pt / 2× scale (rail 40, sidebar 206, header 44, row 42.5, avatar 32, composer 35 with 10/12 insets), narrow breakpoint 560 pt, responsive 1280×720 / 1920×1080 and 100/125/150% logical scales in adapter tests |
+| Syntax | `syntax.blood` | Exact TypeScript snippet spans: keyword `function`/`return`, function `autonomia`, types `number`; contiguous coverage; unknown language degrades to plain monospace; `SyntaxCache` reuses spans across theme changes |
+| Data | `data.blood` | Nine deterministic contacts, five Abastevo Dev messages with authors/times/receipts/reaction and the exact code block; demo stays separate from protocol data |
+| Virtualization | `virtual.blood` | `VirtualIndex` binary-search visible window, overscan bound, anchor-preserving prepend/recalculation; 100k messages / 10k chats bounded to visible rows |
+| State behavior | `state.blood` | Filters (Todas/Não lidas/Favoritas/Grupos), search generation cancellation (`apply_search_results` drops stale results), per-conversation drafts, local send appends message + preview, Shift+Enter newline, code insertion, copy request contains only exact code (`CODE_SOURCE`) with no metadata, `CopyResult(false)` shows failure (never “Copiado”), copy success shows “Copiado”, bounded code scroll, virtual message scroll, keyboard selection movement; theme change preserves conversation, selection, draft, focus, reading position and history |
+| Synthetic scale | `synthetic.blood` | On-demand 10,000 chats / 100,000 messages; materialization test renders <800 scene nodes and ≤20 visible contacts/messages |
+| Native adapter | `apps/zazap-ui/app_tests.blood` | Real `pkg/ui` Scene headless tests: all four themes same geometry/a11y and minimal omits wallpaper node; click chat/filters/settings/theme/back; Ctrl+K search focus/query/filter/Esc clear; composer typing/Shift+Enter/Enter send/code button; copy request + failure/success labels; narrow resize transitions; arrow-key chat navigation with maintained search focus; wheel virtual history scroll; long-text wrapping within chat width; no-results state; theme change while typing preserving draft/chat; responsive resizes; prefs filesystem round-trip |
+
+Feature progress (local demo vs integrated protocol) is tracked in `README.md` and `docs/RECON.md`; this contract covers presentation/interaction only and does not alter protocol, authentication or network code.
+
+Tests: 21 UI tests (11 core UI + 10 native adapter), workspace total 49/49, 0 lint.
+
+## 6. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -117,7 +161,7 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 | Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 6. Windows parity rule for contracts
+## 7. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

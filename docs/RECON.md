@@ -75,8 +75,8 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| CHAT-01 | Chat list with recent activity ordering | Yes | M6 | todo |
-| CHAT-02 | Open 1:1 chat and group chat | Yes | M6/M7 | todo |
+| CHAT-01 | Chat list with recent activity ordering | Yes | M6 | verify — UI demo local (9 contacts, virtualized list); protocol mailbox pending M6 |
+| CHAT-02 | Open 1:1 chat and group chat | Yes | M6/M7 | verify — UI demo local conversation switching; integrated chat pending M6/M7 |
 | CHAT-03 | Start new chat (new-chat dialog/search) | Yes | M6 | todo |
 | CHAT-04 | Pin chats | Yes | M7 | todo |
 | CHAT-05 | Archive/unarchive chats; archived section | Yes | M7 | todo |
@@ -87,7 +87,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CHAT-10 | Clear chat (keep chat) | Yes | M7 | todo |
 | CHAT-11 | Global search (chats, contacts, messages) | Yes | M7 | todo |
 | CHAT-12 | Search within chat; jump to message | Yes | M7 | todo |
-| CHAT-13 | Chat list filters (All/Unread/Favorites/Groups/Communities as available) | Rollout | M7 | verify |
+| CHAT-13 | Chat list filters (All/Unread/Favorites/Groups/Communities as available) | Rollout | M7 | verify — UI demo local (Todas/Não lidas/Favoritas/Grupos); communities pending |
 | CHAT-14 | Custom Lists/Folders | No (Android/iPhone only) | N/A | n/a |
 | CHAT-15 | Chat drafts | Yes | M6 | todo |
 | CHAT-16 | Chat info/contact info side panel | Yes | M7 | todo |
@@ -113,7 +113,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | MSG-02 | Group text messages | Yes | M7 | todo |
 | MSG-03 | Emoji picker / emoji insertion | Yes | M6 | todo |
 | MSG-04 | Rich text formatting: bold, italic, strikethrough, monospace | Yes | M6 | todo |
-| MSG-05 | Bullet/numbered lists, quotes, inline code, code blocks | Yes | M6 | todo |
+| MSG-05 | Bullet/numbered lists, quotes, inline code, code blocks | Yes | M6 | verify — UI demo local code block render/copy/composer insert; protocol messages pending M6 |
 | MSG-06 | Reply/quote message | Yes | M6 | todo |
 | MSG-07 | Forward message (single/multiple chats) | Yes | M6 | todo |
 | MSG-08 | Multi-select messages (delete/forward/star) | Yes | M7 | todo |
@@ -276,11 +276,11 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| SEARCH-01 | Search chats/contacts | Yes | M6 | todo |
+| SEARCH-01 | Search chats/contacts | Yes | M6 | verify — UI demo local search with Ctrl+K, no-results and generation cancellation; protocol data pending M6 |
 | SEARCH-02 | Search messages globally, filters (media/docs/links) | Yes | M7 | todo |
 | SEARCH-03 | Search inside current chat | Yes | M7 | todo |
 | SEARCH-04 | Jump to message from result/pinned banner | Yes | M7 | todo |
-| SEARCH-05 | Keyboard shortcuts: new chat, new group, search, next/prev chat, archive, mute, settings, emoji | Yes | M12 | todo |
+| SEARCH-05 | Keyboard shortcuts: new chat, new group, search, next/prev chat, archive, mute, settings, emoji | Yes | M12 | verify — UI demo local subset (Ctrl+K search, next/prev chat, Esc); remaining shortcuts pending M12 |
 | SEARCH-06 | Deep links: wa.me, whatsapp://, chat/group/channel links, share text | Yes | M12 | todo |
 | SEARCH-07 | Unread count badge / favicon count | Yes | M12 | todo |
 | SEARCH-08 | Back/forward navigation between chats | Yes | M12 | todo |
@@ -358,15 +358,15 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | UX-02 | Native notifications with avatars/preview | WhatSie WS-01 | M12 | todo |
 | UX-03 | Tray icon, unread badge, DND/mute | WhatSie WS-02 | M12 | todo |
 | UX-04 | Dock/taskbar unread badge | WhatSie WS-03 | M12 | todo |
-| UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | todo |
-| UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | todo |
+| UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — UI demo local four themes with persistence; follow-system and shell parity pending M12 |
+| UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — UI demo local responsive 100/125/150% scale tests and narrow adaptation; interactive zoom setting pending M12 |
 | UX-07 | Smooth scrolling/refresh rate option | WhatSie WS-10 | M12 | todo |
 | UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | todo |
 | UX-09 | Downloads manager | WhatSie WS-08 | M8/M12 | todo |
 | UX-10 | Media viewer/lightbox/zoom | WhatsApp Web | M8 | todo |
 | UX-11 | Full-screen call UI/PiP? | WhatSie/Web | M10/M12 | todo |
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |
-| UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | todo |
+| UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — UI demo local keyboard navigation, focus/labels and Scene a11y tree; full desktop audit pending M12 |
 | UX-14 | RTL and localization | WhatsApp Web | M12 | todo |
 | UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | todo |
 | UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | todo |

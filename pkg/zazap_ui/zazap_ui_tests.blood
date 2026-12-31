@@ -1,0 +1,489 @@
+/// Deterministic tests for the pure Zazap UI library (platform independent).
+namespace zazap_ui
+
+priv fn span_kind_at(source: str, needle: str) -> Option<SyntaxKind> {
+    let at = std.text.find(source, needle) ?? std.u64.MAX
+    if at == std.u64.MAX { return .None }
+    let end = at + needle.len()
+    let spans = highlight(CODE_LANGUAGE, source)
+    for s in spans {
+        if s.start <= at && s.start + s.len >= end {
+            return .Some(s.kind)
+        }
+    }
+    .None
+}
+
+priv fn expect_color(theme: ThemeId, role: ColorRole, want: u32) {
+    assert color(theme, role) == want
+}
+
+test "themes match tokens and default is classic dark" {
+    assert default_theme() is ThemeId.ClassicDark
+    assert theme_key(default_theme()) == "classic-dark"
+    assert all_themes().len() == 4u64
+    for t in all_themes() {
+        let key = theme_key(t)
+        assert theme_from_key(key) is .Some(v) && v == t
+        assert !theme_label_pt(t).is_empty()
+        assert prefs_decode(prefs_encode(t)) == t
+    }
+    assert theme_from_key("bogus") is .None
+    assert prefs_decode("") is ThemeId.ClassicDark
+    assert prefs_decode("theme=nope\n") is ThemeId.ClassicDark
+    assert wallpaper_mode(ThemeId.ClassicDark) is WallpaperMode.Doodles
+    assert wallpaper_mode(ThemeId.ClassicLight) is WallpaperMode.Doodles
+    assert wallpaper_mode(ThemeId.MinimalLight) is WallpaperMode.None
+    assert wallpaper_mode(ThemeId.MinimalDark) is WallpaperMode.None
+    assert is_minimal(ThemeId.ClassicDark) == false
+    assert is_minimal(ThemeId.MinimalLight) == true
+
+    expect_color(ThemeId.ClassicDark, ColorRole.Canvas, 0x070B0Eu32)
+    expect_color(ThemeId.ClassicDark, ColorRole.Accent, 0x55F5AAu32)
+    expect_color(ThemeId.ClassicDark, ColorRole.Sent, 0x074A3Au32)
+    expect_color(ThemeId.ClassicLight, ColorRole.Canvas, 0xF1F7F5u32)
+    expect_color(ThemeId.ClassicLight, ColorRole.Sent, 0xD1FDE2u32)
+    expect_color(ThemeId.MinimalLight, ColorRole.Canvas, 0xFFFFFFu32)
+    expect_color(ThemeId.MinimalLight, ColorRole.Sent, 0x000000u32)
+    expect_color(ThemeId.MinimalDark, ColorRole.Canvas, 0x000000u32)
+    expect_color(ThemeId.MinimalDark, ColorRole.Sent, 0xFFFFFFu32)
+    expect_color(ThemeId.MinimalDark, ColorRole.Author, 0xFFC299u32)
+    expect_color(ThemeId.MinimalLight, ColorRole.Author, 0x9C3415u32)
+    assert canvas(ThemeId.ClassicDark) == 0x070B0Eu32
+    assert received(ThemeId.MinimalLight) == 0xF1F1F1u32
+    assert on_sent(ThemeId.MinimalDark) == 0x000000u32
+    assert author(ThemeId.MinimalLight) == 0x9C3415u32
+    assert keyword(ThemeId.ClassicDark) == 0xE4A4FFu32
+    assert focus_color(ThemeId.MinimalLight) == 0x000000u32
+}
+
+test "contrast meets WCAG thresholds in all four themes" {
+    let text_pairs: Vec<(ColorRole, ColorRole)> = [
+        (ColorRole.Text, ColorRole.Canvas),
+        (ColorRole.Text, ColorRole.Panel),
+        (ColorRole.Muted, ColorRole.Canvas),
+        (ColorRole.Muted, ColorRole.Panel),
+        (ColorRole.Muted, ColorRole.Selected),
+        (ColorRole.Text, ColorRole.Selected),
+        (ColorRole.OnSent, ColorRole.Sent),
+        (ColorRole.SentMeta, ColorRole.Sent),
+        (ColorRole.Author, ColorRole.Received),
+        (ColorRole.OnAccent, ColorRole.Accent),
+        (ColorRole.OnActive, ColorRole.Active),
+        (ColorRole.OnBadge, ColorRole.Badge),
+        (ColorRole.Keyword, ColorRole.Code),
+        (ColorRole.Function, ColorRole.Code),
+        (ColorRole.Type, ColorRole.Code),
+        (ColorRole.OnCodeBadge, ColorRole.CodeBadge),
+    ]
+    for t in all_themes() {
+        for pair in text_pairs {
+            let ratio = contrast_ratio(color(t, pair.0), color(t, pair.1))
+            assert ratio >= 4.5
+        }
+        assert contrast_ratio(color(t, ColorRole.Focus), color(t, ColorRole.Canvas)) >= 3.0
+        assert contrast_ratio(color(t, ColorRole.ControlBorder), color(t, ColorRole.Panel)) >= 3.0
+        assert contrast_ratio(color(t, ColorRole.Receipt), color(t, ColorRole.Sent)) >= 3.0
+    }
+}
+
+test "minimal themes keep neutral UI with exactly the three colour exceptions" {
+    let neutral_roles: Vec<ColorRole> = [
+        ColorRole.Canvas, ColorRole.Rail, ColorRole.Panel, ColorRole.Field, ColorRole.Divider,
+        ColorRole.ControlBorder, ColorRole.Text, ColorRole.Muted, ColorRole.Selected,
+        ColorRole.Accent, ColorRole.OnAccent, ColorRole.Active, ColorRole.OnActive,
+        ColorRole.Badge, ColorRole.OnBadge, ColorRole.Received, ColorRole.Sent,
+        ColorRole.OnSent, ColorRole.SentMeta, ColorRole.Receipt, ColorRole.Code, ColorRole.Focus,
+    ]
+    for t in [ThemeId.MinimalLight, ThemeId.MinimalDark] {
+        for role in neutral_roles {
+            assert is_neutral(color(t, role))
+        }
+    }
+    // Exceptions: author name and syntax colours stay non-neutral.
+    assert !is_neutral(color(ThemeId.MinimalLight, ColorRole.Author))
+    assert !is_neutral(color(ThemeId.MinimalDark, ColorRole.Author))
+    assert !is_neutral(color(ThemeId.MinimalLight, ColorRole.Keyword))
+    assert !is_neutral(color(ThemeId.MinimalDark, ColorRole.Function))
+    assert !is_neutral(color(ThemeId.MinimalLight, ColorRole.Type))
+    assert !is_neutral(color(ThemeId.MinimalDark, ColorRole.CodeBadge))
+
+    // Avatars: person keeps natural colours everywhere; group/brand/landscape grayscale in minimal.
+    let contacts = demo_contacts()
+    let person = contacts[1u64].avatar
+    let group = contacts[0u64].avatar
+    let landscape = contacts[4u64].avatar
+    for t in all_themes() {
+        assert avatar_uses_natural_color(t, person)
+        let tone = resolve_avatar_tone(t, person, 0xFFFFFFu32, 0x000000u32, 0x1C1C1Cu32)
+        assert tone[2] == person.skin && tone[3] == person.hair && tone[4] == person.shirt
+    }
+    for t in [ThemeId.MinimalLight, ThemeId.MinimalDark] {
+        assert !avatar_uses_natural_color(t, group)
+        assert !avatar_uses_natural_color(t, landscape)
+        let g = resolve_avatar_tone(t, group, 0xFFFFFFu32, 0x101010u32, 0x1C1C1Cu32)
+        assert is_neutral(g[0]) && is_neutral(g[1]) && g[2] == g[0] && g[3] == g[1]
+    }
+    assert avatar_uses_natural_color(ThemeId.ClassicDark, group)
+    assert avatar_uses_natural_color(ThemeId.ClassicLight, landscape)
+    assert grayscale(0xFF0000u32) == grayscale(0xFF0000u32)
+    assert is_neutral(grayscale(0x55F5AAu32))
+}
+
+test "layout metrics match reference geometry and narrow adaptation" {
+    let l = layout_for(793.0, 496.0)
+    assert !l.narrow
+    assert l.rail_w == 40.0 && l.sidebar_w == 206.0
+    assert l.chat_x == 246.0 && l.chat_w == 547.0
+    assert l.header_h == 44.0 && l.row_h == 42.5 && l.avatar == 32.0
+    assert l.composer_h == 35.0 && l.composer_inset_x == 10.0 && l.composer_inset_bottom == 12.0
+    assert REFERENCE_PX_W == 1585.0 && REFERENCE_PX_H == 992.0
+    assert RADIUS_BUBBLE == 7.0 && RADIUS_COMPOSER == 9.0 && RADIUS_CODE == 6.0
+    assert FONT_BRAND == 16.0 && FONT_CHAT_TITLE == 13.0 && FONT_MESSAGE == 10.5 && FONT_CODE == 9.5
+
+    let header = chat_header_rect(l)
+    let composer = composer_rect(l)
+    let body = chat_body_rect(l)
+    assert header.x == 246.0 && header.w == 547.0 && header.h == 44.0
+    assert composer.x == 256.0 && composer.w == 527.0 && composer.bottom() == 484.0
+    assert body.y == 44.0 && body.bottom() <= composer.y
+    let r0 = contact_row_rect(l, 0u64)
+    let r8 = contact_row_rect(l, 8u64)
+    assert r0.y == 104.0 && r0.h == 42.5 && r8.bottom() <= 496.0
+    assert sidebar_search_rect(l).x == 47.0
+    assert sidebar_filters_rect(l).y == 73.0
+
+    let narrow = layout_for(420.0, 720.0)
+    assert narrow.narrow
+    assert narrow.rail_w == 0.0 && narrow.sidebar_w == 420.0 && narrow.chat_x == 0.0 && narrow.chat_w == 420.0
+
+    let hd = layout_for(640.0, 360.0)
+    assert !hd.narrow
+    assert hd.chat_w >= 300.0
+    let (first, end) = visible_uniform_range(0.0, 300.0, 42.5, 9u64, 2u64)
+    assert first == 0u64 && end == 9u64
+    let (f2, e2) = visible_uniform_range(1000.0, 300.0, 42.5, 10000u64, 2u64)
+    assert f2 > 0u64 && e2 > f2 && e2 - f2 <= 16u64
+}
+
+test "syntax analysis covers exact code block and unknown languages" {
+    assert CODE_SOURCE == "function autonomia(litros: number, kmL: number) {\n  return litros * kmL\n}"
+    let spans = highlight(CODE_LANGUAGE, CODE_SOURCE)
+    assert spans.len() > 5u64
+    // Spans are contiguous and cover the whole source.
+    let cursor = 0u64
+    for s in spans {
+        assert s.start == cursor && s.len > 0u64
+        cursor = cursor + s.len
+    }
+    assert cursor == CODE_SOURCE.len()
+    assert span_kind_at(CODE_SOURCE, "function") is .Some(SyntaxKind.Keyword)
+    assert span_kind_at(CODE_SOURCE, "autonomia") is .Some(SyntaxKind.Function)
+    assert span_kind_at(CODE_SOURCE, "return") is .Some(SyntaxKind.Keyword)
+    assert span_kind_at(CODE_SOURCE, "number") is .Some(SyntaxKind.Type)
+    assert span_kind_at(CODE_SOURCE, "litros: ") is .Some(SyntaxKind.Plain)
+
+    let unknown = highlight("brainfuck", "++++[>++++")
+    assert unknown.len() == 1u64 && unknown[0].kind is SyntaxKind.Plain
+    assert unknown[0].len == "++++[>++++".len()
+    assert highlight(CODE_LANGUAGE, "").is_empty()
+
+    // Span cache is reused when the palette changes (same language/source).
+    let cache = SyntaxCache {}
+    let a = syntax_cache_get(mut cache, CODE_LANGUAGE, CODE_SOURCE)
+    let b = syntax_cache_get(mut cache, CODE_LANGUAGE, CODE_SOURCE)
+    assert a == b && cache.hits == 1u64 && cache.misses == 1u64
+    let _ = syntax_cache_get(mut cache, "plain", "x")
+    assert cache.misses == 2u64
+}
+
+test "demo data matches the nine contacts and five Abastevo messages" {
+    let contacts = demo_contacts()
+    assert contacts.len() == 9u64
+    assert contacts[0u64].name == "Abastevo Dev"
+    assert contacts[0u64].subtitle == "Ana, Lucas, Pedro e você"
+    assert contacts[0u64].preview == "Ana: Boa! Vou abrir o PR."
+    assert contacts[0u64].time == "15:42" && contacts[0u64].pinned
+    assert contacts[1u64].unread == 2u64 && contacts[1u64].time == "15:38"
+    assert contacts[2u64].name == "Design • Zaflas" && contacts[2u64].time == "15:21"
+    assert contacts[3u64].preview == "Áudio • 0:24" && contacts[3u64].preview_kind is PreviewKind.Audio
+    assert contacts[4u64].unread == 3u64 && contacts[4u64].avatar.kind is AvatarKind.Landscape
+    assert contacts[5u64].name == "Pedro Alves" && contacts[5u64].time == "13:08"
+    assert contacts[6u64].name == "Dev Brasil" && contacts[6u64].time == "12:45"
+    assert contacts[7u64].name == "Camila Rocha" && contacts[7u64].time == "11:30"
+    assert contacts[8u64].name == "Bruno Lima" && contacts[8u64].time == "Ontem" && contacts[8u64].preview_kind is PreviewKind.Photo
+    assert contacts[1u64].avatar.kind is AvatarKind.Person
+    assert contacts[0u64].avatar.kind is AvatarKind.Group
+    assert contacts[2u64].avatar.kind is AvatarKind.Brand
+
+    let chats = demo_chats()
+    assert chats.len() == 9u64
+    let msgs = chats[0u64].messages
+    assert msgs.len() == 5u64
+    assert msgs[0u64].author == "Ana Souza" && msgs[0u64].text == "Pode revisar o cálculo de autonomia?" && msgs[0u64].time == "15:38"
+    assert !msgs[0u64].from_me
+    assert msgs[1u64].from_me && msgs[1u64].text == "Claro! Me manda o trecho." && msgs[1u64].time == "15:39"
+    assert !msgs[2u64].from_me && msgs[2u64].text == "Agora uso a média do veículo."
+    assert msgs[2u64].code == CODE_SOURCE && msgs[2u64].language == CODE_LANGUAGE
+    assert msgs[2u64].reaction_emoji == "👍" && msgs[2u64].reaction_count == 1u64 && msgs[2u64].time == "15:40"
+    assert msgs[3u64].from_me && msgs[3u64].text == "Testei com 40 L a 12 km/L. Deu 480 km certinho!" && msgs[3u64].time == "15:41"
+    assert msgs[4u64].author == "Ana Souza" && msgs[4u64].text == "Boa! Vou abrir o PR." && msgs[4u64].time == "15:42"
+    assert msgs[3u64].receipt is Receipt.Read
+}
+
+test "virtual index bounds materialization and preserves anchors" {
+    let v = VirtualIndex.new()
+    for i in 0..1000u64 {
+        v.push(1000u64 + (i % 7u64) * 250u64)
+    }
+    assert v.len() == 1000u64
+    let total = v.total()
+    assert total > 0u64
+    let r = v.visible(50000u64, 20000u64, 2u64)
+    assert r.end > r.first && r.end - r.first <= 30u64
+    assert r.first >= 2u64
+    let a = v.anchor_at(50000u64, 20000u64)
+    let scroll = v.scroll_for_anchor(a)
+    let before = v.prefix[a.index]
+    assert scroll >= before
+
+    // Prepend older rows: anchor index shifts and the same content stays at the top.
+    let old_count = 10u64
+    let old_heights: Vec<u64> = [1200u64, 1300u64, 1400u64, 1500u64, 1600u64, 1700u64, 1800u64, 1900u64, 2000u64, 2100u64]
+    v.prepend_many(old_heights)
+    assert v.len() == 1010u64
+    let shifted = a.after_prepend(old_count)
+    let restored = v.scroll_for_anchor(shifted)
+    assert restored == scroll + (v.prefix[old_count])
+
+    // Recalculating heights then restoring the anchor keeps the same logical row on top.
+    let r2 = v.visible(restored, 20000u64, 2u64)
+    let anchor2 = v.anchor_at(restored, 20000u64)
+    v.recalc(r2.first + 1u64, 4000u64)
+    let restored2 = v.scroll_for_anchor(anchor2)
+    let after = v.anchor_at(restored2, 20000u64)
+    assert after.index == anchor2.index && after.offset == anchor2.offset
+
+    // 100k synthetic messages and 10k chats stay bounded to visible + small overscan.
+    let big = uniform_index(100000u64, 1280u64)
+    let br = big.visible(6400000u64, 60000u64, 4u64)
+    assert br.end - br.first <= 60u64
+    let chats = uniform_index(10000u64, 2720u64)
+    let cr = chats.visible(272000u64, 60000u64, 3u64)
+    assert cr.end - cr.first <= 30u64
+}
+
+priv fn expect_shell(state: ScreenState, ev: ShellEvent, want: Option<ScreenState>) {
+    match shell_step(state, ev) {
+        .Ok(got) => match want {
+            .Some(w) => assert got == w,
+            .None => assert false,
+        },
+        .Err(_) => assert want is .None,
+    }
+}
+
+priv fn expected_shell(state: ScreenState, ev: ShellEvent) -> Option<ScreenState> {
+    match state {
+        ScreenState.WideChat => match ev {
+            ShellEvent.OpenSettings => .Some(ScreenState.WideSettings),
+            ShellEvent.SelectChat => .Some(ScreenState.WideChat),
+            ShellEvent.ResizeNarrow => .Some(ScreenState.NarrowChat),
+            _ => .None,
+        },
+        ScreenState.WideSettings => match ev {
+            ShellEvent.CloseSettings => .Some(ScreenState.WideChat),
+            ShellEvent.ResizeNarrow => .Some(ScreenState.NarrowChatSettings),
+            _ => .None,
+        },
+        ScreenState.NarrowList => match ev {
+            ShellEvent.OpenSettings => .Some(ScreenState.NarrowListSettings),
+            ShellEvent.SelectChat => .Some(ScreenState.NarrowChat),
+            ShellEvent.ResizeWide => .Some(ScreenState.WideChat),
+            _ => .None,
+        },
+        ScreenState.NarrowChat => match ev {
+            ShellEvent.OpenSettings => .Some(ScreenState.NarrowChatSettings),
+            ShellEvent.SelectChat => .Some(ScreenState.NarrowChat),
+            ShellEvent.Back => .Some(ScreenState.NarrowList),
+            ShellEvent.ResizeWide => .Some(ScreenState.WideChat),
+            _ => .None,
+        },
+        ScreenState.NarrowListSettings => match ev {
+            ShellEvent.CloseSettings => .Some(ScreenState.NarrowList),
+            ShellEvent.ResizeWide => .Some(ScreenState.WideSettings),
+            _ => .None,
+        },
+        ScreenState.NarrowChatSettings => match ev {
+            ShellEvent.CloseSettings => .Some(ScreenState.NarrowChat),
+            ShellEvent.ResizeWide => .Some(ScreenState.WideSettings),
+            _ => .None,
+        },
+    }
+}
+
+test "shell contract covers all 36 state-event pairs against oracle plus invariants" {
+    let states: Vec<ScreenState> = [
+        ScreenState.WideChat, ScreenState.WideSettings, ScreenState.NarrowList,
+        ScreenState.NarrowChat, ScreenState.NarrowListSettings, ScreenState.NarrowChatSettings,
+    ]
+    let events: Vec<ShellEvent> = [
+        ShellEvent.OpenSettings, ShellEvent.CloseSettings, ShellEvent.SelectChat,
+        ShellEvent.Back, ShellEvent.ResizeNarrow, ShellEvent.ResizeWide,
+    ]
+    assert states.len() == 6u64 && events.len() == 6u64
+    let valid = 0u64
+    let invalid = 0u64
+    for s in states {
+        for e in events {
+            let want = expected_shell(s, e)
+            expect_shell(s, e, want)
+            assert shell_step(s, e).is_ok() == want.is_some()
+            match want {
+                .Some(_) => valid = valid + 1u64,
+                .None => invalid = invalid + 1u64,
+            }
+        }
+    }
+    assert valid == 16u64 && invalid == 20u64 && valid + invalid == 36u64
+
+    // Reachability from WideChat.
+    assert shell_step(ScreenState.WideChat, ShellEvent.OpenSettings) is .Ok(v) && v is ScreenState.WideSettings
+    assert shell_step(ScreenState.WideChat, ShellEvent.ResizeNarrow) is .Ok(v) && v is ScreenState.NarrowChat
+    assert shell_step(ScreenState.NarrowChat, ShellEvent.Back) is .Ok(v) && v is ScreenState.NarrowList
+    assert shell_step(ScreenState.NarrowList, ShellEvent.OpenSettings) is .Ok(v) && v is ScreenState.NarrowListSettings
+    assert shell_step(ScreenState.NarrowChat, ShellEvent.OpenSettings) is .Ok(v) && v is ScreenState.NarrowChatSettings
+    assert shell_step(ScreenState.NarrowChatSettings, ShellEvent.ResizeWide) is .Ok(v) && v is ScreenState.WideSettings
+    assert shell_step(ScreenState.NarrowListSettings, ShellEvent.CloseSettings) is .Ok(v) && v is ScreenState.NarrowList
+    assert shell_step(ScreenState.NarrowChat, ShellEvent.SelectChat) is .Ok(v) && v is ScreenState.NarrowChat
+    assert shell_step(ScreenState.WideSettings, ShellEvent.SelectChat) is .Err(_)
+    assert shell_step(ScreenState.NarrowList, ShellEvent.Back) is .Err(_)
+
+    // Accessible state names exist for every screen.
+    for s in states {
+        assert !screen_accessible_label(s).is_empty()
+    }
+}
+
+test "state interactions: filters, search cancellation, drafts, send, code and copy" {
+    let s = new_state(ThemeId.ClassicDark)
+    assert filtered_chat_ids(s).len() == 9u64
+    s.filter = Filter.Unread
+    let unread = filtered_chat_ids(s)
+    assert unread.len() == 2u64 && unread[0] == 1u64 && unread[1] == 4u64
+    s.filter = Filter.Favorites
+    assert filtered_chat_ids(s).len() == 4u64
+    s.filter = Filter.Groups
+    assert filtered_chat_ids(s).len() == 4u64
+    s.filter = Filter.All
+
+    let g1 = begin_search(mut s, "autonomia")
+    assert g1 == 1u64 && filtered_chat_ids(s).len() == 1u64 && s.search_results[0] == 0u64
+    let g2 = begin_search(mut s, "zzzz-nada")
+    assert filtered_chat_ids(s).is_empty()
+    // Stale results (g1) are discarded; current generation applies.
+    assert !apply_search_results(mut s, g1, [0u64])
+    assert apply_search_results(mut s, g2, [])
+    assert s.search_results.is_empty()
+    let _ = begin_search(mut s, "clara")
+    assert filtered_chat_ids(s).len() >= 1u64
+    let _ = begin_search(mut s, "")
+
+    // Drafts are kept per conversation.
+    apply(mut s, AppEvent.SelectChat(0u64))
+    apply(mut s, AppEvent.ComposerChanged("rascunho zero"))
+    apply(mut s, AppEvent.SelectChat(1u64))
+    apply(mut s, AppEvent.ComposerChanged("rascunho um"))
+    apply(mut s, AppEvent.SelectChat(0u64))
+    assert current_draft(s) == "rascunho zero"
+    apply(mut s, AppEvent.InsertNewline)
+    assert current_draft(s) == "rascunho zero\n"
+    apply(mut s, AppEvent.InsertCodeBlock)
+    assert current_draft(s).ends_with("rascunho zero\n${CODE_SOURCE}")
+    apply(mut s, AppEvent.ComposerChanged(CODE_SOURCE))
+    let before = s.chats[0u64].messages.len()
+    apply(mut s, AppEvent.SendDraft)
+    assert s.chats[0u64].messages.len() == before + 1u64
+    let sent = s.chats[0u64].messages[before]
+    assert sent.from_me && sent.text == CODE_SOURCE && sent.time == "agora"
+    assert current_draft(s).is_empty()
+
+    // Copy only reports Copied after clipboard success.
+    assert s.copy_state is CopyState.Idle
+    apply(mut s, AppEvent.RequestCopyCode)
+    assert s.copy_state is CopyState.Idle
+    assert s.pending_copy is .Some(v) && v == CODE_SOURCE
+    apply(mut s, AppEvent.CopyResult(false))
+    assert s.copy_state is CopyState.Failed && s.pending_copy is .None
+    apply(mut s, AppEvent.RequestCopyCode)
+    apply(mut s, AppEvent.CopyResult(true))
+    assert s.copy_state is CopyState.Copied
+
+    // Code horizontal scroll clamps.
+    apply(mut s, AppEvent.CodeScroll(1000i64))
+    assert s.code_scroll == MAX_CODE_SCROLL
+    apply(mut s, AppEvent.CodeScroll(-9999i64))
+    assert s.code_scroll == 0i64
+}
+
+test "theme change preserves conversation, selection, draft, focus, position and history" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.SelectChat(1u64))
+    apply(mut s, AppEvent.SetFilter(Filter.Unread))
+    let _ = begin_search(mut s, "link")
+    apply(mut s, AppEvent.ComposerChanged("texto em digitação"))
+    s.focus = FocusArea.Composer
+    apply(mut s, AppEvent.CodeScroll(25i64))
+    let msgs_before = s.chats[1u64].messages.len()
+    let active_before = s.active_chat
+    let screen_before = s.screen
+    let filter_before = s.filter
+    let query_before = s.search_query.clone()
+    let draft_before = current_draft(s)
+    let scroll_before = s.code_scroll
+    let gen_before = s.search_gen
+
+    for t in all_themes() {
+        apply(mut s, AppEvent.SetTheme(t))
+        assert s.theme == t
+        assert s.active_chat == active_before
+        assert s.screen == screen_before
+        assert s.filter == filter_before
+        assert s.search_query == query_before
+        assert s.search_gen == gen_before
+        assert current_draft(s) == draft_before
+        assert s.focus is FocusArea.Composer
+        assert s.code_scroll == scroll_before
+        assert s.chats[1u64].messages.len() == msgs_before
+    }
+}
+
+test "settings, escape and narrow navigation transitions" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.OpenSettings)
+    assert s.screen is ScreenState.WideSettings && s.focus is FocusArea.Settings
+    apply(mut s, AppEvent.CloseSettings)
+    assert s.screen is ScreenState.WideChat && s.focus is FocusArea.None
+
+    apply(mut s, AppEvent.OpenSettings)
+    apply(mut s, AppEvent.Escape)
+    assert s.screen is ScreenState.WideChat && s.focus is FocusArea.None
+
+    apply(mut s, AppEvent.ResizeNarrow)
+    assert s.screen is ScreenState.NarrowChat
+    apply(mut s, AppEvent.BackToList)
+    assert s.screen is ScreenState.NarrowList
+    apply(mut s, AppEvent.SelectChat(3u64))
+    assert s.screen is ScreenState.NarrowChat && s.active_chat == 3u64
+    apply(mut s, AppEvent.OpenSearch)
+    assert s.screen is ScreenState.NarrowList && s.focus is FocusArea.Search
+    apply(mut s, AppEvent.Escape)
+    assert s.focus is FocusArea.None && s.search_query.is_empty()
+    apply(mut s, AppEvent.SelectChat(3u64))
+    apply(mut s, AppEvent.OpenSettings)
+    assert s.screen is ScreenState.NarrowChatSettings
+    apply(mut s, AppEvent.ResizeWide)
+    assert s.screen is ScreenState.WideSettings
+    apply(mut s, AppEvent.Escape)
+    assert s.screen is ScreenState.WideChat
+}

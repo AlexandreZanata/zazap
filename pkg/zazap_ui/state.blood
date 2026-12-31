@@ -1,0 +1,550 @@
+/// Pure state, transitions and contracts for the Zazap UI library.
+/// No window, input, clipboard, filesystem or network capabilities.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum Filter {
+    All,
+    Unread,
+    Favorites,
+    Groups,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CopyState {
+    Idle,
+    Copied,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum FocusArea {
+    None,
+    Search,
+    Composer,
+    Settings,
+    Code,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScreenState {
+    WideChat,
+    WideSettings,
+    NarrowList,
+    NarrowChat,
+    NarrowListSettings,
+    NarrowChatSettings,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ShellEvent {
+    OpenSettings,
+    CloseSettings,
+    SelectChat,
+    Back,
+    ResizeNarrow,
+    ResizeWide,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ShellError {
+    InvalidTransition,
+}
+
+pub enum AppEvent {
+    SetTheme(ThemeId),
+    OpenSettings,
+    CloseSettings,
+    SelectChat(u64),
+    BackToList,
+    ResizeNarrow,
+    ResizeWide,
+    OpenSearch,
+    Escape,
+    SetFilter(Filter),
+    SearchChanged(str),
+    ComposerChanged(str),
+    SendDraft,
+    InsertNewline,
+    InsertCodeBlock,
+    RequestCopyCode,
+    CopyResult(bool),
+    CodeScroll(i64),
+    ScrollMessages(f32),
+    MoveSelection(i64),
+}
+
+pub const MAX_CODE_SCROLL: i64 = 400i64
+
+pub struct AppState {
+    pub theme: ThemeId,
+    pub contacts: Vec<Contact>,
+    pub chats: Vec<ChatData>,
+    pub active_chat: u64,
+    pub filter: Filter,
+    pub search_query: str,
+    pub drafts: Map<u64, str>,
+    pub screen: ScreenState,
+    pub focus: FocusArea,
+    pub copy_state: CopyState,
+    pub pending_copy: Option<str>,
+    pub code_scroll: i64,
+    pub search_gen: u64,
+    pub search_results: Vec<u64>,
+    pub msg_index: VirtualIndex,
+    pub msg_scroll: u64,
+}
+
+pub fn new_state(theme: ThemeId) -> AppState {
+    let chats = demo_chats()
+    let idx = build_message_index(chats[0u64].messages)
+    AppState {
+        theme,
+        contacts: demo_contacts(),
+        chats,
+        active_chat: 0u64,
+        filter: Filter.All,
+        search_query: "",
+        drafts: Map.new<u64, str>(),
+        screen: ScreenState.WideChat,
+        focus: FocusArea.None,
+        copy_state: CopyState.Idle,
+        pending_copy: .None,
+        code_scroll: 0i64,
+        search_gen: 0u64,
+        search_results: [],
+        msg_index: idx,
+        msg_scroll: 0u64,
+    }
+}
+
+pub fn initial_screen() -> ScreenState { ScreenState.WideChat }
+
+pub fn screen_accessible_label(screen: ScreenState) -> str {
+    match screen {
+        ScreenState.WideChat => "Conversas",
+        ScreenState.WideSettings => "Configurações",
+        ScreenState.NarrowList => "Lista de conversas",
+        ScreenState.NarrowChat => "Conversa aberta",
+        ScreenState.NarrowListSettings => "Configurações sobre a lista",
+        ScreenState.NarrowChatSettings => "Configurações sobre a conversa",
+    }
+}
+
+pub fn is_settings(screen: ScreenState) -> bool {
+    screen is ScreenState.WideSettings || screen is ScreenState.NarrowListSettings || screen is ScreenState.NarrowChatSettings
+}
+
+pub fn is_narrow_screen(screen: ScreenState) -> bool {
+    screen is ScreenState.NarrowList || screen is ScreenState.NarrowChat
+        || screen is ScreenState.NarrowListSettings || screen is ScreenState.NarrowChatSettings
+}
+
+/// Total logical shell transition contract (6 states x 6 events = 36 pairs; 16 valid).
+pub fn shell_step(state: ScreenState, ev: ShellEvent) -> Result<ScreenState, ShellError> {
+    match state {
+        ScreenState.WideChat => match ev {
+            ShellEvent.OpenSettings => .Ok(ScreenState.WideSettings),
+            ShellEvent.SelectChat => .Ok(ScreenState.WideChat),
+            ShellEvent.ResizeNarrow => .Ok(ScreenState.NarrowChat),
+            _ => .Err(ShellError.InvalidTransition),
+        },
+        ScreenState.WideSettings => match ev {
+            ShellEvent.CloseSettings => .Ok(ScreenState.WideChat),
+            ShellEvent.ResizeNarrow => .Ok(ScreenState.NarrowChatSettings),
+            _ => .Err(ShellError.InvalidTransition),
+        },
+        ScreenState.NarrowList => match ev {
+            ShellEvent.OpenSettings => .Ok(ScreenState.NarrowListSettings),
+            ShellEvent.SelectChat => .Ok(ScreenState.NarrowChat),
+            ShellEvent.ResizeWide => .Ok(ScreenState.WideChat),
+            _ => .Err(ShellError.InvalidTransition),
+        },
+        ScreenState.NarrowChat => match ev {
+            ShellEvent.OpenSettings => .Ok(ScreenState.NarrowChatSettings),
+            ShellEvent.SelectChat => .Ok(ScreenState.NarrowChat),
+            ShellEvent.Back => .Ok(ScreenState.NarrowList),
+            ShellEvent.ResizeWide => .Ok(ScreenState.WideChat),
+            _ => .Err(ShellError.InvalidTransition),
+        },
+        ScreenState.NarrowListSettings => match ev {
+            ShellEvent.CloseSettings => .Ok(ScreenState.NarrowList),
+            ShellEvent.ResizeWide => .Ok(ScreenState.WideSettings),
+            _ => .Err(ShellError.InvalidTransition),
+        },
+        ScreenState.NarrowChatSettings => match ev {
+            ShellEvent.CloseSettings => .Ok(ScreenState.NarrowChat),
+            ShellEvent.ResizeWide => .Ok(ScreenState.WideSettings),
+            _ => .Err(ShellError.InvalidTransition),
+        },
+    }
+}
+
+fn apply_shell(mut s: AppState, ev: ShellEvent) -> bool {
+    match shell_step(s.screen, ev) {
+        .Ok(next) => {
+            s.screen = next
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+fn ascii_lower(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 { out.push_byte(b + 32u8) } else { out.push_byte(b) }
+    }
+    std.text.from_utf8_slice(out) ?? s.clone()
+}
+
+fn trim_ws(s: str) -> str {
+    let n = s.len()
+    let start = 0u64
+    let end = n
+    while start < end && is_ws(s.byte(start)) { start = start + 1u64 }
+    while end > start && is_ws(s.byte(end - 1u64)) { end = end - 1u64 }
+    if start == 0u64 && end == n { s.clone() } else { s[start..end].clone() }
+}
+
+fn is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
+
+fn contains_ci(haystack: str, needle_lower: str) -> bool {
+    if needle_lower.is_empty() { return true }
+    let h = ascii_lower(haystack)
+    if needle_lower.len() > h.len() { return false }
+    let limit = h.len() - needle_lower.len()
+    let i = 0u64
+    while i <= limit {
+        let j = 0u64
+        let ok = true
+        while j < needle_lower.len() {
+            if h.byte(i + j) != needle_lower.byte(j) { ok = false; break }
+            j = j + 1u64
+        }
+        if ok { return true }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn contact_index(s: AppState, id: u64) -> Option<u64> {
+    if id < s.contacts.len() && s.contacts[id].id == id { return .Some(id) }
+    for i in 0..s.contacts.len() {
+        if s.contacts[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn chat_index(s: AppState, id: u64) -> Option<u64> {
+    if id < s.chats.len() && s.chats[id].chat_id == id { return .Some(id) }
+    for i in 0..s.chats.len() {
+        if s.chats[i].chat_id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn chat_matches(s: AppState, contact: Contact, query_lower: str) -> bool {
+    if query_lower.is_empty() { return true }
+    if contains_ci(contact.name, query_lower) || contains_ci(contact.subtitle, query_lower) || contains_ci(contact.preview, query_lower) {
+        return true
+    }
+    match chat_index(s, contact.id) {
+        .Some(ix) => {
+            let msgs = s.chats[ix].messages
+            for m in msgs {
+                if contains_ci(m.text, query_lower) || contains_ci(m.code, query_lower) || contains_ci(m.author, query_lower) {
+                    return true
+                }
+            }
+            false
+        }
+        .None => false,
+    }
+}
+
+/// Pure filtered chat id list for the current filter and search query.
+pub fn filtered_chat_ids(s: AppState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let q = ascii_lower(trim_ws(s.search_query))
+    for c in s.contacts {
+        let pass_filter = match s.filter {
+            Filter.All => true,
+            Filter.Unread => c.unread > 0u64,
+            Filter.Favorites => c.favorite,
+            Filter.Groups => c.is_group,
+        }
+        if pass_filter && chat_matches(s, c, q) {
+            out.push(c.id)
+        }
+    }
+    out
+}
+
+pub fn begin_search(mut s: AppState, query: str) -> u64 {
+    s.search_query = query.clone()
+    s.search_gen += 1u64
+    s.search_results = filtered_chat_ids(s)
+    s.search_gen
+}
+
+/// Applies asynchronous search results only when their generation is still current.
+pub fn apply_search_results(mut s: AppState, gen: u64, ids: Vec<u64>) -> bool {
+    if gen != s.search_gen { return false }
+    s.search_results = ids.clone()
+    true
+}
+
+pub fn draft_of(s: AppState, chat_id: u64) -> str {
+    match s.drafts.lookup(chat_id) {
+        .Some(v) => v,
+        .None => "",
+    }
+}
+
+fn set_draft(mut s: AppState, chat_id: u64, text: str) {
+    s.drafts.insert(move chat_id, text.clone())
+}
+
+pub fn current_draft(s: AppState) -> str {
+    draft_of(s, s.active_chat)
+}
+
+fn update_contact_preview(mut s: AppState, chat_id: u64, preview: str, time: str) {
+    match contact_index(s, chat_id) {
+        .Some(ix) => {
+            s.contacts[ix].preview = preview.clone()
+            s.contacts[ix].time = time.clone()
+            s.contacts[ix].preview_kind = PreviewKind.Text
+        }
+        .None => {}
+    }
+}
+
+fn append_local_message(mut s: AppState, text: str) {
+    match chat_index(s, s.active_chat) {
+        .Some(ix) => {
+            let next_id = s.chats[ix].messages.len() + 1u64
+            let msg = Message {
+                id: next_id,
+                from_me: true,
+                author: "",
+                time: "agora",
+                text: text.clone(),
+                code: "",
+                language: "",
+                reaction_emoji: "",
+                reaction_count: 0u64,
+                receipt: Receipt.Read,
+            }
+            let h = estimate_message_height_units(msg)
+            s.chats[ix].messages.push(msg)
+            s.msg_index.push(h)
+            let preview = "Você: ${text}"
+            update_contact_preview(mut s, s.active_chat, preview, "agora")
+        }
+        .None => {}
+    }
+}
+
+fn open_search(mut s: AppState) {
+    if is_settings(s.screen) {
+        let _ = apply_shell(mut s, ShellEvent.CloseSettings)
+    }
+    if s.screen is ScreenState.NarrowChat {
+        let _ = apply_shell(mut s, ShellEvent.Back)
+    }
+    s.focus = FocusArea.Search
+}
+
+fn escape(mut s: AppState) {
+    if is_settings(s.screen) {
+        let _ = apply_shell(mut s, ShellEvent.CloseSettings)
+        s.focus = FocusArea.None
+        return
+    }
+    if s.focus is FocusArea.Search {
+        s.search_query = ""
+        s.search_gen += 1u64
+        s.search_results = filtered_chat_ids(s)
+        s.focus = FocusArea.None
+        return
+    }
+    if s.screen is ScreenState.NarrowChat {
+        let _ = apply_shell(mut s, ShellEvent.Back)
+        s.focus = FocusArea.None
+    }
+}
+
+fn select_chat(mut s: AppState, id: u64, keep_focus: bool) {
+    if contact_index(s, id) is .Some(_) {
+        if apply_shell(mut s, ShellEvent.SelectChat) {
+            s.active_chat = id
+            if !keep_focus { s.focus = FocusArea.None }
+            s.code_scroll = 0i64
+            s.msg_scroll = 0u64
+            match chat_index(s, id) {
+                .Some(ci) => {
+                    s.msg_index = build_message_index(s.chats[ci].messages)
+                }
+                .None => {}
+            }
+        }
+    }
+}
+
+/// Applies one UI event. Pure: no IO, no clipboard or persistence side effects.
+pub fn apply(mut s: AppState, ev: AppEvent) {
+    match ev {
+        AppEvent.SetTheme(theme) => s.theme = theme,
+        AppEvent.OpenSettings => {
+            if apply_shell(mut s, ShellEvent.OpenSettings) {
+                s.focus = FocusArea.Settings
+            }
+        }
+        AppEvent.CloseSettings => {
+            if apply_shell(mut s, ShellEvent.CloseSettings) {
+                s.focus = FocusArea.None
+            }
+        }
+        AppEvent.SelectChat(id) => select_chat(mut s, id, false),
+        AppEvent.MoveSelection(delta) => {
+            let ids = filtered_chat_ids(s)
+            if !ids.is_empty() {
+                let current = -1i64
+                for i in 0..ids.len() {
+                    if ids[i] == s.active_chat { current = i.to_i64() }
+                }
+                let next = if current < 0i64 {
+                    if delta < 0i64 { ids.len().to_i64() - 1i64 } else { 0i64 }
+                } else {
+                    std.num.clamp<i64>(current + delta, 0i64, ids.len().to_i64() - 1i64)
+                }
+                select_chat(mut s, ids[next.to_u64()], true)
+            }
+        }
+        AppEvent.BackToList => {
+            if apply_shell(mut s, ShellEvent.Back) {
+                s.focus = FocusArea.None
+            }
+        }
+        AppEvent.ResizeNarrow => {
+            let _ = apply_shell(mut s, ShellEvent.ResizeNarrow)
+        }
+        AppEvent.ResizeWide => {
+            let _ = apply_shell(mut s, ShellEvent.ResizeWide)
+        }
+        AppEvent.OpenSearch => open_search(mut s),
+        AppEvent.Escape => escape(mut s),
+        AppEvent.SetFilter(f) => s.filter = f,
+        AppEvent.SearchChanged(q) => {
+            let _gen = begin_search(mut s, q)
+            s.focus = FocusArea.Search
+        }
+        AppEvent.ComposerChanged(text) => {
+            let chat_id = s.active_chat
+            set_draft(mut s, chat_id, text)
+            s.focus = FocusArea.Composer
+        }
+        AppEvent.SendDraft => {
+            let text = current_draft(s)
+            let text_trim = trim_ws(text)
+            if !text_trim.is_empty() {
+                append_local_message(mut s, text_trim)
+                let chat_id = s.active_chat
+                set_draft(mut s, chat_id, "")
+            }
+        }
+        AppEvent.InsertNewline => {
+            let draft = current_draft(s)
+            let chat_id = s.active_chat
+            set_draft(mut s, chat_id, "${draft}\n")
+            s.focus = FocusArea.Composer
+        }
+        AppEvent.InsertCodeBlock => {
+            let draft = current_draft(s)
+            let chat_id = s.active_chat
+            let next = if draft.is_empty() {
+                CODE_SOURCE.clone()
+            } else if draft.ends_with("\n") {
+                "${draft}${CODE_SOURCE}"
+            } else {
+                "${draft}\n${CODE_SOURCE}"
+            }
+            set_draft(mut s, chat_id, next)
+            s.focus = FocusArea.Composer
+        }
+        AppEvent.RequestCopyCode => {
+            s.pending_copy = .Some(CODE_SOURCE.clone())
+            s.copy_state = CopyState.Idle
+        }
+        AppEvent.CopyResult(ok) => {
+            s.pending_copy = .None
+            s.copy_state = if ok { CopyState.Copied } else { CopyState.Failed }
+        }
+        AppEvent.CodeScroll(delta) => {
+            let next = s.code_scroll + delta
+            s.code_scroll = std.num.clamp<i64>(next, 0i64, MAX_CODE_SCROLL)
+        }
+        AppEvent.ScrollMessages(dy) => {
+            let delta = (dy * 64.0).to_i64()
+            let total = s.msg_index.total().to_i64()
+            let next = s.msg_scroll.to_i64() + delta
+            s.msg_scroll = std.num.clamp<i64>(next, 0i64, std.num.max<i64>(0i64, total)).to_u64()
+        }
+    }
+}
+
+/// Number of visible contacts and messages materialized at the reference layout.
+pub fn materialized_counts(s: AppState, width: f32, height: f32) -> (u64, u64) {
+    let l = layout_for(width, height)
+    let ids = filtered_chat_ids(s)
+    let list_h = std.num.max<f32>(0.0, l.height - 104.0)
+    let (cf, ce) = visible_uniform_range(0.0, list_h, l.row_h, ids.len(), 1u64)
+    let msg_pt = std.num.max<f32>(40.0, l.height - 45.0 - (l.composer_h + 4.0 + l.composer_inset_bottom) - 12.0 - 34.5)
+    let view_units = (msg_pt * 64.0).to_u64()
+    let vis = s.msg_index.visible(s.msg_scroll, view_units, 2u64)
+    (ce - cf, vis.end - vis.first)
+}
+
+pub fn prefs_encode(theme: ThemeId) -> str {
+    "theme=${theme_key(theme)}\n"
+}
+
+pub fn prefs_decode(text: str) -> ThemeId {
+    let lines = text.lines()
+    for line in lines {
+        let t = trim_ws(line)
+        if t.starts_with("theme=") {
+            let rest = t[6..].clone()
+            let value = trim_ws(rest)
+            match theme_from_key(value) {
+                .Some(theme) => return theme,
+                .None => {}
+            }
+        }
+    }
+    default_theme()
+}
+
+pub fn avatar_uses_natural_color(theme: ThemeId, spec: AvatarSpec) -> bool {
+    if spec.kind is AvatarKind.Person { return true }
+    !is_minimal(theme)
+}
+
+pub fn resolve_avatar_tone(theme: ThemeId, spec: AvatarSpec, role_canvas: u32, role_text: u32, role_received: u32) -> [u32; 5] {
+    if spec.kind is AvatarKind.Landscape {
+        if is_minimal(theme) {
+            return [grayscale(spec.bg), grayscale(spec.fg), grayscale(spec.skin), grayscale(spec.hair), grayscale(spec.shirt)]
+        }
+        return [spec.bg, spec.fg, spec.skin, spec.hair, spec.shirt]
+    }
+    if avatar_uses_natural_color(theme, spec) {
+        [spec.bg, spec.fg, spec.skin, spec.hair, spec.shirt]
+    } else {
+        let bg = if theme is ThemeId.MinimalLight { role_text } else { role_received }
+        let fg = if theme is ThemeId.MinimalLight { role_canvas } else { role_text }
+        [bg, fg, bg, fg, bg]
+    }
+}
