@@ -11,6 +11,13 @@
 
 The token strings are protocol data; the Blood codec implementation in `pkg/wabinary` is original Zazap code.
 
+## WhatsApp WAProto field numbers
+
+`pkg/waproto/schema.blood` implements a typed subset using field numbers and wire types from
+[`packages/proto/WAProto.proto`](https://github.com/WhiskeySockets/Baileys/blob/master/packages/proto/WAProto.proto)
+in the same MIT-licensed Baileys repository (copyright (c) 2026 Rajeh Taher/WhiskeySockets).
+Only protocol schema facts (field numbers/types) are used; the Blood wire codec and encoders/decoders are original Zazap code.
+
 ### MIT License (protococktail/Baileys)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

@@ -1,11 +1,11 @@
-/// Zazap M1 scaffold: workspace split + wabinary codec.
+/// Zazap M2 scaffold: workspace + wabinary + waproto.
 namespace zazap
 
-pub const VERSION: str = "0.2.0"
+pub const VERSION: str = "0.3.0"
 
 pub fn main() -> u8 needs { std.sys.Stdio } {
     try {
-        std.sys.Stdio.write_out("zazap ${VERSION} (M1: wabinary)\n")?
+        std.sys.Stdio.write_out("zazap ${VERSION} (M2: waproto)\n")?
         0
     } catch {
         e => {

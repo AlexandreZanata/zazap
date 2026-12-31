@@ -29,5 +29,5 @@ Read `README.md`, `ARCHITECTURE.md`, `RULES.md` and `docs/RECON.md` before codin
 - Core protocol packages (`wabinary`, `waproto`, `wacrypto`, `wanoise`, `wasignal`): `caps: []`, offline, no `.Net`, no `std.Unsafe`.
 - Live WhatsApp tests only with `ZA_LIVE=1` and the owner's own account; default suite offline.
 - Zero lint findings; no fake success; report actual command results.
-- Layout is the M1 `workspace.blood` (`apps/zazap`, `pkg/wabinary`, `pkg/waclient`). WABinary token tables are MIT-attributed in `THIRD_PARTY_NOTICES.md`.
+- Layout is the M2 `workspace.blood` (`apps/zazap`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`). WABinary token tables and WAProto field numbers/schema subset are MIT-attributed in `THIRD_PARTY_NOTICES.md`.
 - Cross-repo MCP validation: `python3 /home/iiii/PESSOAL-PROJETOS-ALEXANDRE/blood-mcp/scripts/validate_zazap.py /home/iiii/PESSOAL-PROJETOS-ALEXANDRE/blood-mcp/blood-mcp .` (when available).

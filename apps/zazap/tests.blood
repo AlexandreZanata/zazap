@@ -1,7 +1,7 @@
-/// M1 scaffold tests.
+/// M2 scaffold tests.
 namespace zazap
 
 test "scaffold exposes version" {
-    assert VERSION == "0.2.0"
+    assert VERSION == "0.3.0"
     assert VERSION.starts_with("0.")
 }
