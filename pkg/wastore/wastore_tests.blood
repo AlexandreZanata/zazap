@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v6, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v7, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 6u32
+        assert Store.schema_version(mut mut_v1)? == 7u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 
@@ -166,7 +166,7 @@ test "M7 store CRUD: groups/members, sender keys, app state, chats and history s
         let path = std.path.join(td.path(), "m7.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 6u32
+        assert Store.schema_version(mut store)? == 7u32
         Store.upsert_group(mut store, GroupRecord {
             jid: "120363000000000001@g.us",
             subject: "Grupo Teste",
@@ -252,7 +252,7 @@ test "M8 store media records: CRUD, status updates, list ordering and wipe" {
         let path = std.path.join(td.path(), "m8.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 6u32
+        assert Store.schema_version(mut store)? == 7u32
         let rec = MediaRecord {
             id: "abc123", chat: "chat1", kind: "image", mime: "image/jpeg", filename: "foto.jpg",
             caption: "oi", file_size: 100u64, encrypted_size: 138u64,
@@ -307,7 +307,7 @@ test "M9 store social tables: statuses/views, channels/updates/reactions, commun
         let path = std.path.join(td.path(), "m9.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 6u32
+        assert Store.schema_version(mut store)? == 7u32
         let st = StatusPost {
             id: "status_1", owner_jid: "alice@s.whatsapp.net", kind: "text", text: "oi", media_id: "",
             created_at: 100i64, expires_at: 200i64, audience: "contacts", muted: false, kept: false, deleted: false,
@@ -361,5 +361,45 @@ test "M9 store social tables: statuses/views, channels/updates/reactions, commun
         assert Store.list_statuses(mut store)?.len() == 0u64
         assert Store.list_channels(mut store)?.len() == 0u64
         assert Store.count_view_events(mut store)? == 0u64
+    }
+}
+
+test "M10 store calls/events/participants CRUD and wipe" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_m10_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "m10.db")
+        let store = Store.open(path)?
+        defer Store.close(move store)
+        assert Store.schema_version(mut store)? == 7u32
+        let call = CallRecord {
+            id: "call_1", chat_jid: "bob@s.whatsapp.net", kind: "voice", direction: "outgoing",
+            phase: "dialing", initiator_jid: "alice@s.whatsapp.net", started_at: 100i64,
+            connected_at: 0i64, ended_at: 0i64, duration_s: 0i64, favorite: false,
+            audio_muted: false, video_enabled: false, screen_sharing: false, noise_suppression: true,
+            mic_perm: "granted", camera_perm: "granted", screen_perm: "denied",
+        }
+        Store.upsert_call(mut store, call)?
+        assert Store.load_call(mut store, "call_1")? is .Some(_)
+        assert Store.list_calls(mut store)?.len() == 1u64
+        Store.update_call_state(mut store, CallStateUpdate {
+            id: "call_1", phase: "active", connected_at: 110i64, ended_at: 0i64, duration_s: 0i64,
+            favorite: true, audio_muted: true, video_enabled: false, screen_sharing: false, noise_suppression: false,
+        })?
+        match Store.load_call(mut store, "call_1")? {
+            .Some(c) => assert c.phase == "active" && c.favorite && c.audio_muted && c.connected_at == 110i64,
+            .None => assert false,
+        }
+        let ev = Store.add_call_event(mut store, "call_1", "activated", "active", 110i64)?
+        assert ev > 0u64
+        assert Store.list_call_events(mut store, "call_1")?.len() == 1u64
+        Store.upsert_call_participant(mut store, CallParticipantRecord { call_id: "call_1", member_jid: "alice@s.whatsapp.net", role: "host", joined_at: 100i64 })? 
+        Store.upsert_call_participant(mut store, CallParticipantRecord { call_id: "call_1", member_jid: "bob@s.whatsapp.net", role: "member", joined_at: 100i64 })? 
+        assert Store.count_call_participants(mut store, "call_1")? == 2u64
+        assert Store.list_call_participants(mut store, "call_1")?.len() == 2u64
+        Store.wipe_account(mut store)?
+        assert Store.list_calls(mut store)?.len() == 0u64
+        assert Store.list_call_events(mut store, "call_1")?.len() == 0u64
+        assert Store.list_call_participants(mut store, "call_1")?.len() == 0u64
     }
 }

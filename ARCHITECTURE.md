@@ -203,6 +203,8 @@ M8 adds pure `pkg/wamedia` (media limits/validation, media-key HKDF + AES-256-CB
 
 M9 adds status/channels/communities core in `waclient/social.blood` with `wastore` schema v6 tables (statuses/views, channels/updates/reactions, communities/members/subgroups, unified deduplicated view_events), WABinary status/channel/community metadata nodes, three contracts (status 6×7=42, channel 5×7=35, community 4×8=32) and CLI `bench-social`; benchmark raw data in `bench/results/zazap_m9_linux.json`. Workspace total after M9: **107/107 tests, 0 lint**.
 
+M10 adds pure `pkg/wacall` (call lifecycle 8×9 contract, permission 4×4 contract, media/SDP profile, permission gating, X25519+HKDF call keys), wastore schema v7 calls/events/participants and `waclient/calls.blood` manager/signaling nodes/WABinary call signaling; CLI `bench-call` and benchmark `bench/results/zazap_m10_linux.json`. Live WebRTC media/capture and OS permission portal adapter remain pending M12/live account. Workspace total after M10: **113/113 tests, 0 lint**.
+
 ## 8. Rust-grade engineering practices in Blood
 
 Blood already provides ownership/borrowing, explicit effects and typed failures; Zazap applies the engineering discipline of high-quality Rust crates on top of it:

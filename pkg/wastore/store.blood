@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 6u32
+pub const SCHEMA_VERSION: u32 = 7u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -96,6 +96,55 @@ pub struct ChatRecord {
     pub name: str,
     pub last_ts: i64,
     pub unread: u32,
+}
+
+pub struct CallRecord {
+    pub id: str,
+    pub chat_jid: str,
+    pub kind: str,
+    pub direction: str,
+    pub phase: str,
+    pub initiator_jid: str,
+    pub started_at: i64,
+    pub connected_at: i64,
+    pub ended_at: i64,
+    pub duration_s: i64,
+    pub favorite: bool,
+    pub audio_muted: bool,
+    pub video_enabled: bool,
+    pub screen_sharing: bool,
+    pub noise_suppression: bool,
+    pub mic_perm: str,
+    pub camera_perm: str,
+    pub screen_perm: str,
+}
+
+pub struct CallStateUpdate {
+    pub id: str,
+    pub phase: str,
+    pub connected_at: i64,
+    pub ended_at: i64,
+    pub duration_s: i64,
+    pub favorite: bool,
+    pub audio_muted: bool,
+    pub video_enabled: bool,
+    pub screen_sharing: bool,
+    pub noise_suppression: bool,
+}
+
+pub struct CallEventRecord {
+    pub id: u64,
+    pub call_id: str,
+    pub event_kind: str,
+    pub payload: str,
+    pub created_at: i64,
+}
+
+pub struct CallParticipantRecord {
+    pub call_id: str,
+    pub member_jid: str,
+    pub role: str,
+    pub joined_at: i64,
 }
 
 pub struct StatusPost {
@@ -386,6 +435,9 @@ fn migration_sql(version: u32) -> str {
     }
     if version == 5u32 {
         return "CREATE TABLE media(id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, filename TEXT NOT NULL, caption TEXT NOT NULL, file_size INTEGER NOT NULL, encrypted_size INTEGER NOT NULL, file_sha256 BLOB NOT NULL, file_enc_sha256 BLOB NOT NULL, media_key BLOB NOT NULL, direct_path TEXT NOT NULL, thumbnail BLOB NOT NULL, progressive INTEGER NOT NULL DEFAULT 0, view_once INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_accessed INTEGER NOT NULL, cache_enc TEXT NOT NULL DEFAULT '', cache_plain TEXT NOT NULL DEFAULT ''); CREATE INDEX media_status ON media(status); CREATE INDEX media_last_accessed ON media(last_accessed); CREATE INDEX media_chat ON media(chat);"
+    }
+    if version == 7u32 {
+        return "CREATE TABLE calls(id TEXT PRIMARY KEY, chat_jid TEXT NOT NULL, kind TEXT NOT NULL, direction TEXT NOT NULL, phase TEXT NOT NULL, initiator_jid TEXT NOT NULL, started_at INTEGER NOT NULL, connected_at INTEGER NOT NULL DEFAULT 0, ended_at INTEGER NOT NULL DEFAULT 0, duration_s INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, audio_muted INTEGER NOT NULL DEFAULT 0, video_enabled INTEGER NOT NULL DEFAULT 0, screen_sharing INTEGER NOT NULL DEFAULT 0, noise_suppression INTEGER NOT NULL DEFAULT 0, mic_perm TEXT NOT NULL, camera_perm TEXT NOT NULL, screen_perm TEXT NOT NULL); CREATE TABLE call_events(id INTEGER PRIMARY KEY AUTOINCREMENT, call_id TEXT NOT NULL, event_kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL); CREATE TABLE call_participants(call_id TEXT NOT NULL, member_jid TEXT NOT NULL, role TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY(call_id, member_jid)); CREATE INDEX calls_started ON calls(started_at, id); CREATE INDEX call_events_call ON call_events(call_id, id); CREATE INDEX call_participants_call ON call_participants(call_id);"
     }
     if version == 6u32 {
         return "CREATE TABLE status_posts(id TEXT PRIMARY KEY, owner_jid TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, media_id TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, audience TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, kept INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0); CREATE TABLE status_views(status_id TEXT NOT NULL, viewer_jid TEXT NOT NULL, viewed_at INTEGER NOT NULL, reaction TEXT NOT NULL DEFAULT '', reply_text TEXT NOT NULL DEFAULT '', PRIMARY KEY(status_id, viewer_jid)); CREATE TABLE channels(jid TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, followers INTEGER NOT NULL DEFAULT 0, following INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE channel_updates(id TEXT PRIMARY KEY, channel_jid TEXT NOT NULL, text TEXT NOT NULL, media_id TEXT NOT NULL, created_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0); CREATE TABLE channel_reactions(update_id TEXT NOT NULL, actor_jid TEXT NOT NULL, emoji TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(update_id, actor_jid)); CREATE TABLE communities(jid TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, announcement_group_jid TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE community_members(community_jid TEXT NOT NULL, member_jid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(community_jid, member_jid)); CREATE TABLE community_subgroups(community_jid TEXT NOT NULL, group_jid TEXT NOT NULL, PRIMARY KEY(community_jid, group_jid)); CREATE TABLE view_events(id INTEGER PRIMARY KEY AUTOINCREMENT, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, viewer_jid TEXT NOT NULL, event_kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(target_kind, target_id, viewer_jid, event_kind)); CREATE INDEX status_posts_owner ON status_posts(owner_jid, created_at); CREATE INDEX status_views_status ON status_views(status_id); CREATE INDEX channel_updates_channel ON channel_updates(channel_jid, created_at); CREATE INDEX community_members_community ON community_members(community_jid); CREATE INDEX view_events_target ON view_events(target_kind, target_id);"
@@ -696,6 +748,9 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
     let _ = exec_params(mut s.db, "DELETE FROM community_members", [])?
     let _ = exec_params(mut s.db, "DELETE FROM communities", [])?
     let _ = exec_params(mut s.db, "DELETE FROM view_events", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM call_events", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM call_participants", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM calls", [])?
     try {
         let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
     } catch {
@@ -1368,6 +1423,106 @@ pub fn Store.list_view_events(mut s: Store, target_kind: str, target_id: str) ->
 
 pub fn Store.count_view_events(mut s: Store) -> u64 needs { std.sys.Fs } fails { StoreError } {
     let rs = query_params(mut s.db, "SELECT COUNT(*) FROM view_events", [])?
+    if rs.len() == 0u64 { return 0u64 }
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+// ---------------------------------------------------------------------------
+// M10: calls, events and participants
+// ---------------------------------------------------------------------------
+
+fn call_from_row(rs: bsqlite.RowSet, i: u64) -> CallRecord fails { StoreError } {
+    CallRecord {
+        id: cell_text(rs, i, 0u64)?, chat_jid: cell_text(rs, i, 1u64)?, kind: cell_text(rs, i, 2u64)?,
+        direction: cell_text(rs, i, 3u64)?, phase: cell_text(rs, i, 4u64)?, initiator_jid: cell_text(rs, i, 5u64)?,
+        started_at: cell_i64(rs, i, 6u64)?, connected_at: cell_i64(rs, i, 7u64)?, ended_at: cell_i64(rs, i, 8u64)?,
+        duration_s: cell_i64(rs, i, 9u64)?, favorite: cell_i64(rs, i, 10u64)? != 0i64,
+        audio_muted: cell_i64(rs, i, 11u64)? != 0i64, video_enabled: cell_i64(rs, i, 12u64)? != 0i64,
+        screen_sharing: cell_i64(rs, i, 13u64)? != 0i64, noise_suppression: cell_i64(rs, i, 14u64)? != 0i64,
+        mic_perm: cell_text(rs, i, 15u64)?, camera_perm: cell_text(rs, i, 16u64)?, screen_perm: cell_text(rs, i, 17u64)?,
+    }
+}
+
+pub fn Store.upsert_call(mut s: Store, c: CallRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO calls(id, chat_jid, kind, direction, phase, initiator_jid, started_at, connected_at, ended_at, duration_s, favorite, audio_muted, video_enabled, screen_sharing, noise_suppression, mic_perm, camera_perm, screen_perm) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(c.id), bsqlite.OwnedVal.text(c.chat_jid), bsqlite.OwnedVal.text(c.kind),
+        bsqlite.OwnedVal.text(c.direction), bsqlite.OwnedVal.text(c.phase), bsqlite.OwnedVal.text(c.initiator_jid),
+        bsqlite.OwnedVal.Int(c.started_at), bsqlite.OwnedVal.Int(c.connected_at), bsqlite.OwnedVal.Int(c.ended_at),
+        bsqlite.OwnedVal.Int(c.duration_s), bsqlite.OwnedVal.Int(if c.favorite { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if c.audio_muted { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(if c.video_enabled { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if c.screen_sharing { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(if c.noise_suppression { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.text(c.mic_perm), bsqlite.OwnedVal.text(c.camera_perm), bsqlite.OwnedVal.text(c.screen_perm),
+    ])?
+}
+
+pub fn Store.load_call(mut s: Store, id: str) -> Option<CallRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, chat_jid, kind, direction, phase, initiator_jid, started_at, connected_at, ended_at, duration_s, favorite, audio_muted, video_enabled, screen_sharing, noise_suppression, mic_perm, camera_perm, screen_perm FROM calls WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(call_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_calls(mut s: Store) -> Vec<CallRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, chat_jid, kind, direction, phase, initiator_jid, started_at, connected_at, ended_at, duration_s, favorite, audio_muted, video_enabled, screen_sharing, noise_suppression, mic_perm, camera_perm, screen_perm FROM calls ORDER BY started_at DESC, id", [])?
+    let out: Vec<CallRecord> = []
+    for i in 0..rs.len() { out.push(call_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.update_call_state(mut s: Store, u: CallStateUpdate) needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE calls SET phase = ?, connected_at = ?, ended_at = ?, duration_s = ?, favorite = ?, audio_muted = ?, video_enabled = ?, screen_sharing = ?, noise_suppression = ? WHERE id = ?", [
+        bsqlite.OwnedVal.text(u.phase), bsqlite.OwnedVal.Int(u.connected_at), bsqlite.OwnedVal.Int(u.ended_at),
+        bsqlite.OwnedVal.Int(u.duration_s), bsqlite.OwnedVal.Int(if u.favorite { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.audio_muted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.video_enabled { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.screen_sharing { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.noise_suppression { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.text(u.id),
+    ])?
+    if changed == 0i64 { fail StoreError { kind: StoreErrorKind.NotFound } }
+}
+
+pub fn Store.add_call_event(mut s: Store, call_id: str, event_kind: str, payload: str, created_at: i64) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT INTO call_events(call_id, event_kind, payload, created_at) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(call_id), bsqlite.OwnedVal.text(event_kind),
+        bsqlite.OwnedVal.text(payload), bsqlite.OwnedVal.Int(created_at),
+    ])?
+    let rs = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.list_call_events(mut s: Store, call_id: str) -> Vec<CallEventRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, call_id, event_kind, payload, created_at FROM call_events WHERE call_id = ? ORDER BY id", [bsqlite.OwnedVal.text(call_id)])?
+    let out: Vec<CallEventRecord> = []
+    for i in 0..rs.len() {
+        out.push(CallEventRecord {
+            id: cell_u64(rs, i, 0u64)?, call_id: cell_text(rs, i, 1u64)?, event_kind: cell_text(rs, i, 2u64)?,
+            payload: cell_text(rs, i, 3u64)?, created_at: cell_i64(rs, i, 4u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.upsert_call_participant(mut s: Store, p: CallParticipantRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO call_participants(call_id, member_jid, role, joined_at) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(p.call_id), bsqlite.OwnedVal.text(p.member_jid),
+        bsqlite.OwnedVal.text(p.role), bsqlite.OwnedVal.Int(p.joined_at),
+    ])?
+}
+
+pub fn Store.list_call_participants(mut s: Store, call_id: str) -> Vec<CallParticipantRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT call_id, member_jid, role, joined_at FROM call_participants WHERE call_id = ? ORDER BY joined_at, member_jid", [bsqlite.OwnedVal.text(call_id)])?
+    let out: Vec<CallParticipantRecord> = []
+    for i in 0..rs.len() {
+        out.push(CallParticipantRecord {
+            call_id: cell_text(rs, i, 0u64)?, member_jid: cell_text(rs, i, 1u64)?,
+            role: cell_text(rs, i, 2u64)?, joined_at: cell_i64(rs, i, 3u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.count_call_participants(mut s: Store, call_id: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM call_participants WHERE call_id = ?", [bsqlite.OwnedVal.text(call_id)])?
     if rs.len() == 0u64 { return 0u64 }
     cell_u64(rs, 0u64, 0u64)?
 }

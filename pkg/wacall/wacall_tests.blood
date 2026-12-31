@@ -1,0 +1,205 @@
+/// M10 pure calls tests: lifecycle/permission contracts, media/SDP validation, permission
+/// gating and X25519+HKDF call key derivation.
+namespace wacall
+
+priv fn expected_call_phase(s: CallPhase, e: CallLifecycleEvent) -> Option<CallPhase> {
+    match s {
+        CallPhase.Idle => match e {
+            CallLifecycleEvent.StartOutgoing => .Some(CallPhase.Dialing),
+            CallLifecycleEvent.ReceiveIncoming => .Some(CallPhase.Ringing),
+            _ => .None,
+        },
+        CallPhase.Dialing => match e {
+            CallLifecycleEvent.Connected => .Some(CallPhase.Connecting),
+            CallLifecycleEvent.Reject => .Some(CallPhase.Rejected),
+            CallLifecycleEvent.End => .Some(CallPhase.Ended),
+            CallLifecycleEvent.Timeout => .Some(CallPhase.Missed),
+            _ => .None,
+        },
+        CallPhase.Ringing => match e {
+            CallLifecycleEvent.Accept => .Some(CallPhase.Connecting),
+            CallLifecycleEvent.Reject => .Some(CallPhase.Rejected),
+            CallLifecycleEvent.End => .Some(CallPhase.Ended),
+            CallLifecycleEvent.Timeout => .Some(CallPhase.Missed),
+            _ => .None,
+        },
+        CallPhase.Connecting => match e {
+            CallLifecycleEvent.Activated => .Some(CallPhase.Active),
+            CallLifecycleEvent.Reject => .Some(CallPhase.Rejected),
+            CallLifecycleEvent.End => .Some(CallPhase.Ended),
+            CallLifecycleEvent.Timeout => .Some(CallPhase.Missed),
+            _ => .None,
+        },
+        CallPhase.Active => match e {
+            CallLifecycleEvent.End => .Some(CallPhase.Ended),
+            _ => .None,
+        },
+        CallPhase.Ended => match e {
+            CallLifecycleEvent.Reset => .Some(CallPhase.Idle),
+            _ => .None,
+        },
+        CallPhase.Missed => match e {
+            CallLifecycleEvent.Reset => .Some(CallPhase.Idle),
+            _ => .None,
+        },
+        CallPhase.Rejected => match e {
+            CallLifecycleEvent.Reset => .Some(CallPhase.Idle),
+            _ => .None,
+        },
+    }
+}
+
+test "call lifecycle contract covers all 72 phase-event pairs against oracle" {
+    let phases = all_call_phases()
+    let events = all_call_events()
+    assert phases.len() == 8u64 && events.len() == 9u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_call_phase(st, ev)
+            match call_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 72u64
+    assert valid == 18u64 && invalid == 54u64
+    assert call_phase_label(CallPhase.Active) == "active"
+    assert call_phase_from_label("missed") is .Some(CallPhase.Missed)
+    assert call_phase_from_label("nope") is .None
+    assert call_phase_step(CallPhase.Active, CallLifecycleEvent.End) is .Ok(CallPhase.Ended)
+}
+
+priv fn expected_permission_state(s: PermissionState, e: PermissionEvent) -> Option<PermissionState> {
+    match s {
+        PermissionState.NotRequested => match e {
+            PermissionEvent.Request => .Some(PermissionState.Requested),
+            _ => .None,
+        },
+        PermissionState.Requested => match e {
+            PermissionEvent.Grant => .Some(PermissionState.Granted),
+            PermissionEvent.Deny => .Some(PermissionState.Denied),
+            _ => .None,
+        },
+        PermissionState.Granted => match e {
+            PermissionEvent.Reset => .Some(PermissionState.NotRequested),
+            _ => .None,
+        },
+        PermissionState.Denied => match e {
+            PermissionEvent.Request => .Some(PermissionState.Requested),
+            PermissionEvent.Reset => .Some(PermissionState.NotRequested),
+            _ => .None,
+        },
+    }
+}
+
+test "permission contract covers all 16 state-event pairs against oracle" {
+    let states = all_permission_states()
+    let events = all_permission_events()
+    assert states.len() == 4u64 && events.len() == 4u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in states {
+        for ev in events {
+            let want = expected_permission_state(st, ev)
+            match permission_state_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert states.len() * events.len() == 16u64
+    assert valid == 6u64 && invalid == 10u64
+    assert permission_state_label(PermissionState.Denied) == "denied"
+    assert permission_state_from_label("granted") is .Some(PermissionState.Granted)
+    assert permission_state_from_label("bad") is .None
+}
+
+test "call media SDP profile validation, permission gating and call key derivation" {
+    let audio: Vec<str> = ["opus", "pcmu"]
+    let video: Vec<str> = ["vp8", "h264"]
+    let vd = CallMediaDescription { kind: CallKind.Video, audio_codecs: audio.clone(), video_codecs: video.clone(), screen: true, max_participants: 2u32 }
+    assert validate_media_description(vd)
+    let sdp = encode_sdp(vd)?
+    let back = decode_sdp(sdp)?
+    assert back.kind is CallKind.Video && back.screen && back.max_participants == 2u32
+    assert back.audio_codecs.len() == 2u64 && back.audio_codecs[0u64] == "opus"
+    assert back.video_codecs.len() == 2u64 && back.video_codecs[1u64] == "h264"
+    let gd = CallMediaDescription { kind: CallKind.GroupVideo, audio_codecs: audio.clone(), video_codecs: video.clone(), screen: false, max_participants: 32u32 }
+    let gback = decode_sdp(encode_sdp(gd)?)?
+    assert gback.kind is CallKind.GroupVideo && gback.max_participants == 32u32
+    let empty_video: Vec<str> = []
+    let voice = CallMediaDescription { kind: CallKind.GroupVoice, audio_codecs: audio.clone(), video_codecs: [], screen: false, max_participants: 32u32 }
+    assert validate_media_description(voice)
+    assert decode_sdp(encode_sdp(voice)?)?.kind is CallKind.GroupVoice
+
+    let bad_codec: Vec<str> = ["speex"]
+    let bad1 = CallMediaDescription { kind: CallKind.Voice, audio_codecs: bad_codec, video_codecs: [], screen: false, max_participants: 2u32 }
+    assert !validate_media_description(bad1)
+    let dup: Vec<str> = ["opus", "opus"]
+    let bad2 = CallMediaDescription { kind: CallKind.Voice, audio_codecs: dup, video_codecs: [], screen: false, max_participants: 2u32 }
+    assert !validate_media_description(bad2)
+    let bad3 = CallMediaDescription { kind: CallKind.Video, audio_codecs: audio.clone(), video_codecs: empty_video, screen: false, max_participants: 2u32 }
+    assert !validate_media_description(bad3)
+    let bad4 = CallMediaDescription { kind: CallKind.Voice, audio_codecs: audio.clone(), video_codecs: video.clone(), screen: false, max_participants: 2u32 }
+    assert !validate_media_description(bad4)
+    let bad5 = CallMediaDescription { kind: CallKind.Voice, audio_codecs: audio.clone(), video_codecs: [], screen: true, max_participants: 2u32 }
+    assert !validate_media_description(bad5)
+    let bad6 = CallMediaDescription { kind: CallKind.GroupVoice, audio_codecs: audio.clone(), video_codecs: [], screen: false, max_participants: 33u32 }
+    assert !validate_media_description(bad6)
+    let bad7 = CallMediaDescription { kind: CallKind.Voice, audio_codecs: audio.clone(), video_codecs: [], screen: false, max_participants: 1u32 }
+    assert !validate_media_description(bad7)
+    let e_enc = try { let _ = encode_sdp(bad1)?; CallErrorKind.InvalidCodec } catch { e => e.kind }
+    assert e_enc is CallErrorKind.InvalidCodec
+    let e_sdp1 = try { let _ = decode_sdp("")?; CallErrorKind.InvalidSdp } catch { e => e.kind }
+    assert e_sdp1 is CallErrorKind.InvalidSdp
+    let e_sdp2 = try { let _ = decode_sdp("v=0\ns=voice\n")?; CallErrorKind.InvalidSdp } catch { e => e.kind }
+    assert e_sdp2 is CallErrorKind.InvalidSdp
+    let e_sdp3 = try { let _ = decode_sdp("v=0\ns=voice\nm=audio 9 UDP/TLS/RTP/SAVPF opus\na=screen:0\na=max:2\nx=bad\n")?; CallErrorKind.InvalidSdp } catch { e => e.kind }
+    assert e_sdp3 is CallErrorKind.InvalidSdp
+
+    let p0 = PermissionSet.none()
+    assert !permissions_allow_call(CallKind.Voice, p0)
+    let p1 = p0.apply_event(PermissionKind.Microphone, PermissionEvent.Request)?
+    assert p1.microphone is PermissionState.Requested && !permissions_allow_call(CallKind.Voice, p1)
+    let mut_p = p1.apply_event(PermissionKind.Microphone, PermissionEvent.Grant)?
+    assert permissions_allow_call(CallKind.Voice, p1.apply_event(PermissionKind.Microphone, PermissionEvent.Grant)?)
+    assert !permissions_allow_call(CallKind.Video, mut_p)
+    mut_p = mut_p.apply_event(PermissionKind.Camera, PermissionEvent.Request)?
+    mut_p = mut_p.apply_event(PermissionKind.Camera, PermissionEvent.Grant)?
+    assert permissions_allow_call(CallKind.Video, mut_p) && !permissions_allow_screen(mut_p)
+    mut_p = mut_p.apply_event(PermissionKind.ScreenShare, PermissionEvent.Request)?
+    mut_p = mut_p.apply_event(PermissionKind.ScreenShare, PermissionEvent.Grant)?
+    assert permissions_allow_screen(mut_p)
+    let e_perm = try { let _ = PermissionSet.none().apply_event(PermissionKind.Microphone, PermissionEvent.Grant)?; CallErrorKind.InvalidState } catch { e => e.kind }
+    assert e_perm is CallErrorKind.InvalidState
+
+    let apriv: [u8; 32] = [0x11u8; 32]
+    let bpriv: [u8; 32] = [0x22u8; 32]
+    let apub = wacrypto.x25519_public(apriv)?
+    let bpub = wacrypto.x25519_public(bpriv)?
+    let ka = derive_call_key(apriv, bpub, "call-123")?
+    let kb = derive_call_key(bpriv, apub, "call-123")?
+    assert ka == kb
+    let kc = derive_call_key(apriv, bpub, "call-124")?
+    assert kc != ka
+    let zero: [u8; 32] = [0u8; 32]
+    let e_key = try { let _ = derive_call_key(apriv, zero, "call-123")?; CallErrorKind.InvalidKey } catch { e => e.kind }
+    assert e_key is CallErrorKind.InvalidKey
+    let e_call = try { let _ = derive_call_key(apriv, bpub, "")?; CallErrorKind.InvalidInput } catch { e => e.kind }
+    assert e_call is CallErrorKind.InvalidInput
+}

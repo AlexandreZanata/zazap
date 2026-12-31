@@ -1,0 +1,10 @@
+/// Pure M10 calls core: call lifecycle and permission contracts, call media description/SDP
+/// validation, X25519+HKDF call SRTP key derivation and permission gating.
+Package {
+    name: "wacall"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+    ]
+}

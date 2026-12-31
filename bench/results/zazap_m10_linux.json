@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "zazap_m10_call_roundtrip",
+  "captured_at_utc": "2026-12-31T13:08:30Z",
+  "environment": {
+    "platform": "Linux-7.3.9-76070309-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python": "3.12.2",
+    "binary_sha256": "3ee9fb072de5ab47bd7b308760190e3cc97fe9f0875d6a39ebc9929765678b74",
+    "binary_bytes": 5888536
+  },
+  "protocol": {
+    "iterations_per_run": 15,
+    "workload": "start_call + connect/activate + update_call_media (screen share) + end + favorite over real SQLite in temp dir; no network",
+    "runs": 3
+  },
+  "runs": [
+    {
+      "kind": "zazap_m10_call_roundtrip",
+      "iterations": 15,
+      "elapsed_ms": 9767.89973,
+      "avg_ms": 651.1933153333333,
+      "rss_mib": 8.546875,
+      "run": 1
+    },
+    {
+      "kind": "zazap_m10_call_roundtrip",
+      "iterations": 15,
+      "elapsed_ms": 12210.264219,
+      "avg_ms": 814.0176146,
+      "rss_mib": 8.515625,
+      "run": 2
+    },
+    {
+      "kind": "zazap_m10_call_roundtrip",
+      "iterations": 15,
+      "elapsed_ms": 11958.466178,
+      "avg_ms": 797.2310785333334,
+      "rss_mib": 8.58203125,
+      "run": 3
+    }
+  ],
+  "summary": {
+    "elapsed_ms": {
+      "median": 11958.4662,
+      "range": [
+        9767.8997,
+        12210.2642
+      ]
+    },
+    "avg_ms": {
+      "median": 797.2311,
+      "range": [
+        651.1933,
+        814.0176
+      ]
+    },
+    "rss_mib": {
+      "median": 8.5469,
+      "range": [
+        8.5156,
+        8.582
+      ]
+    }
+  }
+}

@@ -1,0 +1,215 @@
+/// M10 call manager tests: lifecycle, permissions gating, media controls/screen share,
+/// missed/favorite history, group participants bounds and WABinary signaling node.
+namespace waclient
+
+priv fn granted_call_perms() -> wacall.PermissionSet {
+    wacall.PermissionSet.granted()
+}
+
+
+priv fn call_init_out(chat_jid: str, kind: wacall.CallKind, ts: i64) -> CallInitSpec {
+    CallInitSpec {
+        chat_jid: chat_jid.clone(), kind, direction: "outgoing", initiator_jid: "alice@s.whatsapp.net",
+        participants: [], permissions: granted_call_perms(), audio_muted: false, video_enabled: wacall.call_kind_has_video(kind),
+        noise_suppression: true, timestamp: ts,
+    }
+}
+
+priv fn signal_kind_values() -> Vec<CallSignalKind> {
+    let out: Vec<CallSignalKind> = []
+    out.push(CallSignalKind.Offer)
+    out.push(CallSignalKind.Accept)
+    out.push(CallSignalKind.Reject)
+    out.push(CallSignalKind.Terminate)
+    out.push(CallSignalKind.ScreenShare)
+    out.push(CallSignalKind.MediaUpdate)
+    out.push(CallSignalKind.Reaction)
+    out
+}
+
+test "call manager lifecycle, media controls, permissions gating, missed calls and signaling" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_calls_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "calls.db")
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+
+        // Permission gating at initiation.
+        let none = wacall.PermissionSet.none()
+        let bad_perm_spec = CallInitSpec {
+            chat_jid: bob.clone(), kind: wacall.CallKind.Voice, direction: "outgoing", initiator_jid: alice.clone(),
+            participants: [], permissions: none, audio_muted: false, video_enabled: false,
+            noise_suppression: false, timestamp: 900i64,
+        }
+        let e_perm = try { let _ = start_call(db, bad_perm_spec)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_perm is ClientErrorKind.InvalidState
+
+        // 1:1 outgoing voice lifecycle.
+        let call1 = start_call(db, call_init_out(bob, wacall.CallKind.Voice, 1000i64))?
+        assert call1.phase == "dialing" && call1.kind == "voice" && call1.video_enabled == false
+        assert call1.noise_suppression && call1.mic_perm == "granted"
+        let p1 = list_call_participants(db, call1.id)?
+        assert p1.len() == 2u64 && p1[0u64].member_jid == alice && p1[0u64].role == "host"
+        let c_conn = advance_call(db, call1.id, wacall.CallLifecycleEvent.Connected, 1001i64)?
+        assert c_conn.phase == "connecting"
+        let c_act = advance_call(db, call1.id, wacall.CallLifecycleEvent.Activated, 1005i64)?
+        assert c_act.phase == "active" && c_act.connected_at == 1005i64
+        let e_reset = try { let _ = advance_call(db, call1.id, wacall.CallLifecycleEvent.Reset, 1006i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_reset is ClientErrorKind.InvalidState
+        let c_end = advance_call(db, call1.id, wacall.CallLifecycleEvent.End, 1070i64)?
+        assert c_end.phase == "ended" && c_end.duration_s == 65i64 && c_end.ended_at == 1070i64
+        let c_fav = set_call_favorite(db, call1.id, true, 1071i64)?
+        assert c_fav.favorite
+        assert list_call_events(db, call1.id)?.len() == 5u64
+        let c_reset = advance_call(db, call1.id, wacall.CallLifecycleEvent.Reset, 1072i64)?
+        assert c_reset.phase == "idle"
+
+        // Incoming video call: camera permission required; screen requires screen permission + video on.
+        let p_mic_only = wacall.PermissionSet.none().apply_event(wacall.PermissionKind.Microphone, wacall.PermissionEvent.Request)?
+        let p_mic_granted = p_mic_only.apply_event(wacall.PermissionKind.Microphone, wacall.PermissionEvent.Grant)?
+        let video_in_bad = CallInitSpec {
+            chat_jid: bob.clone(), kind: wacall.CallKind.Video, direction: "incoming", initiator_jid: alice.clone(),
+            participants: [], permissions: p_mic_granted, audio_muted: false, video_enabled: true,
+            noise_suppression: false, timestamp: 1500i64,
+        }
+        let e_cam = try { let _ = start_call(db, video_in_bad)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_cam is ClientErrorKind.InvalidState
+        let video_in = CallInitSpec {
+            chat_jid: bob.clone(), kind: wacall.CallKind.Video, direction: "incoming", initiator_jid: alice.clone(),
+            participants: [], permissions: granted_call_perms(), audio_muted: false, video_enabled: true,
+            noise_suppression: false, timestamp: 1500i64,
+        }
+        let vcall = start_call(db, video_in)?
+        assert vcall.phase == "ringing" && vcall.video_enabled
+        let _ = advance_call(db, vcall.id, wacall.CallLifecycleEvent.Accept, 1501i64)?
+        let _ = advance_call(db, vcall.id, wacall.CallLifecycleEvent.Activated, 1502i64)?
+        let media_ok = update_call_media(db, CallMediaUpdate { call_id: vcall.id.clone(), audio_muted: true, video_enabled: true, screen_sharing: true, noise_suppression: false, timestamp: 1503i64 })?
+        assert media_ok.audio_muted && media_ok.screen_sharing && !media_ok.noise_suppression
+        let e_screen_novideo = try { let _ = update_call_media(db, CallMediaUpdate { call_id: vcall.id.clone(), audio_muted: true, video_enabled: false, screen_sharing: true, noise_suppression: false, timestamp: 1504i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_screen_novideo is ClientErrorKind.InvalidState
+        let media_off = update_call_media(db, CallMediaUpdate { call_id: vcall.id.clone(), audio_muted: false, video_enabled: true, screen_sharing: false, noise_suppression: true, timestamp: 1505i64 })?
+        assert !media_off.screen_sharing && media_off.noise_suppression
+
+        // Screen permission denied blocks screen sharing even for granted video call.
+        let p_no_screen0 = wacall.PermissionSet.none().apply_event(wacall.PermissionKind.Microphone, wacall.PermissionEvent.Request)?;
+        let p_ns1 = p_no_screen0.apply_event(wacall.PermissionKind.Microphone, wacall.PermissionEvent.Grant)?
+        let p_ns2 = p_ns1.apply_event(wacall.PermissionKind.Camera, wacall.PermissionEvent.Request)?
+        let p_ns3 = p_ns2.apply_event(wacall.PermissionKind.Camera, wacall.PermissionEvent.Grant)?
+        let p_ns4 = p_ns3.apply_event(wacall.PermissionKind.ScreenShare, wacall.PermissionEvent.Request)?
+        let p_no_screen = p_ns4.apply_event(wacall.PermissionKind.ScreenShare, wacall.PermissionEvent.Deny)?
+        let video_ns = CallInitSpec {
+            chat_jid: bob.clone(), kind: wacall.CallKind.Video, direction: "outgoing", initiator_jid: alice.clone(),
+            participants: [], permissions: p_no_screen, audio_muted: false, video_enabled: true,
+            noise_suppression: false, timestamp: 1600i64,
+        }
+        let vns = start_call(db, video_ns)?
+        let _ = advance_call(db, vns.id, wacall.CallLifecycleEvent.Connected, 1601i64)?
+        let _ = advance_call(db, vns.id, wacall.CallLifecycleEvent.Activated, 1602i64)?
+        let e_screen_perm = try { let _ = update_call_media(db, CallMediaUpdate { call_id: vns.id, audio_muted: false, video_enabled: true, screen_sharing: true, noise_suppression: false, timestamp: 1603i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_screen_perm is ClientErrorKind.InvalidState
+        let e_media_phase = try { let _ = update_call_media(db, CallMediaUpdate { call_id: call1.id, audio_muted: true, video_enabled: false, screen_sharing: false, noise_suppression: false, timestamp: 1073i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_media_phase is ClientErrorKind.InvalidState
+
+        // Missed and rejected calls.
+        let miss_in = CallInitSpec {
+            chat_jid: bob.clone(), kind: wacall.CallKind.Voice, direction: "incoming", initiator_jid: alice.clone(),
+            participants: [], permissions: granted_call_perms(), audio_muted: false, video_enabled: false,
+            noise_suppression: false, timestamp: 2000i64,
+        }
+        let missed = start_call(db, miss_in)?
+        let m_phase = advance_call(db, missed.id, wacall.CallLifecycleEvent.Timeout, 2060i64)?
+        assert m_phase.phase == "missed" && m_phase.ended_at == 2060i64 && m_phase.duration_s == 0i64
+        assert list_missed_calls(db)?.len() == 1u64
+        let rej = start_call(db, call_init_out(bob, wacall.CallKind.Voice, 2100i64))?
+        let rej2 = advance_call(db, rej.id, wacall.CallLifecycleEvent.Reject, 2101i64)?
+        assert rej2.phase == "rejected"
+        assert list_missed_calls(db)?.len() == 1u64
+        assert list_call_history(db)?.len() == 5u64
+
+        // Signaling nodes and call key agreement.
+        let video_codecs: Vec<str> = ["vp8", "h264"]
+        let audio_codecs: Vec<str> = ["opus"]
+        let desc = wacall.CallMediaDescription { kind: wacall.CallKind.Video, audio_codecs, video_codecs, screen: true, max_participants: 2u32 }
+        let sdp = wacall.encode_sdp(desc)?
+        let apriv: [u8; 32] = [0x31u8; 32]
+        let bpriv: [u8; 32] = [0x41u8; 32]
+        let apub = wacrypto.x25519_public(apriv)?
+        let bpub = wacrypto.x25519_public(bpriv)?
+        let kinds = signal_kind_values()
+        for i in 0..kinds.len() {
+            let label = call_signal_kind_label(kinds[i])
+            assert call_signal_kind_from_label(label) is .Some(_)
+            let sig = CallSignal {
+                call_id: "call-123", from_jid: alice.clone(), to_jid: bob.clone(), kind: kinds[i], sdp: sdp.clone(),
+                public_key: apub, timestamp: 5000i64,
+            }
+            let wire = encode_call_signal(sig)?
+            let dec = decode_call_signal(wire)?
+            assert dec.call_id == "call-123" && dec.from_jid == alice && dec.to_jid == bob
+            assert dec.kind == kinds[i] && dec.sdp == sdp && dec.public_key == apub && dec.timestamp == 5000i64
+        }
+        assert call_signal_kind_from_label("bad") is .None
+        let bad_sig = CallSignal { call_id: "c", from_jid: "bad", to_jid: bob.clone(), kind: CallSignalKind.Offer, sdp: "", public_key: apub, timestamp: 1i64 }
+        let e_sig = try { let _ = encode_call_signal(bad_sig)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_sig is ClientErrorKind.InvalidInput
+        let e_dec = try { let _ = decode_call_signal([1u8, 2u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e_dec is ClientErrorKind.Protocol
+        let ka = wacall.derive_call_key(apriv, bpub, "call-123")?
+        let kb = wacall.derive_call_key(bpriv, apub, "call-123")?
+        assert ka == kb
+    }
+}
+
+test "group call participants bounds, host-only add and screen share" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_group_call_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "calls.db")
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+        let carol = "carol@s.whatsapp.net"
+        let gid = "120363000000000111@g.us"
+        let init_people: Vec<str> = [bob.clone(), carol]
+        let spec = CallInitSpec {
+            chat_jid: gid, kind: wacall.CallKind.GroupVideo, direction: "outgoing", initiator_jid: alice.clone(),
+            participants: init_people, permissions: granted_call_perms(), audio_muted: false, video_enabled: true,
+            noise_suppression: true, timestamp: 3000i64,
+        }
+        let gcall = start_call(db, spec)?
+        assert gcall.kind == "group_video" && gcall.phase == "dialing"
+        assert list_call_participants(db, gcall.id)?.len() == 3u64
+        let e_nonhost = try { let _ = add_call_participant(db, CallParticipantAdd { call_id: gcall.id.clone(), actor_jid: bob.clone(), member_jid: "dave@s.whatsapp.net", timestamp: 3001i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_nonhost is ClientErrorKind.InvalidState
+        let _ = add_call_participant(db, CallParticipantAdd { call_id: gcall.id.clone(), actor_jid: alice.clone(), member_jid: "dave@s.whatsapp.net", timestamp: 3002i64 })?
+        let _ = add_call_participant(db, CallParticipantAdd { call_id: gcall.id.clone(), actor_jid: alice.clone(), member_jid: "dave@s.whatsapp.net", timestamp: 3003i64 })?
+        assert list_call_participants(db, gcall.id)?.len() == 4u64
+        let n = 4u64
+        while n < 32u64 {
+            let m = "member${n}@s.whatsapp.net"
+            let _ = add_call_participant(db, CallParticipantAdd { call_id: gcall.id.clone(), actor_jid: alice.clone(), member_jid: m, timestamp: 3100i64 + n.to_i64() })?
+            n += 1u64
+        }
+        assert list_call_participants(db, gcall.id)?.len() == 32u64
+        let e_full = try { let _ = add_call_participant(db, CallParticipantAdd { call_id: gcall.id.clone(), actor_jid: alice.clone(), member_jid: "overflow@s.whatsapp.net", timestamp: 3200i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_full is ClientErrorKind.InvalidState
+
+        let _ = advance_call(db, gcall.id, wacall.CallLifecycleEvent.Connected, 3300i64)?
+        let _ = advance_call(db, gcall.id, wacall.CallLifecycleEvent.Activated, 3301i64)?
+        let media = update_call_media(db, CallMediaUpdate { call_id: gcall.id.clone(), audio_muted: false, video_enabled: true, screen_sharing: true, noise_suppression: true, timestamp: 3302i64 })?
+        assert media.screen_sharing && media.video_enabled
+        assert advance_call(db, gcall.id, wacall.CallLifecycleEvent.End, 3350i64)?.duration_s == 49i64
+
+        // 1:1 calls cannot add extra participants and group JID validation is enforced.
+        let one = start_call(db, call_init_out(bob, wacall.CallKind.Voice, 3400i64))?
+        let e_one = try { let _ = add_call_participant(db, CallParticipantAdd { call_id: one.id.clone(), actor_jid: alice.clone(), member_jid: "x@s.whatsapp.net", timestamp: 3401i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_one is ClientErrorKind.InvalidState
+        let bad_group_spec = CallInitSpec {
+            chat_jid: bob.clone(), kind: wacall.CallKind.GroupVoice, direction: "outgoing", initiator_jid: alice.clone(),
+            participants: [], permissions: granted_call_perms(), audio_muted: false, video_enabled: false,
+            noise_suppression: false, timestamp: 3500i64,
+        }
+        let e_group_jid = try { let _ = start_call(db, bad_group_spec)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_group_jid is ClientErrorKind.InvalidInput
+    }
+}
