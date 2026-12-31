@@ -1,4 +1,4 @@
-# Zazap beta 0.1 release notes (`0.1.003-12-31-2026`)
+# Zazap beta 0.1 release notes (`0.1.004-12-31-2026`)
 
 Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy are in
 [`docs/VERSIONING.md`](VERSIONING.md).
@@ -17,7 +17,7 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
   adapter via `http.WsConn` + pure-Blood TLS) and `waclient` pairing/login core (deterministic device
   credentials, QR URL, pair code, contract, mock Noise+WABinary pairing with store persistence, status/logout).
 - M6: 1:1 text send/receive core (WABinary message/enc envelopes, Waproto message/SignalMessage mapping, XEdDSA prekey bundle verification, Signal session bootstrap/encrypt/decrypt, prekey consumption), delivery/read receipts, outbox retry/backoff, schema v3 wire ids/indexes, Noise-framed mock transport secure wire send/recv, CLI `send --to JID --text TEXT`, `watch --wire-file PATH`, `bench --dir PATH`; tests 77/77 and benchmark `bench/results/zazap_m6_linux.json`.
-- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `status`, `logout`; version `0.1.003-12-31-2026`.
+- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `status`, `logout`; version `0.1.004-12-31-2026`.
 
 ## Verification performed (Linux)
 

@@ -23,10 +23,10 @@ Zazap starts public delivery with **beta 0.1**. The `0.1` line is intentionally 
 | Example | `0.1.001-10-30-2026` is beta 0.1, revision 1, built on October 30, 2026. |
 
 The same string is used everywhere: CLI `VERSION` (`apps/zazap/main.blood`), Git tag
-`v0.1.003-12-31-2026` (prefix `v` only in the tag), release name and changelog heading.
+`v0.1.004-12-31-2026` (prefix `v` only in the tag), release name and changelog heading.
 Because Blood's Windows PE VERSIONINFO requires strict SemVer (leading zeroes in a numeric patch are rejected),
 `package.blood` uses the SemVer-normalized numeric patch without leading zeroes (e.g. policy
-`0.1.003-12-31-2026` -> package `0.1.3-12-31-2026`); the CLI, tag and public docs keep the canonical
+`0.1.004-12-31-2026` -> package `0.1.4-12-31-2026`); the CLI, tag and public docs keep the canonical
 three-digit `0.1.003-...` string. The date is the UTC
 calendar date of the release build. Changing code without publishing a binary does not consume a version;
 publishing any correction consumes the next `NNN`.
@@ -39,7 +39,7 @@ workflow may bump away from `0.1` on its own.
 
 ## Current beta
 
-- Version: `0.1.003-12-31-2026`
+- Version: `0.1.004-12-31-2026`
 - Scope: M3 crypto/Noise, M4 Signal/store, M5 transport/pairing/CLI, M6 1:1 messaging/receipts/outbox, plus the native four-theme UI demo.
 - Known limits: real-account QR/pair-code approval requires the owner's phone; classic Signal v3 crypto
   (post-quantum Kyber/SPQR is not in the MVP); live transport smoke requires `ZA_LIVE=1`. See
