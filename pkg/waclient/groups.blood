@@ -632,7 +632,7 @@ fn extract_text(plaintext: [u8]) -> str fails { ClientError } {
 }
 
 fn encode_text_envelope(text: str) -> Vec<u8> fails { ClientError } {
-    let msg = waproto.Message { conversation: .Some(text.clone()), extended_text_message: .None }
+    let msg = waproto.Message { conversation: .Some(text.clone()), extended_text_message: .None, image_message: .None, document_message: .None, audio_message: .None, video_message: .None }
     try { waproto.encode_message(msg)? } catch { e => fail grp_err_proto(e) }
 }
 

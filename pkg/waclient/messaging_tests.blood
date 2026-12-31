@@ -65,7 +65,7 @@ test "reconnect/retry contract covers all 30 state-event pairs" {
 }
 
 test "waproto public message envelope and SignalMessage wire mapping round-trip" {
-    let msg = waproto.Message { conversation: .Some("olá"), extended_text_message: .None }
+    let msg = waproto.Message { conversation: .Some("olá"), extended_text_message: .None, image_message: .None, document_message: .None, audio_message: .None, video_message: .None }
     let encoded = waproto.encode_message(msg)?
     let decoded = waproto.decode_message(encoded)?
     assert decoded.conversation is .Some(v) && v == "olá"

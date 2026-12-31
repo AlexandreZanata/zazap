@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **M7 — groups, sender keys, group messaging, app-state sync and history sync implemented; beta 0.1 (`0.1.005-12-31-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
+> Status: **M8 — media validation/encryption, upload/download manager, progressive chunks, thumbnails and bounded cache implemented; beta 0.1 (`0.1.006-12-31-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -14,7 +14,7 @@
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
 - Beta version policy: [docs/VERSIONING.md](docs/VERSIONING.md) · [docs/BETA.md](docs/BETA.md)
 - Performance gaps/optimizations: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
-- Post-M7 delivery queue: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Post-M8 delivery queue: [docs/ROADMAP.md](docs/ROADMAP.md)
 - Dependabol (Blood official resource watcher): [docs/DEPENDABOL.md](docs/DEPENDABOL.md)
 - Zazap UI design references, tokens and captures: [docs/design/zazap/README.md](docs/design/zazap/README.md)
 - License: [MIT](LICENSE)
@@ -36,6 +36,7 @@ apps/zazap          CLI (login, status, send, watch, logout)
   └─ pkg/wabinary     WhatsApp binary node codec
   └─ pkg/waproto      protobuf wire subset + WhatsApp message schemas
   └─ pkg/wasignal     Signal sessions, Double Ratchet, sender keys
+  └─ pkg/wamedia      media validation, AES-CBC/HMAC media keys, progressive chunks, descriptors
   └─ pkg/wacrypto     pure-Blood crypto gaps (XEdDSA, AES-CBC + HMAC-SHA256)
 ```
 
@@ -53,7 +54,8 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 | **M5** | `watransport` + pairing/login + CLI `login`/`status` | **Done:** mock transport 9×12 contract (108 pairs), bounded reconnect backoff, live WebSocket/TLS transport smoke gated by `ZA_LIVE=1`; deterministic QR/pair-code credentials + Noise+WABinary mock pairing + atomic SQLite persistence; CLI `login --mock [--pair-code]`, `status`, `logout`; live owner-phone approval pending; tests 72/72, 0 lint |
 | **M6** | 1:1 text send/receive, receipts, `watch`, reconnect | **Done:** public waproto message/SignalMessage/PreKeySignalMessage wire mapping; waclient `establish_session`/`send_text`/`receive_wire` over WABinary/Noise-ready envelopes + Signal sessions with XEdDSA bundle verification; prekey bootstrap, normal messages, delivery/read receipts and outbox ack; bounded retry contract (5×6 = 30 pairs, 14 valid/16 invalid); schema v3 wire_ids/indexes; tamper atomicity; CLI `send`/`watch`/`bench`; benchmark in `bench/results/zazap_m6_linux.json`; tests 77/77, 0 lint |
 | **M7** | Groups & sync | **Done (local protocol/store core):** public waproto sender-key distribution, `HistorySyncNotification`, `SyncActionData`/`SyncActionValue` subset; wasignal sender keys (AES-256-CBC/HMAC + XEdDSA, skipped-key window, serialization); wastore schema v4 (groups/members/sender_keys/app_state/chats/history_sync); waclient group metadata wire/CRUD, role enforcement, leave/delete, sender-key distribution/group text, app-state LWW/duplicate/conflict/history-sync idempotence; group 5×9 contract (45 pairs, 15 valid/30 invalid), app-state sync 7×8 contract (56 pairs, 17/39), history sync 5×7 contract (35 pairs, 11/24); CLI `bench-group`; benchmark in `bench/results/zazap_m7_linux.json`; tests 92/92, 0 lint |
-| **M8–M13** | Media, status/channels/communities, calls, business, desktop UX (WhatSie parity), hardening/packaging | Feature-by-feature against the master catalog in [docs/RECON.md](docs/RECON.md) |
+| **M8** | Media | **Done (local core):** new pure `pkg/wamedia` (limits, MIME/signature/filename/thumbnail validation, media-key HKDF + AES-256-CBC/HMAC encryption, progressive chunk assembler, MediaDescriptor ↔ waproto Image/Video/Audio/Document messages, transfer contract); waproto media message subset; wastore schema v5 `media` records/status/history; waclient media manager (`prepare_media_upload` for file/drop/paste/camera sources, mock CDN `upload_media` failure/retry, `enqueue_media_download`, chunked `download_media` pause/retry/cache, `load_downloaded_media`, LRU `enforce_media_cache_bounds`, `media_wire_message`); transfer 7×10 contract (70 pairs, 16 valid/54 invalid); CLI `bench-media`; benchmark in `bench/results/zazap_m8_linux.json`; tests 100/100, 0 lint |
+| **M9–M13** | Status/channels/communities, calls, business, desktop UX (WhatSie parity), hardening/packaging | Feature-by-feature against the master catalog in [docs/RECON.md](docs/RECON.md) |
 
 The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [docs/RECON.md](docs/RECON.md); nothing is dropped, features are implemented incrementally with `todo → verify → done` status.
 
@@ -134,7 +136,7 @@ blood test
 blood lint
 ```
 
-Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/wasignal`, `pkg/wastore`, `pkg/watransport`, `pkg/zazap_ui`. CLI: `blood build --release zazap.main -o ./zazap`; `./zazap version`, `./zazap login --mock`, `./zazap status`, `./zazap send --to JID --text TEXT`, `./zazap watch --wire-file PATH`, `./zazap bench-group --dir PATH`, `./zazap logout`. UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/wasignal`, `pkg/wastore`, `pkg/watransport`, `pkg/wamedia`, `pkg/zazap_ui`. CLI: `blood build --release zazap.main -o ./zazap`; `./zazap version`, `./zazap login --mock`, `./zazap status`, `./zazap send --to JID --text TEXT`, `./zazap watch --wire-file PATH`, `./zazap bench-group --dir PATH`, `./zazap bench-media --dir PATH`, `./zazap logout`. UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Validation with `blood-mcp`
 

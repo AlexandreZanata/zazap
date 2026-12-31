@@ -148,10 +148,10 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| MEDIA-01 | Send photos (multiple, up to 100, captions) | Yes | M8 | todo |
-| MEDIA-02 | Send videos (multiple, captions) | Yes | M8 | todo |
+| MEDIA-01 | Send photos (multiple, up to 100, captions) | Yes | M8 | verify — local single-image validation/encrypt/upload/caption core; multi-select/live pending |
+| MEDIA-02 | Send videos (multiple, captions) | Yes | M8 | verify — local single-video validation/encrypt/upload/proto core; multi-select/live pending |
 | MEDIA-03 | HD photo/video quality toggle | Yes | M8 | todo |
-| MEDIA-04 | Send documents (up to 2 GB per file) | Yes | M8 | todo |
+| MEDIA-04 | Send documents (up to 2 GB per file) | Yes | M8 | verify — local document limit/MIME validation/encrypt/upload core; live pending |
 | MEDIA-05 | Document preview + PDF viewer/annotation (Adobe Acrobat integration) | Rollout | M8 | verify |
 | MEDIA-06 | Voice messages: record, pause/resume, send | Yes | M8 | todo |
 | MEDIA-07 | Voice messages: playback speed (1x/1.5x/2x), waveform, progress | Yes | M8 | todo |
@@ -159,17 +159,17 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | MEDIA-09 | GIFs: search, send | Yes | M8 | todo |
 | MEDIA-10 | Camera capture / webcam photo | Rollout/verify | M8 | verify |
 | MEDIA-11 | Image/video viewer lightbox, zoom, gallery navigation | Yes | M8 | todo |
-| MEDIA-12 | Download attachments; upload/download progress | Yes | M8 | todo |
-| MEDIA-13 | Drag-and-drop files into chat | Yes (browser) | M8/M12 | todo |
-| MEDIA-14 | Paste images/files from clipboard | Yes (browser) | M8/M12 | todo |
-| MEDIA-15 | Open/save file with OS handler | Yes | M8/M12 | todo |
+| MEDIA-12 | Download attachments; upload/download progress | Yes | M8 | verify — local upload/download manager, attempts/progress pause/retry/cache; live CDN pending #9 |
+| MEDIA-13 | Drag-and-drop files into chat | Yes (browser) | M8/M12 | verify — local Drop admission/validation pipeline; native window drop wiring M12 |
+| MEDIA-14 | Paste images/files from clipboard | Yes (browser) | M8/M12 | verify — local Paste admission/validation pipeline; native clipboard wiring M12 |
+| MEDIA-15 | Open/save file with OS handler | Yes | M8/M12 | verify — local bounded cache load; OS handler wiring M12 |
 | MEDIA-16 | Sticker/GIF/sticker pack management | Partial | M8 | verify |
 | MEDIA-17 | Media gallery per chat | Yes | M8 | todo |
-| MEDIA-18 | Document/video/audio message types | Yes | M8 | todo |
-| MEDIA-19 | Media download manager history | WhatSie WS-08 | M8/M12 | todo |
+| MEDIA-18 | Document/video/audio message types | Yes | M8 | verify — local waproto media message types + validation/encrypt/upload/download implemented; live pending |
+| MEDIA-19 | Media download manager history | WhatSie WS-08 | M8/M12 | verify — local media records/status/attempts/eviction history; UI view pending M12 |
 | MEDIA-20 | View once media handling (send + open once) | Yes | M8 | todo |
-| MEDIA-21 | Image/file size and MIME validation | Yes | M8 | todo |
-| MEDIA-22 | Link media encryption (AES-CBC/HMAC media keys) | Yes | M8 | todo |
+| MEDIA-21 | Image/file size and MIME validation | Yes | M8 | verify — local size/MIME/magic/filename/thumbnail validation implemented |
+| MEDIA-22 | Link media encryption (AES-CBC/HMAC media keys) | Yes | M8 | verify — local HKDF media keys + AES-256-CBC/HMAC + tamper checks implemented |
 
 ### GROUP — Groups and communities
 
@@ -343,7 +343,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | NET-08 | Receipts (delivered/read/played) and retry receipts | Yes | M4/M6 | todo |
 | NET-09 | Message history/DB encryption at rest | Client concern | M13 | todo |
 | NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | todo |
-| NET-11 | Media upload/download/CDN endpoints | Yes | M8 | todo |
+| NET-11 | Media upload/download/CDN endpoints | Yes | M8 | verify — local mock CDN upload/download manager + descriptors; live endpoints pending #9 |
 | NET-12 | Call signaling and WebRTC transport | Yes | M10 | todo |
 | NET-13 | Status/Channels/Communities/Newsletter sync | Yes | M9 | todo |
 | NET-14 | Prekey management, device identity, registration | Yes | M4/M5 | todo |
@@ -361,8 +361,8 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — UI demo local four themes with persistence; follow-system and shell parity pending M12 |
 | UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — UI demo local responsive 100/125/150% scale tests and narrow adaptation; interactive zoom setting pending M12 |
 | UX-07 | Smooth scrolling/refresh rate option | WhatSie WS-10 | M12 | todo |
-| UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | todo |
-| UX-09 | Downloads manager | WhatSie WS-08 | M8/M12 | todo |
+| UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | verify — local admission pipeline From Drop/Paste sources; native UI wiring M12 |
+| UX-09 | Downloads manager | WhatSie WS-08 | M8/M12 | verify — local download manager records/cache bounds; UI panel M12 |
 | UX-10 | Media viewer/lightbox/zoom | WhatsApp Web | M8 | todo |
 | UX-11 | Full-screen call UI/PiP? | WhatSie/Web | M10/M12 | todo |
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |

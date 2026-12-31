@@ -21,7 +21,7 @@ not fake success.
   tests + gated live smoke; benchmark + telemetry.
 - [x] **M7 — Groups & sync** (local protocol/store core, contracts, benchmark; live account sync remains gated by #9): group metadata, sender keys, group messaging, app-state sync, history sync
   (validated against RECON IDs in README/docs/RECON.md); contracts for group state and sync actions.
-- [ ] **M8 — Media**: image/audio/video/document download/upload, progressive media, thumbnails,
+- [x] **M8 — Media** (local media core/manager, mock CDN transfer, cache bounds, contract, benchmark; live CDN/account media remains gated by #9): image/audio/video/document download/upload, progressive media, thumbnails,
   download manager, drag-drop/paste, media limits/cache bounds.
 - [ ] **M9 — Status / Channels / Communities**: status, channels/newsletters, communities, view events.
 - [ ] **M10 — Calls**: voice/video/group calls, signaling, screen sharing, permissions (platform dependent).

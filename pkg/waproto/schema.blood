@@ -93,9 +93,78 @@ pub struct ExtendedTextMessage {
 }
 
 @derive(Eq, Show)
+pub struct ImageMessage {
+    pub url: Option<str>,
+    pub mimetype: Option<str>,
+    pub caption: Option<str>,
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_length: Option<u64>,
+    pub height: Option<u32>,
+    pub width: Option<u32>,
+    pub media_key: Option<Vec<u8>>,
+    pub file_enc_sha256: Option<Vec<u8>>,
+    pub direct_path: Option<str>,
+    pub media_key_timestamp: Option<u64>,
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    pub view_once: Option<bool>,
+}
+
+@derive(Eq, Show)
+pub struct VideoMessage {
+    pub url: Option<str>,
+    pub mimetype: Option<str>,
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_length: Option<u64>,
+    pub seconds: Option<u32>,
+    pub media_key: Option<Vec<u8>>,
+    pub caption: Option<str>,
+    pub height: Option<u32>,
+    pub width: Option<u32>,
+    pub file_enc_sha256: Option<Vec<u8>>,
+    pub direct_path: Option<str>,
+    pub media_key_timestamp: Option<u64>,
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    pub view_once: Option<bool>,
+}
+
+@derive(Eq, Show)
+pub struct AudioMessage {
+    pub url: Option<str>,
+    pub mimetype: Option<str>,
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_length: Option<u64>,
+    pub seconds: Option<u32>,
+    pub ptt: Option<bool>,
+    pub media_key: Option<Vec<u8>>,
+    pub file_enc_sha256: Option<Vec<u8>>,
+    pub direct_path: Option<str>,
+    pub media_key_timestamp: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub struct DocumentMessage {
+    pub url: Option<str>,
+    pub mimetype: Option<str>,
+    pub title: Option<str>,
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_length: Option<u64>,
+    pub page_count: Option<u32>,
+    pub media_key: Option<Vec<u8>>,
+    pub file_name: Option<str>,
+    pub file_enc_sha256: Option<Vec<u8>>,
+    pub direct_path: Option<str>,
+    pub media_key_timestamp: Option<u64>,
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+}
+
+@derive(Eq, Show)
 pub struct Message {
     pub conversation: Option<str>,
     pub extended_text_message: Option<ExtendedTextMessage>,
+    pub image_message: Option<ImageMessage>,
+    pub document_message: Option<DocumentMessage>,
+    pub audio_message: Option<AudioMessage>,
+    pub video_message: Option<VideoMessage>,
 }
 
 @derive(Copy, Eq, Show)
@@ -197,7 +266,45 @@ pub fn default_extended_text_message() -> ExtendedTextMessage {
 }
 
 pub fn default_message() -> Message {
-    Message { conversation: .None, extended_text_message: .None }
+    Message {
+        conversation: .None,
+        extended_text_message: .None,
+        image_message: .None,
+        document_message: .None,
+        audio_message: .None,
+        video_message: .None,
+    }
+}
+
+pub fn default_image_message() -> ImageMessage {
+    ImageMessage {
+        url: .None, mimetype: .None, caption: .None, file_sha256: .None, file_length: .None,
+        height: .None, width: .None, media_key: .None, file_enc_sha256: .None, direct_path: .None,
+        media_key_timestamp: .None, jpeg_thumbnail: .None, view_once: .None,
+    }
+}
+
+pub fn default_video_message() -> VideoMessage {
+    VideoMessage {
+        url: .None, mimetype: .None, file_sha256: .None, file_length: .None, seconds: .None,
+        media_key: .None, caption: .None, height: .None, width: .None, file_enc_sha256: .None,
+        direct_path: .None, media_key_timestamp: .None, jpeg_thumbnail: .None, view_once: .None,
+    }
+}
+
+pub fn default_audio_message() -> AudioMessage {
+    AudioMessage {
+        url: .None, mimetype: .None, file_sha256: .None, file_length: .None, seconds: .None,
+        ptt: .None, media_key: .None, file_enc_sha256: .None, direct_path: .None, media_key_timestamp: .None,
+    }
+}
+
+pub fn default_document_message() -> DocumentMessage {
+    DocumentMessage {
+        url: .None, mimetype: .None, title: .None, file_sha256: .None, file_length: .None,
+        page_count: .None, media_key: .None, file_name: .None, file_enc_sha256: .None,
+        direct_path: .None, media_key_timestamp: .None, jpeg_thumbnail: .None,
+    }
 }
 
 priv fn default_app_version() -> AppVersion {
@@ -408,12 +515,167 @@ pub fn decode_extended_text_message(data: [u8]) -> ExtendedTextMessage fails { W
 // Message
 // ---------------------------------------------------------------------------
 
+pub fn encode_image_message(m: ImageMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.url { .Some(v) => write_string_field(mut out, 1u64, v)?, .None => {} }
+    match m.mimetype { .Some(v) => write_string_field(mut out, 2u64, v)?, .None => {} }
+    match m.caption { .Some(v) => write_string_field(mut out, 3u64, v)?, .None => {} }
+    match m.file_sha256 { .Some(v) => write_bytes_field(mut out, 4u64, v)?, .None => {} }
+    match m.file_length { .Some(v) => write_varint_field(mut out, 5u64, v)?, .None => {} }
+    match m.height { .Some(v) => write_varint_field(mut out, 6u64, v.to_u64())?, .None => {} }
+    match m.width { .Some(v) => write_varint_field(mut out, 7u64, v.to_u64())?, .None => {} }
+    match m.media_key { .Some(v) => write_bytes_field(mut out, 8u64, v)?, .None => {} }
+    match m.file_enc_sha256 { .Some(v) => write_bytes_field(mut out, 9u64, v)?, .None => {} }
+    match m.direct_path { .Some(v) => write_string_field(mut out, 11u64, v)?, .None => {} }
+    match m.media_key_timestamp { .Some(v) => write_varint_field(mut out, 12u64, v)?, .None => {} }
+    match m.jpeg_thumbnail { .Some(v) => write_bytes_field(mut out, 16u64, v)?, .None => {} }
+    match m.view_once { .Some(v) => write_bool_field(mut out, 25u64, v)?, .None => {} }
+    out
+}
+
+pub fn decode_image_message(data: [u8]) -> ImageMessage fails { WireError } {
+    let out = default_image_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 { expect_wire(k.wire, 2u8)?; out.url = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 2u64 { expect_wire(k.wire, 2u8)?; out.mimetype = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 3u64 { expect_wire(k.wire, 2u8)?; out.caption = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 4u64 { expect_wire(k.wire, 2u8)?; out.file_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 5u64 { expect_wire(k.wire, 0u8)?; out.file_length = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 6u64 { expect_wire(k.wire, 0u8)?; out.height = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 7u64 { expect_wire(k.wire, 0u8)?; out.width = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 8u64 { expect_wire(k.wire, 2u8)?; out.media_key = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 9u64 { expect_wire(k.wire, 2u8)?; out.file_enc_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 11u64 { expect_wire(k.wire, 2u8)?; out.direct_path = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 12u64 { expect_wire(k.wire, 0u8)?; out.media_key_timestamp = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 16u64 { expect_wire(k.wire, 2u8)?; out.jpeg_thumbnail = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 25u64 { expect_wire(k.wire, 0u8)?; out.view_once = .Some(read_bool_value(data, mut pos)?) }
+        else { skip_field(data, mut pos, k.wire)? }
+    }
+    out
+}
+
+pub fn encode_video_message(m: VideoMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.url { .Some(v) => write_string_field(mut out, 1u64, v)?, .None => {} }
+    match m.mimetype { .Some(v) => write_string_field(mut out, 2u64, v)?, .None => {} }
+    match m.file_sha256 { .Some(v) => write_bytes_field(mut out, 3u64, v)?, .None => {} }
+    match m.file_length { .Some(v) => write_varint_field(mut out, 4u64, v)?, .None => {} }
+    match m.seconds { .Some(v) => write_varint_field(mut out, 5u64, v.to_u64())?, .None => {} }
+    match m.media_key { .Some(v) => write_bytes_field(mut out, 6u64, v)?, .None => {} }
+    match m.caption { .Some(v) => write_string_field(mut out, 7u64, v)?, .None => {} }
+    match m.height { .Some(v) => write_varint_field(mut out, 9u64, v.to_u64())?, .None => {} }
+    match m.width { .Some(v) => write_varint_field(mut out, 10u64, v.to_u64())?, .None => {} }
+    match m.file_enc_sha256 { .Some(v) => write_bytes_field(mut out, 11u64, v)?, .None => {} }
+    match m.direct_path { .Some(v) => write_string_field(mut out, 12u64, v)?, .None => {} }
+    match m.media_key_timestamp { .Some(v) => write_varint_field(mut out, 13u64, v)?, .None => {} }
+    match m.jpeg_thumbnail { .Some(v) => write_bytes_field(mut out, 16u64, v)?, .None => {} }
+    match m.view_once { .Some(v) => write_bool_field(mut out, 20u64, v)?, .None => {} }
+    out
+}
+
+pub fn decode_video_message(data: [u8]) -> VideoMessage fails { WireError } {
+    let out = default_video_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 { expect_wire(k.wire, 2u8)?; out.url = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 2u64 { expect_wire(k.wire, 2u8)?; out.mimetype = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 3u64 { expect_wire(k.wire, 2u8)?; out.file_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 4u64 { expect_wire(k.wire, 0u8)?; out.file_length = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 5u64 { expect_wire(k.wire, 0u8)?; out.seconds = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 6u64 { expect_wire(k.wire, 2u8)?; out.media_key = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 7u64 { expect_wire(k.wire, 2u8)?; out.caption = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 9u64 { expect_wire(k.wire, 0u8)?; out.height = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 10u64 { expect_wire(k.wire, 0u8)?; out.width = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 11u64 { expect_wire(k.wire, 2u8)?; out.file_enc_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 12u64 { expect_wire(k.wire, 2u8)?; out.direct_path = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 13u64 { expect_wire(k.wire, 0u8)?; out.media_key_timestamp = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 16u64 { expect_wire(k.wire, 2u8)?; out.jpeg_thumbnail = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 20u64 { expect_wire(k.wire, 0u8)?; out.view_once = .Some(read_bool_value(data, mut pos)?) }
+        else { skip_field(data, mut pos, k.wire)? }
+    }
+    out
+}
+
+pub fn encode_audio_message(m: AudioMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.url { .Some(v) => write_string_field(mut out, 1u64, v)?, .None => {} }
+    match m.mimetype { .Some(v) => write_string_field(mut out, 2u64, v)?, .None => {} }
+    match m.file_sha256 { .Some(v) => write_bytes_field(mut out, 3u64, v)?, .None => {} }
+    match m.file_length { .Some(v) => write_varint_field(mut out, 4u64, v)?, .None => {} }
+    match m.seconds { .Some(v) => write_varint_field(mut out, 5u64, v.to_u64())?, .None => {} }
+    match m.ptt { .Some(v) => write_bool_field(mut out, 6u64, v)?, .None => {} }
+    match m.media_key { .Some(v) => write_bytes_field(mut out, 7u64, v)?, .None => {} }
+    match m.file_enc_sha256 { .Some(v) => write_bytes_field(mut out, 8u64, v)?, .None => {} }
+    match m.direct_path { .Some(v) => write_string_field(mut out, 9u64, v)?, .None => {} }
+    match m.media_key_timestamp { .Some(v) => write_varint_field(mut out, 10u64, v)?, .None => {} }
+    out
+}
+
+pub fn decode_audio_message(data: [u8]) -> AudioMessage fails { WireError } {
+    let out = default_audio_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 { expect_wire(k.wire, 2u8)?; out.url = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 2u64 { expect_wire(k.wire, 2u8)?; out.mimetype = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 3u64 { expect_wire(k.wire, 2u8)?; out.file_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 4u64 { expect_wire(k.wire, 0u8)?; out.file_length = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 5u64 { expect_wire(k.wire, 0u8)?; out.seconds = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 6u64 { expect_wire(k.wire, 0u8)?; out.ptt = .Some(read_bool_value(data, mut pos)?) }
+        else if k.field == 7u64 { expect_wire(k.wire, 2u8)?; out.media_key = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 8u64 { expect_wire(k.wire, 2u8)?; out.file_enc_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 9u64 { expect_wire(k.wire, 2u8)?; out.direct_path = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 10u64 { expect_wire(k.wire, 0u8)?; out.media_key_timestamp = .Some(read_varint(data, mut pos)?) }
+        else { skip_field(data, mut pos, k.wire)? }
+    }
+    out
+}
+
+pub fn encode_document_message(m: DocumentMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.url { .Some(v) => write_string_field(mut out, 1u64, v)?, .None => {} }
+    match m.mimetype { .Some(v) => write_string_field(mut out, 2u64, v)?, .None => {} }
+    match m.title { .Some(v) => write_string_field(mut out, 3u64, v)?, .None => {} }
+    match m.file_sha256 { .Some(v) => write_bytes_field(mut out, 4u64, v)?, .None => {} }
+    match m.file_length { .Some(v) => write_varint_field(mut out, 5u64, v)?, .None => {} }
+    match m.page_count { .Some(v) => write_varint_field(mut out, 6u64, v.to_u64())?, .None => {} }
+    match m.media_key { .Some(v) => write_bytes_field(mut out, 7u64, v)?, .None => {} }
+    match m.file_name { .Some(v) => write_string_field(mut out, 8u64, v)?, .None => {} }
+    match m.file_enc_sha256 { .Some(v) => write_bytes_field(mut out, 9u64, v)?, .None => {} }
+    match m.direct_path { .Some(v) => write_string_field(mut out, 10u64, v)?, .None => {} }
+    match m.media_key_timestamp { .Some(v) => write_varint_field(mut out, 11u64, v)?, .None => {} }
+    match m.jpeg_thumbnail { .Some(v) => write_bytes_field(mut out, 16u64, v)?, .None => {} }
+    out
+}
+
+pub fn decode_document_message(data: [u8]) -> DocumentMessage fails { WireError } {
+    let out = default_document_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 { expect_wire(k.wire, 2u8)?; out.url = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 2u64 { expect_wire(k.wire, 2u8)?; out.mimetype = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 3u64 { expect_wire(k.wire, 2u8)?; out.title = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 4u64 { expect_wire(k.wire, 2u8)?; out.file_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 5u64 { expect_wire(k.wire, 0u8)?; out.file_length = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 6u64 { expect_wire(k.wire, 0u8)?; out.page_count = .Some(read_varint(data, mut pos)?.to_u32()) }
+        else if k.field == 7u64 { expect_wire(k.wire, 2u8)?; out.media_key = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 8u64 { expect_wire(k.wire, 2u8)?; out.file_name = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 9u64 { expect_wire(k.wire, 2u8)?; out.file_enc_sha256 = .Some(read_bytes_value(data, mut pos)?) }
+        else if k.field == 10u64 { expect_wire(k.wire, 2u8)?; out.direct_path = .Some(read_string_value(data, mut pos)?) }
+        else if k.field == 11u64 { expect_wire(k.wire, 0u8)?; out.media_key_timestamp = .Some(read_varint(data, mut pos)?) }
+        else if k.field == 16u64 { expect_wire(k.wire, 2u8)?; out.jpeg_thumbnail = .Some(read_bytes_value(data, mut pos)?) }
+        else { skip_field(data, mut pos, k.wire)? }
+    }
+    out
+}
+
 pub fn encode_message(m: Message) -> Vec<u8> fails { WireError } {
     let out: Vec<u8> = []
-    match m.conversation {
-        .Some(v) => write_string_field(mut out, 1u64, v)?,
-        .None => {}
-    }
+    match m.conversation { .Some(v) => write_string_field(mut out, 1u64, v)?, .None => {} }
     match m.extended_text_message {
         .Some(v) => {
             let nested = encode_extended_text_message(v)?
@@ -421,6 +683,10 @@ pub fn encode_message(m: Message) -> Vec<u8> fails { WireError } {
         }
         .None => {}
     }
+    match m.image_message { .Some(v) => { let n = encode_image_message(v)?; write_bytes_field(mut out, 3u64, n)? }, .None => {} }
+    match m.document_message { .Some(v) => { let n = encode_document_message(v)?; write_bytes_field(mut out, 8u64, n)? }, .None => {} }
+    match m.audio_message { .Some(v) => { let n = encode_audio_message(v)?; write_bytes_field(mut out, 9u64, n)? }, .None => {} }
+    match m.video_message { .Some(v) => { let n = encode_video_message(v)?; write_bytes_field(mut out, 10u64, n)? }, .None => {} }
     out
 }
 
@@ -436,6 +702,22 @@ pub fn decode_message(data: [u8]) -> Message fails { WireError } {
             expect_wire(k.wire, 2u8)?
             let sub = read_bytes_value(data, mut pos)?
             out.extended_text_message = .Some(decode_extended_text_message(sub)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.image_message = .Some(decode_image_message(sub)?)
+        } else if k.field == 8u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.document_message = .Some(decode_document_message(sub)?)
+        } else if k.field == 9u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.audio_message = .Some(decode_audio_message(sub)?)
+        } else if k.field == 10u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.video_message = .Some(decode_video_message(sub)?)
         } else {
             skip_field(data, mut pos, k.wire)?
         }

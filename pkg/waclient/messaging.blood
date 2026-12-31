@@ -348,7 +348,7 @@ pub fn send_text(db_path: str, chat_jid: str, text: str, timestamp: i64) -> Sent
         e => { fail err_signal(e) }
     }
     let envelope = try {
-        waproto.encode_message(waproto.Message { conversation: .Some(text.clone()), extended_text_message: .None })?
+        waproto.encode_message(waproto.Message { conversation: .Some(text.clone()), extended_text_message: .None, image_message: .None, document_message: .None, audio_message: .None, video_message: .None })?
     } catch {
         e => { fail err_proto(e) }
     }

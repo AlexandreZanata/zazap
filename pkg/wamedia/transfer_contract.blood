@@ -1,0 +1,114 @@
+/// Media transfer manager state contract (M8): queued -> running -> paused/completed/failed/cancelled,
+/// LRU eviction from completed cache and reset to queued.
+namespace wamedia
+
+@derive(Copy, Eq, Show)
+pub enum TransferPhase {
+    Queued,
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Cancelled,
+    Evicted,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransferEvent {
+    Start,
+    Progress,
+    Pause,
+    Resume,
+    Complete,
+    Fail,
+    Retry,
+    Cancel,
+    Evict,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransferTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_transfer_phases() -> Vec<TransferPhase> {
+    let out: Vec<TransferPhase> = []
+    out.push(TransferPhase.Queued)
+    out.push(TransferPhase.Running)
+    out.push(TransferPhase.Paused)
+    out.push(TransferPhase.Completed)
+    out.push(TransferPhase.Failed)
+    out.push(TransferPhase.Cancelled)
+    out.push(TransferPhase.Evicted)
+    out
+}
+
+pub fn all_transfer_events() -> Vec<TransferEvent> {
+    let out: Vec<TransferEvent> = []
+    out.push(TransferEvent.Start)
+    out.push(TransferEvent.Progress)
+    out.push(TransferEvent.Pause)
+    out.push(TransferEvent.Resume)
+    out.push(TransferEvent.Complete)
+    out.push(TransferEvent.Fail)
+    out.push(TransferEvent.Retry)
+    out.push(TransferEvent.Cancel)
+    out.push(TransferEvent.Evict)
+    out.push(TransferEvent.Reset)
+    out
+}
+
+pub fn transfer_phase_step(phase: TransferPhase, event: TransferEvent) -> Result<TransferPhase, TransferTransitionError> {
+    match phase {
+        TransferPhase.Queued => match event {
+            TransferEvent.Start => .Ok(TransferPhase.Running),
+            TransferEvent.Cancel => .Ok(TransferPhase.Cancelled),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+        TransferPhase.Running => match event {
+            TransferEvent.Progress => .Ok(TransferPhase.Running),
+            TransferEvent.Pause => .Ok(TransferPhase.Paused),
+            TransferEvent.Complete => .Ok(TransferPhase.Completed),
+            TransferEvent.Fail => .Ok(TransferPhase.Failed),
+            TransferEvent.Cancel => .Ok(TransferPhase.Cancelled),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+        TransferPhase.Paused => match event {
+            TransferEvent.Resume => .Ok(TransferPhase.Running),
+            TransferEvent.Cancel => .Ok(TransferPhase.Cancelled),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+        TransferPhase.Completed => match event {
+            TransferEvent.Evict => .Ok(TransferPhase.Evicted),
+            TransferEvent.Reset => .Ok(TransferPhase.Queued),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+        TransferPhase.Failed => match event {
+            TransferEvent.Retry => .Ok(TransferPhase.Queued),
+            TransferEvent.Cancel => .Ok(TransferPhase.Cancelled),
+            TransferEvent.Reset => .Ok(TransferPhase.Queued),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+        TransferPhase.Cancelled => match event {
+            TransferEvent.Reset => .Ok(TransferPhase.Queued),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+        TransferPhase.Evicted => match event {
+            TransferEvent.Reset => .Ok(TransferPhase.Queued),
+            _ => .Err(TransferTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn transfer_phase_label(p: TransferPhase) -> str {
+    match p {
+        TransferPhase.Queued => "queued",
+        TransferPhase.Running => "running",
+        TransferPhase.Paused => "paused",
+        TransferPhase.Completed => "completed",
+        TransferPhase.Failed => "failed",
+        TransferPhase.Cancelled => "cancelled",
+        TransferPhase.Evicted => "evicted",
+    }
+}

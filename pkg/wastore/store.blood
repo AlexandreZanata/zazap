@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 4u32
+pub const SCHEMA_VERSION: u32 = 5u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -96,6 +96,47 @@ pub struct ChatRecord {
     pub name: str,
     pub last_ts: i64,
     pub unread: u32,
+}
+
+pub struct MediaRecord {
+    pub id: str,
+    pub chat: str,
+    pub kind: str,
+    pub mime: str,
+    pub filename: str,
+    pub caption: str,
+    pub file_size: u64,
+    pub encrypted_size: u64,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub media_key: Vec<u8>,
+    pub direct_path: str,
+    pub thumbnail: Vec<u8>,
+    pub progressive: bool,
+    pub view_once: bool,
+    pub width: u32,
+    pub height: u32,
+    pub seconds: u32,
+    pub page_count: u32,
+    pub status: str,
+    pub attempts: u32,
+    pub error: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_accessed: i64,
+    pub cache_enc: str,
+    pub cache_plain: str,
+}
+
+pub struct MediaUpdate {
+    pub id: str,
+    pub status: str,
+    pub error: str,
+    pub attempts: u32,
+    pub updated_at: i64,
+    pub last_accessed: i64,
+    pub cache_enc: str,
+    pub cache_plain: str,
 }
 
 pub struct HistorySyncRecord {
@@ -250,6 +291,9 @@ fn migration_sql(version: u32) -> str {
     }
     if version == 4u32 {
         return "CREATE TABLE groups(jid TEXT PRIMARY KEY, subject TEXT NOT NULL, description TEXT NOT NULL, announce INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE TABLE group_members(group_jid TEXT NOT NULL, member_jid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(group_jid, member_jid)); CREATE TABLE sender_keys(group_jid TEXT NOT NULL, sender_jid TEXT NOT NULL, record BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(group_jid, sender_jid)); CREATE TABLE app_state(name TEXT PRIMARY KEY, value BLOB NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE chats(jid TEXT PRIMARY KEY, name TEXT NOT NULL, last_ts INTEGER NOT NULL, unread INTEGER NOT NULL DEFAULT 0); CREATE TABLE history_sync(id INTEGER PRIMARY KEY AUTOINCREMENT, sync_type TEXT NOT NULL, payload BLOB NOT NULL, processed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL); CREATE INDEX group_members_group ON group_members(group_jid); CREATE INDEX history_sync_processed ON history_sync(processed);"
+    }
+    if version == 5u32 {
+        return "CREATE TABLE media(id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, filename TEXT NOT NULL, caption TEXT NOT NULL, file_size INTEGER NOT NULL, encrypted_size INTEGER NOT NULL, file_sha256 BLOB NOT NULL, file_enc_sha256 BLOB NOT NULL, media_key BLOB NOT NULL, direct_path TEXT NOT NULL, thumbnail BLOB NOT NULL, progressive INTEGER NOT NULL DEFAULT 0, view_once INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_accessed INTEGER NOT NULL, cache_enc TEXT NOT NULL DEFAULT '', cache_plain TEXT NOT NULL DEFAULT ''); CREATE INDEX media_status ON media(status); CREATE INDEX media_last_accessed ON media(last_accessed); CREATE INDEX media_chat ON media(chat);"
     }
     ""
 }
@@ -547,6 +591,7 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
     let _ = exec_params(mut s.db, "DELETE FROM app_state", [])?
     let _ = exec_params(mut s.db, "DELETE FROM chats", [])?
     let _ = exec_params(mut s.db, "DELETE FROM history_sync", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM media", [])?
     try {
         let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
     } catch {
@@ -800,4 +845,116 @@ pub fn Store.message_wire_exists(mut s: Store, wire_id: str) -> bool needs { std
     let rs = query_params(mut s.db, "SELECT COUNT(*) FROM messages WHERE wire_id = ?", [bsqlite.OwnedVal.text(wire_id)])?
     if rs.len() == 0u64 { return false }
     cell_u64(rs, 0u64, 0u64)? > 0u64
+}
+
+// ---------------------------------------------------------------------------
+// M8: media manager records and bounded cache metadata
+// ---------------------------------------------------------------------------
+
+pub fn Store.upsert_media(mut s: Store, m: MediaRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO media(id, chat, kind, mime, filename, caption, file_size, encrypted_size, file_sha256, file_enc_sha256, media_key, direct_path, thumbnail, progressive, view_once, width, height, seconds, page_count, status, attempts, error, created_at, updated_at, last_accessed, cache_enc, cache_plain) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(m.id),
+        bsqlite.OwnedVal.text(m.chat),
+        bsqlite.OwnedVal.text(m.kind),
+        bsqlite.OwnedVal.text(m.mime),
+        bsqlite.OwnedVal.text(m.filename),
+        bsqlite.OwnedVal.text(m.caption),
+        bsqlite.OwnedVal.Int(m.file_size.to_i64()),
+        bsqlite.OwnedVal.Int(m.encrypted_size.to_i64()),
+        bsqlite.OwnedVal.blob(m.file_sha256),
+        bsqlite.OwnedVal.blob(m.file_enc_sha256),
+        bsqlite.OwnedVal.blob(m.media_key),
+        bsqlite.OwnedVal.text(m.direct_path),
+        bsqlite.OwnedVal.blob(m.thumbnail),
+        bsqlite.OwnedVal.Int(if m.progressive { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if m.view_once { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(m.width.to_i64()),
+        bsqlite.OwnedVal.Int(m.height.to_i64()),
+        bsqlite.OwnedVal.Int(m.seconds.to_i64()),
+        bsqlite.OwnedVal.Int(m.page_count.to_i64()),
+        bsqlite.OwnedVal.text(m.status),
+        bsqlite.OwnedVal.Int(m.attempts.to_i64()),
+        bsqlite.OwnedVal.text(m.error),
+        bsqlite.OwnedVal.Int(m.created_at),
+        bsqlite.OwnedVal.Int(m.updated_at),
+        bsqlite.OwnedVal.Int(m.last_accessed),
+        bsqlite.OwnedVal.text(m.cache_enc),
+        bsqlite.OwnedVal.text(m.cache_plain),
+    ])?
+}
+
+fn media_from_row(rs: bsqlite.RowSet, i: u64) -> MediaRecord fails { StoreError } {
+    MediaRecord {
+        id: cell_text(rs, i, 0u64)?,
+        chat: cell_text(rs, i, 1u64)?,
+        kind: cell_text(rs, i, 2u64)?,
+        mime: cell_text(rs, i, 3u64)?,
+        filename: cell_text(rs, i, 4u64)?,
+        caption: cell_text(rs, i, 5u64)?,
+        file_size: cell_u64(rs, i, 6u64)?,
+        encrypted_size: cell_u64(rs, i, 7u64)?,
+        file_sha256: cell_blob(rs, i, 8u64)?,
+        file_enc_sha256: cell_blob(rs, i, 9u64)?,
+        media_key: cell_blob(rs, i, 10u64)?,
+        direct_path: cell_text(rs, i, 11u64)?,
+        thumbnail: cell_blob(rs, i, 12u64)?,
+        progressive: cell_i64(rs, i, 13u64)? != 0i64,
+        view_once: cell_i64(rs, i, 14u64)? != 0i64,
+        width: cell_u64(rs, i, 15u64)?.to_u32(),
+        height: cell_u64(rs, i, 16u64)?.to_u32(),
+        seconds: cell_u64(rs, i, 17u64)?.to_u32(),
+        page_count: cell_u64(rs, i, 18u64)?.to_u32(),
+        status: cell_text(rs, i, 19u64)?,
+        attempts: cell_u64(rs, i, 20u64)?.to_u32(),
+        error: cell_text(rs, i, 21u64)?,
+        created_at: cell_i64(rs, i, 22u64)?,
+        updated_at: cell_i64(rs, i, 23u64)?,
+        last_accessed: cell_i64(rs, i, 24u64)?,
+        cache_enc: cell_text(rs, i, 25u64)?,
+        cache_plain: cell_text(rs, i, 26u64)?,
+    }
+}
+
+fn media_columns() -> str {
+    "id, chat, kind, mime, filename, caption, file_size, encrypted_size, file_sha256, file_enc_sha256, media_key, direct_path, thumbnail, progressive, view_once, width, height, seconds, page_count, status, attempts, error, created_at, updated_at, last_accessed, cache_enc, cache_plain"
+}
+
+pub fn Store.load_media(mut s: Store, id: str) -> Option<MediaRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT ${media_columns()} FROM media WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(media_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_media(mut s: Store) -> Vec<MediaRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT ${media_columns()} FROM media ORDER BY last_accessed, id", [])?
+    let out: Vec<MediaRecord> = []
+    for i in 0..rs.len() {
+        out.push(media_from_row(rs, i)?)
+    }
+    out
+}
+
+pub fn Store.update_media(mut s: Store, u: MediaUpdate) needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE media SET status = ?, error = ?, attempts = ?, updated_at = ?, last_accessed = ?, cache_enc = ?, cache_plain = ? WHERE id = ?", [
+        bsqlite.OwnedVal.text(u.status),
+        bsqlite.OwnedVal.text(u.error),
+        bsqlite.OwnedVal.Int(u.attempts.to_i64()),
+        bsqlite.OwnedVal.Int(u.updated_at),
+        bsqlite.OwnedVal.Int(u.last_accessed),
+        bsqlite.OwnedVal.text(u.cache_enc),
+        bsqlite.OwnedVal.text(u.cache_plain),
+        bsqlite.OwnedVal.text(u.id),
+    ])?
+    if changed == 0i64 { fail StoreError { kind: StoreErrorKind.NotFound } }
+}
+
+pub fn Store.delete_media(mut s: Store, id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM media WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    changed > 0i64
+}
+
+pub fn Store.count_media(mut s: Store) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM media", [])?
+    if rs.len() == 0u64 { return 0u64 }
+    cell_u64(rs, 0u64, 0u64)?
 }
