@@ -1,0 +1,448 @@
+/// M8 media manager: validated upload preparation (drop/paste/file/camera sources), media
+/// descriptor wire conversion, bounded encrypted cache, mock CDN upload/download with
+/// progressive chunk resume simulation manager, idempotent download records and LRU eviction.
+namespace waclient
+
+pub struct MediaUploadSpec {
+    pub chat: str,
+    pub kind: wamedia.MediaKind,
+    pub mime: str,
+    pub filename: str,
+    pub caption: str,
+    pub data: Vec<u8>,
+    pub thumbnail: Vec<u8>,
+    pub media_key: [u8; 32],
+    pub source: wamedia.MediaInputSource,
+    pub progressive: bool,
+    pub width: u32,
+    pub height: u32,
+    pub seconds: u32,
+    pub page_count: u32,
+    pub view_once: bool,
+    pub timestamp: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct MediaCachePolicy {
+    pub max_bytes: u64,
+    pub max_entries: u64,
+}
+
+pub struct MediaUploadTarget {
+    pub db_path: str,
+    pub cache_dir: str,
+    pub cdn_dir: str,
+}
+
+pub struct DownloadedMedia {
+    pub record: wastore.MediaRecord,
+    pub data: Vec<u8>,
+}
+
+fn med_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn med_err_media(e: wamedia.MediaError) -> ClientError {
+    let kind = match e.kind {
+        wamedia.MediaErrorKind.InvalidKey => ClientErrorKind.Crypto,
+        wamedia.MediaErrorKind.InvalidCiphertext => ClientErrorKind.Crypto,
+        wamedia.MediaErrorKind.InvalidPadding => ClientErrorKind.Crypto,
+        wamedia.MediaErrorKind.MacMismatch => ClientErrorKind.Crypto,
+        wamedia.MediaErrorKind.HashMismatch => ClientErrorKind.Crypto,
+        wamedia.MediaErrorKind.InvalidChunkSize => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.InvalidChunk => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.InvalidDescriptor => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.UnsupportedMime => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.TooLarge => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.Empty => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.InvalidSignature => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.InvalidThumbnail => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.InvalidFilename => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.InvalidKind => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.Overflow => ClientErrorKind.InvalidInput,
+        wamedia.MediaErrorKind.Incomplete => ClientErrorKind.InvalidState,
+        wamedia.MediaErrorKind.AlreadyComplete => ClientErrorKind.InvalidState,
+    }
+    ClientError { kind }
+}
+
+fn med_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail med_err_store(e) }
+}
+
+fn med_arr32(v: Vec<u8>) -> [u8; 32] fails { ClientError } {
+    if v.len() != 32u64 { fail ClientError { kind: ClientErrorKind.Store } }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+fn med_vec32(a: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in a { out.push(b) }
+    out
+}
+
+fn med_fs_make_dir(path: str) needs { std.sys.Fs } fails { ClientError } {
+    try { std.sys.Fs.make_dir_all(path)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Store } } }
+}
+
+fn med_fs_write(path: str, data: [u8]) needs { std.sys.Fs } fails { ClientError } {
+    let buf: Vec<u8> = []
+    buf.push_bytes(data)
+    try { std.sys.Fs.write(path, buf)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Store } } }
+}
+
+fn med_fs_read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { ClientError } {
+    try { std.sys.Fs.read(path)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Transport } } }
+}
+
+fn med_fs_exists(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { e => { let _ = e; false } }
+}
+
+fn med_file_len(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.len } catch { e => { let _ = e; 0u64 } }
+}
+
+fn med_fs_remove(path: str) needs { std.sys.Fs } {
+    if path.is_empty() { return () }
+    if med_fs_exists(path) {
+        try { std.sys.Fs.remove(path)? } catch { e => { let _ = e } }
+    }
+}
+
+fn med_record_descriptor(move rec: wastore.MediaRecord) -> wamedia.MediaDescriptor fails { ClientError } {
+    let kind = match wamedia.media_kind_from_label(rec.kind) { .Some(k) => k, .None => fail ClientError { kind: ClientErrorKind.Store } }
+    wamedia.MediaDescriptor {
+        kind,
+        mime: rec.mime,
+        filename: rec.filename,
+        caption: rec.caption,
+        file_size: rec.file_size,
+        encrypted_size: rec.encrypted_size,
+        file_sha256: med_arr32(rec.file_sha256)?,
+        file_enc_sha256: med_arr32(rec.file_enc_sha256)?,
+        media_key: med_arr32(rec.media_key)?,
+        direct_path: rec.direct_path,
+        thumbnail: rec.thumbnail,
+        progressive: rec.progressive,
+        width: rec.width,
+        height: rec.height,
+        seconds: rec.seconds,
+        page_count: rec.page_count,
+        view_once: rec.view_once,
+    }
+}
+
+fn med_cache_names(id: str) -> (str, str) {
+    ("${id}.enc", "${id}.bin")
+}
+
+/// Validate and encrypt a local attachment (file picker/drop/paste/camera/voice), write the
+/// encrypted blob into the bounded cache directory and persist a queued upload record.
+pub fn prepare_media_upload(db_path: str, cache_dir: str, move spec: MediaUploadSpec) -> wastore.MediaRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wamedia.validate_media_payload(spec.kind, spec.mime, spec.filename, spec.data, spec.thumbnail) {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let enc = try { wamedia.encrypt_media(spec.data, spec.media_key)? } catch { e => fail med_err_media(e) }
+    let id = wamedia.media_id_from_enc_sha256(enc.file_enc_sha256)
+    let names = med_cache_names(id)
+    med_fs_make_dir(cache_dir)?
+    med_fs_write(std.path.join(cache_dir, names.0), enc.ciphertext)?
+    let kind_label = wamedia.media_kind_label(spec.kind)
+    let rec = wastore.MediaRecord {
+        id: id.clone(),
+        chat: spec.chat,
+        kind: kind_label,
+        mime: spec.mime,
+        filename: spec.filename,
+        caption: spec.caption,
+        file_size: spec.data.len(),
+        encrypted_size: enc.encrypted_size,
+        file_sha256: med_vec32(enc.file_sha256),
+        file_enc_sha256: med_vec32(enc.file_enc_sha256),
+        media_key: med_vec32(spec.media_key),
+        direct_path: "/mmedia/${id}",
+        thumbnail: spec.thumbnail,
+        progressive: spec.progressive,
+        view_once: spec.view_once,
+        width: spec.width,
+        height: spec.height,
+        seconds: spec.seconds,
+        page_count: spec.page_count,
+        status: "ready",
+        attempts: 0u32,
+        error: "",
+        created_at: spec.timestamp,
+        updated_at: spec.timestamp,
+        last_accessed: spec.timestamp,
+        cache_enc: names.0,
+        cache_plain: "",
+    }
+    let store = med_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.upsert_media(mut store, rec)? } catch { e => fail med_err_store(e) }
+    rec
+}
+
+/// Build the waproto media message frame for a stored upload/download record.
+pub fn media_wire_message(db_path: str, media_id: str) -> Vec<u8> needs { std.sys.Fs } fails { ClientError } {
+    let store = med_open(db_path)?
+    defer wastore.Store.close(move store)
+    let rec = match (try { wastore.Store.load_media(mut store, media_id)? } catch { e => fail med_err_store(e) }) {
+        .Some(r) => r,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let desc = med_record_descriptor(move rec)?
+    let msg = try { wamedia.descriptor_to_message(desc)? } catch { e => fail med_err_media(e) }
+    try { waproto.encode_message(msg)? } catch { e => { let _ = e; fail ClientError { kind: ClientErrorKind.Protocol } } }
+}
+
+fn med_update(mut store: wastore.Store, rec: wastore.MediaRecord) needs { std.sys.Fs } fails { ClientError } {
+    try {
+        wastore.Store.update_media(mut store, wastore.MediaUpdate {
+            id: rec.id.clone(),
+            status: rec.status.clone(),
+            error: rec.error.clone(),
+            attempts: rec.attempts,
+            updated_at: rec.updated_at,
+            last_accessed: rec.last_accessed,
+            cache_enc: rec.cache_enc.clone(),
+            cache_plain: rec.cache_plain.clone(),
+        })?
+    } catch { e => fail med_err_store(e) }
+}
+
+/// Simulated upload to a local mock CDN directory. Failure injection increments attempts and
+/// records failed status; success copies the encrypted blob and marks the record uploaded.
+pub fn upload_media(target: MediaUploadTarget, media_id: str, inject_failure: bool, timestamp: i64) -> wastore.MediaRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = med_open(target.db_path)?
+    defer wastore.Store.close(move store)
+    let mut_rec = match (try { wastore.Store.load_media(mut store, media_id)? } catch { e => fail med_err_store(e) }) {
+        .Some(r) => r,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    if mut_rec.status == "uploaded" { return mut_rec }
+    if mut_rec.status != "ready" && mut_rec.status != "failed" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if inject_failure {
+        mut_rec.status = "failed"
+        mut_rec.error = "mock-upload-failure"
+        mut_rec.attempts = mut_rec.attempts + 1u32
+        mut_rec.updated_at = timestamp
+        mut_rec.last_accessed = timestamp
+        med_update(mut store, mut_rec)?
+        fail ClientError { kind: ClientErrorKind.Transport }
+    }
+    let enc_bytes = med_fs_read(std.path.join(target.cache_dir, mut_rec.cache_enc))?
+    med_fs_make_dir(target.cdn_dir)?
+    med_fs_write(std.path.join(target.cdn_dir, "${mut_rec.id}.bin"), enc_bytes)?
+    mut_rec.status = "uploaded"
+    mut_rec.error = ""
+    mut_rec.attempts = mut_rec.attempts + 1u32
+    mut_rec.updated_at = timestamp
+    mut_rec.last_accessed = timestamp
+    med_update(mut store, mut_rec)?
+    mut_rec
+}
+
+fn med_upsert_download_record(mut store: wastore.Store, desc: wamedia.MediaDescriptor, chat: str, timestamp: i64) -> wastore.MediaRecord needs { std.sys.Fs } fails { ClientError } {
+    if !wamedia.validate_descriptor(desc) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let id = wamedia.media_id_from_enc_sha256(desc.file_enc_sha256)
+    match (try { wastore.Store.load_media(mut store, id)? } catch { e => fail med_err_store(e) }) {
+        .Some(existing) => return existing,
+        .None => {}
+    }
+    let rec = wastore.MediaRecord {
+        id: id.clone(),
+        chat: chat.clone(),
+        kind: wamedia.media_kind_label(desc.kind),
+        mime: desc.mime.clone(),
+        filename: desc.filename.clone(),
+        caption: desc.caption.clone(),
+        file_size: desc.file_size,
+        encrypted_size: desc.encrypted_size,
+        file_sha256: med_vec32(desc.file_sha256),
+        file_enc_sha256: med_vec32(desc.file_enc_sha256),
+        media_key: med_vec32(desc.media_key),
+        direct_path: desc.direct_path.clone(),
+        thumbnail: desc.thumbnail.clone(),
+        progressive: desc.progressive,
+        view_once: desc.view_once,
+        width: desc.width,
+        height: desc.height,
+        seconds: desc.seconds,
+        page_count: desc.page_count,
+        status: "queued",
+        attempts: 0u32,
+        error: "",
+        created_at: timestamp,
+        updated_at: timestamp,
+        last_accessed: timestamp,
+        cache_enc: "",
+        cache_plain: "",
+    }
+    try { wastore.Store.upsert_media(mut store, rec)? } catch { e => fail med_err_store(e) }
+    rec
+}
+
+/// Queue a descriptor received from a message (idempotent by encrypted SHA-256 id).
+pub fn enqueue_media_download(db_path: str, desc: wamedia.MediaDescriptor, chat: str, timestamp: i64) -> wastore.MediaRecord needs { std.sys.Fs } fails { ClientError } {
+    let store = med_open(db_path)?
+    defer wastore.Store.close(move store)
+    med_upsert_download_record(mut store, desc, chat, timestamp)?
+}
+
+/// Download/decrypt an attachment from the mock CDN into the cache with chunked progressive
+/// assembly. `fail_after_chunks > 0` stops after that many chunks (status paused) for retry tests.
+pub fn download_media(db_path: str, cache_dir: str, cdn_dir: str, desc: wamedia.MediaDescriptor, chat: str, chunk_size: u64, fail_after_chunks: u32, timestamp: i64) -> DownloadedMedia needs { std.sys.Fs } fails { ClientError } {
+    if !wamedia.validate_descriptor(desc) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if chunk_size == 0u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let id = wamedia.media_id_from_enc_sha256(desc.file_enc_sha256)
+    let store = med_open(db_path)?
+    defer wastore.Store.close(move store)
+    let mut_rec = med_upsert_download_record(mut store, desc, chat, timestamp)?
+    let names = med_cache_names(id)
+    let plain_path = std.path.join(cache_dir, names.1)
+    if mut_rec.status == "downloaded" && med_fs_exists(plain_path) {
+        let cached = med_fs_read(plain_path)?
+        mut_rec.last_accessed = timestamp
+        mut_rec.updated_at = timestamp
+        med_update(mut store, mut_rec)?
+        return DownloadedMedia { record: mut_rec, data: cached }
+    }
+    if mut_rec.status != "queued" && mut_rec.status != "failed" && mut_rec.status != "paused" && mut_rec.status != "downloaded" {
+        fail ClientError { kind: ClientErrorKind.InvalidState }
+    }
+    let cdn_path = std.path.join(cdn_dir, "${id}.bin")
+    let cdn_bytes = match (try { med_fs_read(cdn_path)? } catch { e => { mut_rec.status = "failed"; mut_rec.error = "cdn-read-failed"; mut_rec.attempts = mut_rec.attempts + 1u32; mut_rec.updated_at = timestamp; mut_rec.last_accessed = timestamp; med_update(mut store, mut_rec)?; fail e } }) {
+        data => data,
+    }
+    if cdn_bytes.len() != desc.encrypted_size {
+        mut_rec.status = "failed"
+        mut_rec.error = "cdn-size-mismatch"
+        mut_rec.attempts = mut_rec.attempts + 1u32
+        mut_rec.updated_at = timestamp
+        mut_rec.last_accessed = timestamp
+        med_update(mut store, mut_rec)?
+        fail ClientError { kind: ClientErrorKind.Transport }
+    }
+    let mut_asm = try { wamedia.ProgressiveAssembler.new(desc.encrypted_size, chunk_size, .Some(desc.file_enc_sha256))? } catch { e => fail med_err_media(e) }
+    let chunks = try { wamedia.split_chunks(cdn_bytes, chunk_size)? } catch { e => fail med_err_media(e) }
+    let i = 0u64
+    while i < chunks.len() {
+        if fail_after_chunks > 0u32 && i >= fail_after_chunks.to_u64() {
+            mut_rec.status = "paused"
+            mut_rec.error = "partial"
+            mut_rec.attempts = mut_rec.attempts + 1u32
+            mut_rec.updated_at = timestamp
+            mut_rec.last_accessed = timestamp
+            med_update(mut store, mut_rec)?
+            fail ClientError { kind: ClientErrorKind.Transport }
+        }
+        let _complete = try { wamedia.ProgressiveAssembler.push_chunk(mut mut_asm, chunks[i])? } catch { e => fail med_err_media(e) }
+        i += 1u64
+    }
+    let assembled = try { wamedia.ProgressiveAssembler.finish(move mut_asm)? } catch { e => fail med_err_media(e) }
+    let plain = match (try { wamedia.decrypt_media(assembled, desc.media_key, .Some(desc.file_sha256))? } catch { e => {
+        mut_rec.status = "failed"
+        mut_rec.error = "decrypt-failed"
+        mut_rec.attempts = mut_rec.attempts + 1u32
+        mut_rec.updated_at = timestamp
+        mut_rec.last_accessed = timestamp
+        med_update(mut store, mut_rec)?
+        fail med_err_media(e)
+    } }) {
+        plain => plain,
+    }
+    if plain.len() != desc.file_size {
+        mut_rec.status = "failed"
+        mut_rec.error = "size-mismatch"
+        mut_rec.attempts = mut_rec.attempts + 1u32
+        mut_rec.updated_at = timestamp
+        mut_rec.last_accessed = timestamp
+        med_update(mut store, mut_rec)?
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    med_fs_make_dir(cache_dir)?
+    med_fs_write(plain_path, plain)?
+    mut_rec.status = "downloaded"
+    mut_rec.error = ""
+    mut_rec.attempts = mut_rec.attempts + 1u32
+    mut_rec.updated_at = timestamp
+    mut_rec.last_accessed = timestamp
+    mut_rec.cache_plain = names.1
+    med_update(mut store, mut_rec)?
+    DownloadedMedia { record: mut_rec, data: plain }
+}
+
+pub fn load_downloaded_media(db_path: str, cache_dir: str, media_id: str) -> Vec<u8> needs { std.sys.Fs } fails { ClientError } {
+    let store = med_open(db_path)?
+    defer wastore.Store.close(move store)
+    let rec = match (try { wastore.Store.load_media(mut store, media_id)? } catch { e => fail med_err_store(e) }) {
+        .Some(r) => r,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    if rec.status != "downloaded" || rec.cache_plain.is_empty() { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    med_fs_read(std.path.join(cache_dir, rec.cache_plain))?
+}
+
+fn med_cache_file_bytes(cache_dir: str, path: str) -> u64 needs { std.sys.Fs } {
+    if path.is_empty() { return 0u64 }
+    let full = std.path.join(cache_dir, path)
+    if !med_fs_exists(full) { return 0u64 }
+    med_file_len(full)
+}
+
+fn med_record_cache_entries(cache_dir: str, rec: wastore.MediaRecord) -> u64 needs { std.sys.Fs } {
+    let n = 0u64
+    if !rec.cache_enc.is_empty() && med_fs_exists(std.path.join(cache_dir, rec.cache_enc)) { n += 1u64 }
+    if !rec.cache_plain.is_empty() && med_fs_exists(std.path.join(cache_dir, rec.cache_plain)) { n += 1u64 }
+    n
+}
+
+fn med_record_cache_bytes(cache_dir: str, rec: wastore.MediaRecord) -> u64 needs { std.sys.Fs } {
+    med_cache_file_bytes(cache_dir, rec.cache_enc) + med_cache_file_bytes(cache_dir, rec.cache_plain)
+}
+
+/// Enforce cache byte/entry bounds by evicting the least-recently-used cached media
+/// (downloads/uploads/ready files) and marking them `evicted` while retaining history rows.
+pub fn enforce_media_cache_bounds(db_path: str, cache_dir: str, policy: MediaCachePolicy, timestamp: i64) -> u64 needs { std.sys.Fs } fails { ClientError } {
+    let store = med_open(db_path)?
+    defer wastore.Store.close(move store)
+    let records = try { wastore.Store.list_media(mut store)? } catch { e => fail med_err_store(e) }
+    let total_bytes = 0u64
+    let total_entries = 0u64
+    for i in 0..records.len() {
+        total_bytes += med_record_cache_bytes(cache_dir, records[i])
+        total_entries += med_record_cache_entries(cache_dir, records[i])
+    }
+    let mut_bytes = total_bytes
+    let mut_entries = total_entries
+    let evicted = 0u64
+    let i = 0u64
+    while i < records.len() && (mut_bytes > policy.max_bytes || mut_entries > policy.max_entries) {
+        let rec = records[i]
+        let evictable = rec.status == "downloaded" || rec.status == "uploaded" || rec.status == "ready" || rec.status == "failed"
+        let bytes = med_record_cache_bytes(cache_dir, rec)
+        let entries = med_record_cache_entries(cache_dir, rec)
+        if evictable && (bytes > 0u64 || entries > 0u64) {
+            if bytes <= mut_bytes { mut_bytes -= bytes } else { mut_bytes = 0u64 }
+            if entries <= mut_entries { mut_entries -= entries } else { mut_entries = 0u64 }
+            if !rec.cache_enc.is_empty() { med_fs_remove(std.path.join(cache_dir, rec.cache_enc)) }
+            if !rec.cache_plain.is_empty() { med_fs_remove(std.path.join(cache_dir, rec.cache_plain)) }
+            let mut_ev = rec
+            mut_ev.status = "evicted"
+            mut_ev.error = "cache-evicted"
+            mut_ev.updated_at = timestamp
+            mut_ev.last_accessed = timestamp
+            mut_ev.cache_enc = ""
+            mut_ev.cache_plain = ""
+            med_update(mut store, mut_ev)?
+            evicted += 1u64
+        }
+        i += 1u64
+    }
+    evicted
+}

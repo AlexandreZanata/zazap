@@ -1,0 +1,212 @@
+/// M8 waclient media manager tests: drop/paste upload preparation, wire descriptor mapping,
+/// upload failure/retry, progressive download pause/retry, tamper failure and cache eviction.
+namespace waclient
+
+priv fn media_seed32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v }
+    out
+}
+
+priv fn media_jpeg(tag: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF")
+    for i in 0..40u64 { out.push(tag + i.to_u8()) }
+    out.push_bytes(b"\xff\xd9")
+    out
+}
+
+priv fn media_png() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(b"\x89PNG\r\n\x1a\n")
+    for i in 0..20u64 { out.push(i.to_u8()) }
+    out
+}
+
+priv fn image_upload_spec(data: Vec<u8>, source: wamedia.MediaInputSource, timestamp: i64) -> MediaUploadSpec {
+    MediaUploadSpec {
+        chat: "bob@s.whatsapp.net",
+        kind: wamedia.MediaKind.Image,
+        mime: "image/jpeg",
+        filename: "photo.jpg",
+        caption: "Olá mídia",
+        data: data.clone(),
+        thumbnail: [],
+        media_key: media_seed32(0x44u8),
+        source,
+        progressive: true,
+        width: 640u32,
+        height: 480u32,
+        seconds: 0u32,
+        page_count: 0u32,
+        view_once: false,
+        timestamp,
+    }
+}
+
+test "media upload prepare, descriptor wire, failure/retry and download progressive pause/retry" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_media_")?
+        defer std.r#test.TempDir.close(move td)?
+        let alice_db = std.path.join(td.path(), "alice.db")
+        let bob_db = std.path.join(td.path(), "bob.db")
+        let alice_cache = std.path.join(td.path(), "cache_a")
+        let bob_cache = std.path.join(td.path(), "cache_b")
+        let cdn = std.path.join(td.path(), "cdn")
+        let data = media_jpeg(1u8)
+        let thumb = media_jpeg(9u8)
+        let spec = image_upload_spec(data, wamedia.MediaInputSource.Drop, 1000i64)
+        spec.thumbnail = thumb.clone()
+        let rec = prepare_media_upload(alice_db, alice_cache, move spec)?
+        assert rec.status == "ready" && rec.kind == "image" && rec.attempts == 0u32
+        assert rec.id.len() == 64u64 && rec.chat == "bob@s.whatsapp.net"
+        assert rec.file_sha256.len() == 32u64 && rec.file_enc_sha256.len() == 32u64
+        let enc_path = std.path.join(alice_cache, rec.cache_enc)
+        assert std.sys.Fs.exists(enc_path)?
+
+        // Wire descriptor serves as the receiver-side download metadata.
+        let wire = media_wire_message(alice_db, rec.id)?
+        let decoded = waproto.decode_message(wire)?
+        let desc = wamedia.descriptor_from_message(move decoded)?
+        assert desc.kind is wamedia.MediaKind.Image && desc.mime == "image/jpeg"
+        assert desc.filename == "image.bin" && desc.caption == "Olá mídia"
+        assert desc.file_size == rec.file_size && desc.encrypted_size == rec.encrypted_size
+        assert desc.thumbnail.len() == thumb.len()
+        assert desc.width == 640u32 && desc.height == 480u32
+
+        // Upload failure then retry; already-uploaded call is idempotent.
+        let fail_upload = try { let _ = upload_media(MediaUploadTarget { db_path: alice_db.clone(), cache_dir: alice_cache.clone(), cdn_dir: cdn.clone() }, rec.id, true, 1001i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert fail_upload is ClientErrorKind.Transport
+        let store = wastore.Store.open(alice_db)?
+        defer wastore.Store.close(move store)
+        match wastore.Store.load_media(mut store, rec.id)? {
+            .Some(r) => assert r.status == "failed" && r.attempts == 1u32 && r.error == "mock-upload-failure",
+            .None => assert false,
+        }
+        let uploaded = upload_media(MediaUploadTarget { db_path: alice_db.clone(), cache_dir: alice_cache.clone(), cdn_dir: cdn.clone() }, rec.id, false, 1002i64)?
+        assert uploaded.status == "uploaded" && uploaded.attempts == 2u32 && uploaded.error == ""
+        let again = upload_media(MediaUploadTarget { db_path: alice_db.clone(), cache_dir: alice_cache.clone(), cdn_dir: cdn.clone() }, rec.id, false, 1003i64)?
+        assert again.status == "uploaded" && again.attempts == 2u32
+        assert std.sys.Fs.exists(std.path.join(cdn, "${rec.id}.bin"))?
+
+        // Progressive download paused after 2 chunks, then retried to completion.
+        let paused = try { let _ = download_media(bob_db, bob_cache, cdn, desc, "bobchat", 16u64, 2u32, 2000i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert paused is ClientErrorKind.Transport
+        let bstore = wastore.Store.open(bob_db)?
+        defer wastore.Store.close(move bstore)
+        match wastore.Store.load_media(mut bstore, rec.id)? {
+            .Some(r) => assert r.status == "paused" && r.attempts == 1u32 && r.error == "partial" && r.cache_plain == "",
+            .None => assert false,
+        }
+        let e_not_ready = try { let _ = load_downloaded_media(bob_db, bob_cache, rec.id)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_not_ready is ClientErrorKind.InvalidState
+        let done = download_media(bob_db, bob_cache, cdn, desc, "bobchat", 16u64, 0u32, 2001i64)?
+        assert done.record.status == "downloaded" && done.record.attempts == 2u32
+        assert done.data == data
+        let cached = load_downloaded_media(bob_db, bob_cache, rec.id)?
+        assert cached == data
+        // Cached second call returns same bytes without requiring CDN.
+        let done2 = download_media(bob_db, bob_cache, cdn, desc, "bobchat", 16u64, 0u32, 2002i64)?
+        assert done2.data == data && done2.record.status == "downloaded"
+
+        // Paste PNG admitted and validated; bad inputs and tampering fail closed.
+        let mut_png = MediaUploadSpec {
+            chat: "bob@s.whatsapp.net", kind: wamedia.MediaKind.Image, mime: "image/png", filename: "clip.png",
+            caption: "colado", data: media_png(), thumbnail: [], media_key: media_seed32(0x45u8),
+            source: wamedia.MediaInputSource.Paste, progressive: false, width: 10u32, height: 10u32,
+            seconds: 0u32, page_count: 0u32, view_once: false, timestamp: 1100i64,
+        }
+        let png_rec = prepare_media_upload(alice_db, alice_cache, move mut_png)?
+        assert png_rec.kind == "image" && png_rec.mime == "image/png"
+        let bad_spec = MediaUploadSpec {
+            chat: "bob@s.whatsapp.net", kind: wamedia.MediaKind.Image, mime: "image/jpeg", filename: "../evil.jpg",
+            caption: "", data: media_jpeg(1u8), thumbnail: [], media_key: media_seed32(0x46u8),
+            source: wamedia.MediaInputSource.Drop, progressive: false, width: 1u32, height: 1u32,
+            seconds: 0u32, page_count: 0u32, view_once: false, timestamp: 1101i64,
+        }
+        let e_bad = try { let _ = prepare_media_upload(alice_db, alice_cache, move bad_spec)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad is ClientErrorKind.InvalidInput
+        let fake_spec = MediaUploadSpec {
+            chat: "bob@s.whatsapp.net", kind: wamedia.MediaKind.Image, mime: "image/jpeg", filename: "fake.jpg",
+            caption: "", data: media_png(), thumbnail: [], media_key: media_seed32(0x47u8),
+            source: wamedia.MediaInputSource.Paste, progressive: false, width: 1u32, height: 1u32,
+            seconds: 0u32, page_count: 0u32, view_once: false, timestamp: 1102i64,
+        }
+        let e_magic = try { let _ = prepare_media_upload(alice_db, alice_cache, move fake_spec)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_magic is ClientErrorKind.InvalidInput
+
+        // Tampered CDN blob fails MAC verification and leaves no plaintext cached.
+        let data2 = media_jpeg(0x50u8)
+        let spec2 = image_upload_spec(data2, wamedia.MediaInputSource.FilePicker, 1200i64)
+        let rec2 = prepare_media_upload(alice_db, alice_cache, move spec2)?
+        let _ = upload_media(MediaUploadTarget { db_path: alice_db.clone(), cache_dir: alice_cache.clone(), cdn_dir: cdn.clone() }, rec2.id, false, 1201i64)?
+        let cdn2 = std.path.join(cdn, "${rec2.id}.bin")
+        let mut_ct = std.sys.Fs.read(cdn2)?
+        mut_ct[mut_ct.len() - 1u64] ^= 1u8
+        std.sys.Fs.write(cdn2, mut_ct)?
+        let wire2 = media_wire_message(alice_db, rec2.id)?
+        let dec2 = waproto.decode_message(wire2)?
+        let desc2 = wamedia.descriptor_from_message(move dec2)?
+        let e_tamper = try { let _ = download_media(bob_db, bob_cache, cdn, desc2, "bobchat", 16u64, 0u32, 2200i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_tamper is ClientErrorKind.Crypto
+        let e_tamper_load = try { let _ = load_downloaded_media(bob_db, bob_cache, rec2.id)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_tamper_load is ClientErrorKind.InvalidState
+    }
+}
+
+test "media cache bounds evict least-recently-used files and preserve download history" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_media_cache_")?
+        defer std.r#test.TempDir.close(move td)?
+        let alice_db = std.path.join(td.path(), "alice.db")
+        let bob_db = std.path.join(td.path(), "bob.db")
+        let cache = std.path.join(td.path(), "cache")
+        let cdn = std.path.join(td.path(), "cdn")
+        // Download one file (last_accessed becomes 3000).
+        let spec = image_upload_spec(media_jpeg(1u8), wamedia.MediaInputSource.Paste, 1000i64)
+        let rec = prepare_media_upload(alice_db, cache, move spec)?
+        let _ = upload_media(MediaUploadTarget { db_path: alice_db.clone(), cache_dir: cache.clone(), cdn_dir: cdn.clone() }, rec.id, false, 1001i64)?
+        let wire = media_wire_message(alice_db, rec.id)?
+        let dec = waproto.decode_message(wire)?
+        let desc = wamedia.descriptor_from_message(move dec)?
+        let down = download_media(bob_db, cache, cdn, desc, "chat", 8u64, 0u32, 3000i64)?
+        assert down.record.status == "downloaded"
+        // Two newer upload records remain cached encrypted only.
+        let spec2 = image_upload_spec(media_jpeg(2u8), wamedia.MediaInputSource.Drop, 2000i64)
+        let rec2 = prepare_media_upload(bob_db, cache, move spec2)?
+        let spec3 = image_upload_spec(media_jpeg(3u8), wamedia.MediaInputSource.Drop, 2100i64)
+        let rec3 = prepare_media_upload(bob_db, cache, move spec3)?
+        let policy_entries = MediaCachePolicy { max_bytes: 10_000_000u64, max_entries: 1u64 }
+        let evicted1 = enforce_media_cache_bounds(bob_db, cache, policy_entries, 4000i64)?
+        assert evicted1 == 2u64
+        let store = wastore.Store.open(bob_db)?
+        defer wastore.Store.close(move store)
+        match wastore.Store.load_media(mut store, rec.id)? {
+            .Some(r) => assert r.status == "downloaded" && r.cache_plain.len() > 0u64,
+            .None => assert false,
+        }
+        match wastore.Store.load_media(mut store, rec2.id)? {
+            .Some(r) => assert r.status == "evicted" && r.error == "cache-evicted" && r.cache_enc == "",
+            .None => assert false,
+        }
+        match wastore.Store.load_media(mut store, rec3.id)? {
+            .Some(r) => assert r.status == "evicted" && r.cache_enc == "",
+            .None => assert false,
+        }
+        assert !std.sys.Fs.exists(std.path.join(cache, rec2.cache_enc))?
+        assert !std.sys.Fs.exists(std.path.join(cache, rec3.cache_enc))?
+        assert load_downloaded_media(bob_db, cache, rec.id)?.len() == rec.file_size
+        // Tight byte bound evicts the final downloaded plaintext.
+        let policy_bytes = MediaCachePolicy { max_bytes: 1u64, max_entries: 100u64 }
+        let evicted2 = enforce_media_cache_bounds(bob_db, cache, policy_bytes, 4100i64)?
+        assert evicted2 == 1u64
+        let e_gone = try { let _ = load_downloaded_media(bob_db, cache, rec.id)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert e_gone is ClientErrorKind.InvalidState
+        match wastore.Store.load_media(mut store, rec.id)? {
+            .Some(r) => assert r.status == "evicted" && r.error == "cache-evicted",
+            .None => assert false,
+        }
+        // Idempotent eviction no longer counts removed files.
+        assert enforce_media_cache_bounds(bob_db, cache, policy_bytes, 4200i64)? == 0u64
+    }
+}

@@ -8,6 +8,7 @@ Package {
     deps: [
         Dep { name: "wabinary", source: .Path { path: "../wabinary" } }
         Dep { name: "waproto", source: .Path { path: "../waproto" } }
+        Dep { name: "wamedia", source: .Path { path: "../wamedia" } }
         Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
         Dep { name: "wanoise", source: .Path { path: "../wanoise" } }
         Dep { name: "wasignal", source: .Path { path: "../wasignal" } }

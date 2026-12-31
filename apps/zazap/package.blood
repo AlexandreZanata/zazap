@@ -1,9 +1,11 @@
 Package {
     name: "zazap"
-    version: "0.1.5-12-31-2026"
+    version: "0.1.6-12-31-2026"
     entry: "zazap.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "waclient", source: .Path { path: "../../pkg/waclient" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "wamedia", source: .Path { path: "../../pkg/wamedia" } }
+        Dep { name: "waproto", source: .Path { path: "../../pkg/waproto" } }
     ]
 }

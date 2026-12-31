@@ -1,0 +1,313 @@
+/// M8 pure media tests: limits, signatures, thumbnail/filename validation, media encryption,
+/// progressive chunks, descriptor/waproto round-trips and transfer manager contract.
+namespace wamedia
+
+priv fn jpeg_payload(extra: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(b"\xff\xd8\xff\xe0\x00\x10JFIF")
+    for i in 0..32u64 { out.push(extra + i.to_u8()) }
+    out.push_bytes(b"\xff\xd9")
+    out
+}
+
+priv fn fixed32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v }
+    out
+}
+
+priv fn sample_desc(kind: MediaKind) -> MediaDescriptor {
+    let mime = match kind {
+        MediaKind.Image => "image/jpeg",
+        MediaKind.Video => "video/mp4",
+        MediaKind.Audio => "audio/ogg",
+        MediaKind.Document => "application/pdf",
+    }
+    let filename = match kind {
+        MediaKind.Image => "image.bin",
+        MediaKind.Video => "video.bin",
+        MediaKind.Audio => "audio.ogg",
+        MediaKind.Document => "file.pdf",
+    }
+    let caption = match kind {
+        MediaKind.Image => "foto",
+        MediaKind.Video => "vídeo",
+        MediaKind.Audio => "",
+        MediaKind.Document => "Documento",
+    }
+    let size = 123u64
+    let thumb: Vec<u8> = if kind is MediaKind.Image || kind is MediaKind.Video { jpeg_payload(1u8) } else { [] }
+    MediaDescriptor {
+        kind, mime, filename, caption, file_size: size, encrypted_size: encrypted_size_for(size),
+        file_sha256: fixed32(0x11u8), file_enc_sha256: fixed32(0x22u8), media_key: fixed32(0x33u8),
+        direct_path: "/mmedia/abc", thumbnail: thumb, progressive: true,
+        width: if kind is MediaKind.Image || kind is MediaKind.Video { 640u32 } else { 0u32 },
+        height: if kind is MediaKind.Image || kind is MediaKind.Video { 480u32 } else { 0u32 },
+        seconds: if kind is MediaKind.Video || kind is MediaKind.Audio { 12u32 } else { 0u32 },
+        page_count: if kind is MediaKind.Document { 3u32 } else { 0u32 },
+        view_once: kind is MediaKind.Image,
+    }
+}
+
+test "media validation covers kinds, signatures, limits, filenames and thumbnails" {
+    let jpg = jpeg_payload(0u8)
+    assert validate_media_payload(MediaKind.Image, "image/jpeg", "photo.jpg", jpg, [])
+    let png: Vec<u8> = []
+    png.push_bytes(b"\x89PNG\r\n\x1a\n")
+    png.push_bytes(b"rest")
+    assert validate_media_payload(MediaKind.Image, "image/png", "img.png", png, [])
+    let webp: Vec<u8> = []
+    webp.push_bytes(b"RIFF\x00\x00\x00\x00WEBPVP8")
+    assert validate_media_payload(MediaKind.Image, "image/webp", "img.webp", webp, [])
+    let bad_img: Vec<u8> = []
+    bad_img.push_bytes(b"not-an-image")
+    assert !validate_media_payload(MediaKind.Image, "image/jpeg", "x.jpg", bad_img, [])
+    assert !validate_media_payload(MediaKind.Image, "image/gif", "x.gif", jpg, [])
+    let mp4: Vec<u8> = []
+    mp4.push_bytes(b"\x00\x00\x00\x18ftypisom0000")
+    assert validate_media_payload(MediaKind.Video, "video/mp4", "clip.mp4", mp4, [])
+    assert validate_media_payload(MediaKind.Video, "video/quicktime", "clip.mov", mp4, [])
+    assert !validate_media_payload(MediaKind.Video, "video/webm", "clip.webm", mp4, [])
+    let ogg: Vec<u8> = []
+    ogg.push_bytes(b"OggS0000")
+    assert validate_media_payload(MediaKind.Audio, "audio/ogg", "voice.ogg", ogg, [])
+    let mp3: Vec<u8> = []
+    mp3.push_bytes(b"ID3\x04\x00")
+    assert validate_media_payload(MediaKind.Audio, "audio/mpeg", "a.mp3", mp3, [])
+    let aac: Vec<u8> = []
+    aac.push_bytes(b"\xff\xf1\x50\x80")
+    assert validate_media_payload(MediaKind.Audio, "audio/aac", "a.aac", aac, [])
+    assert !validate_media_payload(MediaKind.Audio, "audio/wav", "a.wav", ogg, [])
+    let pdf: Vec<u8> = []
+    pdf.push_bytes(b"%PDF-1.7\nhello")
+    assert validate_media_payload(MediaKind.Document, "application/pdf", "doc.pdf", pdf, [])
+    assert !validate_media_payload(MediaKind.Document, "text/html", "x.html", pdf, [])
+    assert !validate_media_payload(MediaKind.Document, "application/x-msdownload", "x.exe", pdf, [])
+
+    assert validate_media_meta(MediaKind.Image, "image/jpeg", "x.jpg", IMAGE_MAX_BYTES, [])
+    assert !validate_media_meta(MediaKind.Image, "image/jpeg", "x.jpg", IMAGE_MAX_BYTES + 1u64, [])
+    assert validate_media_meta(MediaKind.Video, "video/mp4", "x.mp4", VIDEO_MAX_BYTES, [])
+    assert !validate_media_meta(MediaKind.Video, "video/mp4", "x.mp4", VIDEO_MAX_BYTES + 1u64, [])
+    assert validate_media_meta(MediaKind.Audio, "audio/ogg", "x.ogg", AUDIO_MAX_BYTES, [])
+    assert !validate_media_meta(MediaKind.Audio, "audio/ogg", "x.ogg", AUDIO_MAX_BYTES + 1u64, [])
+    assert validate_media_meta(MediaKind.Document, "application/pdf", "x.pdf", DOCUMENT_MAX_BYTES, [])
+    assert !validate_media_meta(MediaKind.Document, "application/pdf", "x.pdf", DOCUMENT_MAX_BYTES + 1u64, [])
+    assert !validate_media_meta(MediaKind.Image, "image/jpeg", "x.jpg", 0u64, [])
+
+    assert valid_filename("photo.jpg")
+    assert !valid_filename("")
+    assert !valid_filename(".")
+    assert !valid_filename("..")
+    assert !valid_filename("a/b.jpg")
+    assert !valid_filename("a\\b.jpg")
+    assert !valid_filename("a\x00b")
+    let long256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert !valid_filename(long256)
+
+    assert valid_thumbnail([])
+    assert valid_thumbnail(jpg)
+    let bad_thumb: Vec<u8> = []
+    bad_thumb.push_bytes(b"GIF89")
+    assert !valid_thumbnail(bad_thumb)
+    let big_thumb: Vec<u8> = []
+    for i in 0..MAX_THUMBNAIL_BYTES { big_thumb.push(if i < 3u64 { 0xffu8 } else { 0u8 }) }
+    big_thumb[0] = 0xffu8
+    big_thumb[1] = 0xd8u8
+    big_thumb[2] = 0xffu8
+    assert valid_thumbnail(big_thumb)
+    big_thumb.push(0u8)
+    assert !valid_thumbnail(big_thumb)
+
+    assert media_kind_label(MediaKind.Image) == "image"
+    assert media_kind_from_label("video") is .Some(MediaKind.Video)
+    assert media_kind_from_label("nope") is .None
+    assert input_source_label(MediaInputSource.Drop) == "drop"
+    assert input_source_label(MediaInputSource.Paste) == "paste"
+    assert input_source_label(MediaInputSource.FilePicker) == "file-picker"
+    assert input_source_label(MediaInputSource.Camera) == "camera"
+    assert input_source_label(MediaInputSource.VoiceNote) == "voice-note"
+}
+
+test "media-key AES-CBC/HMAC encryption round-trip, deterministic hashes and tamper failures" {
+    let data = jpeg_payload(7u8)
+    let key = fixed32(0x44u8)
+    let keys = derive_media_keys(key)?
+    assert keys.iv.len() == 16u64 && keys.cipher_key.len() == 32u64 && keys.mac_key.len() == 32u64
+    let enc = encrypt_media(data, key)?
+    assert enc.ciphertext.len() == encrypted_size_for(data.len())
+    assert enc.encrypted_size == enc.ciphertext.len()
+    assert enc.file_sha256 == std.crypto.sha256(data)
+    assert enc.file_enc_sha256 == std.crypto.sha256(enc.ciphertext)
+    let plain = decrypt_media(enc.ciphertext, key, .Some(enc.file_sha256))?
+    assert plain == data
+    let plain_no_hash = decrypt_media(enc.ciphertext, key, .None)?
+    assert plain_no_hash == data
+
+    let mut_tamper = enc.ciphertext.clone()
+    mut_tamper[mut_tamper.len() - 1u64] ^= 1u8
+    let e1 = try { let _ = decrypt_media(mut_tamper, key, .None)?; MediaErrorKind.InvalidCiphertext } catch { e => e.kind }
+    assert e1 is MediaErrorKind.MacMismatch
+    let e2 = try { let _ = decrypt_media(enc.ciphertext, fixed32(0x55u8), .None)?; MediaErrorKind.InvalidCiphertext } catch { e => e.kind }
+    assert e2 is MediaErrorKind.MacMismatch
+    let e3 = try { let _ = decrypt_media(enc.ciphertext[0..enc.ciphertext.len() - 1u64], key, .None)?; MediaErrorKind.InvalidCiphertext } catch { e => e.kind }
+    assert e3 is MediaErrorKind.InvalidCiphertext
+    let wrong_sha = fixed32(0x00u8)
+    let e4 = try { let _ = decrypt_media(enc.ciphertext, key, .Some(wrong_sha))?; MediaErrorKind.HashMismatch } catch { e => e.kind }
+    assert e4 is MediaErrorKind.HashMismatch
+    let empty: Vec<u8> = []
+    let e5 = try { let _ = encrypt_media(empty, key)?; MediaErrorKind.Empty } catch { e => e.kind }
+    assert e5 is MediaErrorKind.Empty
+
+    let block_multiple: Vec<u8> = []
+    for i in 0..32u64 { block_multiple.push(i.to_u8()) }
+    let enc2 = encrypt_media(block_multiple, key)?
+    assert enc2.encrypted_size == 48u64 + 10u64
+    assert decrypt_media(enc2.ciphertext, key, .Some(enc2.file_sha256))? == block_multiple
+}
+
+test "progressive chunk assembler validates ordering, bounds, completion and hash" {
+    let data = jpeg_payload(3u8)
+    let chunks = split_chunks(data, 4u64)?
+    assert chunks.len() > 4u64
+    let sha = std.crypto.sha256(data)
+    let asm = ProgressiveAssembler.new(data.len(), 4u64, .Some(sha))?
+    for i in 0..chunks.len() {
+        let done = ProgressiveAssembler.push_chunk(mut asm, chunks[i])?
+        assert done == (i + 1u64 == chunks.len())
+    }
+    let out = ProgressiveAssembler.finish(move asm)?
+    assert out == data
+    let e_big = try { let a = ProgressiveAssembler.new(4u64, 2u64, .None)?; let _ = ProgressiveAssembler.push_chunk(mut a, [1u8, 2u8, 3u8])?; MediaErrorKind.InvalidChunk } catch { e => e.kind }
+    assert e_big is MediaErrorKind.InvalidChunk
+    let e_empty = try { let a = ProgressiveAssembler.new(4u64, 2u64, .None)?; let _ = ProgressiveAssembler.push_chunk(mut a, [])?; MediaErrorKind.InvalidChunk } catch { e => e.kind }
+    assert e_empty is MediaErrorKind.InvalidChunk
+    let e_overflow = try { let a = ProgressiveAssembler.new(3u64, 2u64, .None)?; let _ = ProgressiveAssembler.push_chunk(mut a, [1u8, 2u8])?; let _ = ProgressiveAssembler.push_chunk(mut a, [3u8, 4u8])?; MediaErrorKind.Overflow } catch { e => e.kind }
+    assert e_overflow is MediaErrorKind.Overflow
+    let e_incomplete = try { let a = ProgressiveAssembler.new(4u64, 2u64, .None)?; let _ = ProgressiveAssembler.push_chunk(mut a, [1u8, 2u8])?; let _ = ProgressiveAssembler.finish(move a)?; MediaErrorKind.Incomplete } catch { e => e.kind }
+    assert e_incomplete is MediaErrorKind.Incomplete
+    let e_complete = try { let a = ProgressiveAssembler.new(2u64, 2u64, .None)?; let _ = ProgressiveAssembler.push_chunk(mut a, [1u8, 2u8])?; let _ = ProgressiveAssembler.push_chunk(mut a, [3u8])?; MediaErrorKind.AlreadyComplete } catch { e => e.kind }
+    assert e_complete is MediaErrorKind.AlreadyComplete
+    let wrong = fixed32(0x99u8)
+    let e_hash = try { let a = ProgressiveAssembler.new(2u64, 2u64, .Some(wrong))?; let _ = ProgressiveAssembler.push_chunk(mut a, [1u8, 2u8])?; let _ = ProgressiveAssembler.finish(move a)?; MediaErrorKind.HashMismatch } catch { e => e.kind }
+    assert e_hash is MediaErrorKind.HashMismatch
+    let e_zero = try { let _ = ProgressiveAssembler.new(2u64, 0u64, .None)?; MediaErrorKind.InvalidChunkSize } catch { e => e.kind }
+    assert e_zero is MediaErrorKind.InvalidChunkSize
+    let e_empty_total = try { let _ = ProgressiveAssembler.new(0u64, 2u64, .None)?; MediaErrorKind.Empty } catch { e => e.kind }
+    assert e_empty_total is MediaErrorKind.Empty
+    let e_split = try { let _ = split_chunks(data, 0u64)?; MediaErrorKind.InvalidChunkSize } catch { e => e.kind }
+    assert e_split is MediaErrorKind.InvalidChunkSize
+}
+
+test "media descriptor to/from waproto Message round-trips all four kinds" {
+    let kinds: Vec<MediaKind> = [MediaKind.Image, MediaKind.Video, MediaKind.Audio, MediaKind.Document]
+    for i in 0..kinds.len() {
+        let d = sample_desc(kinds[i])
+        assert validate_descriptor(d)
+        let msg = descriptor_to_message(d)?
+        let bytes = waproto.encode_message(msg)?
+        let decoded = waproto.decode_message(bytes)?
+        let back = descriptor_from_message(move decoded)?
+        assert back.kind == kinds[i]
+        assert back.mime == d.mime
+        assert back.filename == d.filename
+        assert back.caption == d.caption
+        assert back.file_size == d.file_size
+        assert back.encrypted_size == encrypted_size_for(d.file_size)
+        assert back.file_sha256 == d.file_sha256
+        assert back.file_enc_sha256 == d.file_enc_sha256
+        assert back.media_key == d.media_key
+        assert back.direct_path == d.direct_path
+        assert back.width == d.width && back.height == d.height
+        assert back.seconds == d.seconds && back.page_count == d.page_count
+        assert back.thumbnail.len() == d.thumbnail.len()
+        if d.kind is MediaKind.Image || d.kind is MediaKind.Video {
+            assert back.view_once == d.view_once
+        }
+    }
+    let empty_msg = waproto.default_message()
+    let e1 = try { let _ = descriptor_from_message(move empty_msg)?; MediaErrorKind.InvalidDescriptor } catch { e => e.kind }
+    assert e1 is MediaErrorKind.InvalidDescriptor
+    let bad = sample_desc(MediaKind.Image)
+    let mut_bad = bad
+    mut_bad.filename = "../evil.jpg"
+    let e2 = try { let _ = descriptor_to_message(mut_bad)?; MediaErrorKind.InvalidDescriptor } catch { e => e.kind }
+    assert e2 is MediaErrorKind.InvalidDescriptor
+    let mut_enc = bad
+    mut_enc.encrypted_size = 1u64
+    let e3 = try { let _ = descriptor_to_message(mut_enc)?; MediaErrorKind.InvalidDescriptor } catch { e => e.kind }
+    assert e3 is MediaErrorKind.InvalidDescriptor
+    // Multiple media types in one Message are rejected as ambiguous.
+    let msg = descriptor_to_message(sample_desc(MediaKind.Image))?
+    msg.video_message = .Some(waproto.default_video_message())
+    let e4 = try { let _ = descriptor_from_message(move msg)?; MediaErrorKind.InvalidDescriptor } catch { e => e.kind }
+    assert e4 is MediaErrorKind.InvalidDescriptor
+}
+
+priv fn expected_transfer_phase(s: TransferPhase, e: TransferEvent) -> Option<TransferPhase> {
+    match s {
+        TransferPhase.Queued => match e {
+            TransferEvent.Start => .Some(TransferPhase.Running),
+            TransferEvent.Cancel => .Some(TransferPhase.Cancelled),
+            _ => .None,
+        },
+        TransferPhase.Running => match e {
+            TransferEvent.Progress => .Some(TransferPhase.Running),
+            TransferEvent.Pause => .Some(TransferPhase.Paused),
+            TransferEvent.Complete => .Some(TransferPhase.Completed),
+            TransferEvent.Fail => .Some(TransferPhase.Failed),
+            TransferEvent.Cancel => .Some(TransferPhase.Cancelled),
+            _ => .None,
+        },
+        TransferPhase.Paused => match e {
+            TransferEvent.Resume => .Some(TransferPhase.Running),
+            TransferEvent.Cancel => .Some(TransferPhase.Cancelled),
+            _ => .None,
+        },
+        TransferPhase.Completed => match e {
+            TransferEvent.Evict => .Some(TransferPhase.Evicted),
+            TransferEvent.Reset => .Some(TransferPhase.Queued),
+            _ => .None,
+        },
+        TransferPhase.Failed => match e {
+            TransferEvent.Retry => .Some(TransferPhase.Queued),
+            TransferEvent.Cancel => .Some(TransferPhase.Cancelled),
+            TransferEvent.Reset => .Some(TransferPhase.Queued),
+            _ => .None,
+        },
+        TransferPhase.Cancelled => match e {
+            TransferEvent.Reset => .Some(TransferPhase.Queued),
+            _ => .None,
+        },
+        TransferPhase.Evicted => match e {
+            TransferEvent.Reset => .Some(TransferPhase.Queued),
+            _ => .None,
+        },
+    }
+}
+
+test "media transfer contract covers all 70 phase-event pairs against oracle" {
+    let phases = all_transfer_phases()
+    let events = all_transfer_events()
+    assert phases.len() == 7u64 && events.len() == 10u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_transfer_phase(st, ev)
+            match transfer_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 70u64
+    assert valid == 16u64 && invalid == 54u64
+    assert transfer_phase_label(TransferPhase.Paused) == "paused"
+    assert transfer_phase_step(TransferPhase.Paused, TransferEvent.Resume) is .Ok(TransferPhase.Running)
+}

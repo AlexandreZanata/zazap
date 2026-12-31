@@ -1,0 +1,11 @@
+/// Pure M8 media core: limits, MIME/signature validation, media-key AES-CBC/HMAC encryption,
+/// progressive chunk assembly, descriptor/proto mapping, thumbnails and transfer contract.
+Package {
+    name: "wamedia"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+        Dep { name: "waproto", source: .Path { path: "../waproto" } }
+    ]
+}

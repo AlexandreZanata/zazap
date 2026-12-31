@@ -1,0 +1,552 @@
+/// M8 pure media core: type/limits/validation, media-key crypto, progressive assembler and
+/// waproto media-message mapping (image/video/audio/document).
+namespace wamedia
+
+@derive(Copy, Eq, Show)
+pub enum MediaKind {
+    Image,
+    Video,
+    Audio,
+    Document,
+}
+
+@derive(Copy, Eq, Show)
+pub enum MediaInputSource {
+    FilePicker,
+    Drop,
+    Paste,
+    Camera,
+    VoiceNote,
+}
+
+@derive(Copy, Eq, Show)
+pub enum MediaErrorKind {
+    InvalidKind,
+    UnsupportedMime,
+    TooLarge,
+    Empty,
+    InvalidSignature,
+    InvalidThumbnail,
+    InvalidFilename,
+    InvalidKey,
+    InvalidCiphertext,
+    InvalidPadding,
+    MacMismatch,
+    HashMismatch,
+    InvalidChunkSize,
+    InvalidChunk,
+    Overflow,
+    Incomplete,
+    AlreadyComplete,
+    InvalidDescriptor,
+}
+
+@derive(Copy, Eq, Show)
+pub struct MediaError {
+    pub kind: MediaErrorKind,
+}
+
+pub fn media_error(kind: MediaErrorKind) -> MediaError {
+    MediaError { kind }
+}
+
+pub const IMAGE_MAX_BYTES: u64 = 16_777_216u64
+pub const VIDEO_MAX_BYTES: u64 = 67_108_864u64
+pub const AUDIO_MAX_BYTES: u64 = 16_777_216u64
+pub const DOCUMENT_MAX_BYTES: u64 = 2_147_483_648u64
+pub const MAX_THUMBNAIL_BYTES: u64 = 65_536u64
+pub const MAX_FILENAME_BYTES: u64 = 255u64
+pub const MAX_CAPTION_BYTES: u64 = 1024u64
+pub const MEDIA_KEY_LEN: u64 = 32u64
+pub const MEDIA_MAC_BYTES: u64 = 10u64
+
+@derive(Eq, Show)
+pub struct MediaKeys {
+    pub iv: [u8; 16],
+    pub cipher_key: [u8; 32],
+    pub mac_key: [u8; 32],
+}
+
+@derive(Eq, Show)
+pub struct EncryptedMedia {
+    pub ciphertext: Vec<u8>,
+    pub encrypted_size: u64,
+    pub file_sha256: [u8; 32],
+    pub file_enc_sha256: [u8; 32],
+}
+
+@derive(Eq, Show)
+pub struct MediaDescriptor {
+    pub kind: MediaKind,
+    pub mime: str,
+    pub filename: str,
+    pub caption: str,
+    pub file_size: u64,
+    pub encrypted_size: u64,
+    pub file_sha256: [u8; 32],
+    pub file_enc_sha256: [u8; 32],
+    pub media_key: [u8; 32],
+    pub direct_path: str,
+    pub thumbnail: Vec<u8>,
+    pub progressive: bool,
+    pub width: u32,
+    pub height: u32,
+    pub seconds: u32,
+    pub page_count: u32,
+    pub view_once: bool,
+}
+
+pub fn media_kind_label(kind: MediaKind) -> str {
+    match kind {
+        MediaKind.Image => "image",
+        MediaKind.Video => "video",
+        MediaKind.Audio => "audio",
+        MediaKind.Document => "document",
+    }
+}
+
+pub fn media_kind_from_label(label: str) -> Option<MediaKind> {
+    if label == "image" { return .Some(MediaKind.Image) }
+    if label == "video" { return .Some(MediaKind.Video) }
+    if label == "audio" { return .Some(MediaKind.Audio) }
+    if label == "document" { return .Some(MediaKind.Document) }
+    .None
+}
+
+pub fn input_source_label(source: MediaInputSource) -> str {
+    match source {
+        MediaInputSource.FilePicker => "file-picker",
+        MediaInputSource.Drop => "drop",
+        MediaInputSource.Paste => "paste",
+        MediaInputSource.Camera => "camera",
+        MediaInputSource.VoiceNote => "voice-note",
+    }
+}
+
+pub fn max_bytes_for(kind: MediaKind) -> u64 {
+    match kind {
+        MediaKind.Image => IMAGE_MAX_BYTES,
+        MediaKind.Video => VIDEO_MAX_BYTES,
+        MediaKind.Audio => AUDIO_MAX_BYTES,
+        MediaKind.Document => DOCUMENT_MAX_BYTES,
+    }
+}
+
+fn bytes_eq_view(data: [u8], at: u64, want: [u8]) -> bool {
+    if at > data.len() || want.len() > data.len() - at { return false }
+    for i in 0..want.len() {
+        if data[at + i] != want[i] { return false }
+    }
+    true
+}
+
+fn mime_allowed_image(mime: str) -> bool {
+    mime == "image/jpeg" || mime == "image/png" || mime == "image/webp"
+}
+
+fn mime_allowed_video(mime: str) -> bool {
+    mime == "video/mp4" || mime == "video/3gpp" || mime == "video/quicktime"
+}
+
+fn mime_allowed_audio(mime: str) -> bool {
+    mime == "audio/ogg" || mime == "audio/mpeg" || mime == "audio/mp4" || mime == "audio/aac"
+}
+
+fn mime_blocked_document(mime: str) -> bool {
+    mime == "application/x-msdownload" || mime == "application/x-executable" || mime == "application/x-sh"
+        || mime == "text/html" || mime == "application/javascript" || mime == "text/javascript"
+}
+
+pub fn mime_allowed(kind: MediaKind, mime: str) -> bool {
+    if mime.is_empty() || mime.len() > 128u64 || !mime.contains("/") { return false }
+    match kind {
+        MediaKind.Image => mime_allowed_image(mime),
+        MediaKind.Video => mime_allowed_video(mime),
+        MediaKind.Audio => mime_allowed_audio(mime),
+        MediaKind.Document => !mime_blocked_document(mime),
+    }
+}
+
+pub fn magic_matches(kind: MediaKind, mime: str, data: [u8]) -> bool {
+    if data.len() == 0u64 { return false }
+    match kind {
+        MediaKind.Document => true,
+        MediaKind.Image => {
+            if mime == "image/jpeg" {
+                return data.len() >= 3u64 && data[0] == 0xffu8 && data[1] == 0xd8u8 && data[2] == 0xffu8
+            }
+            if mime == "image/png" {
+                return bytes_eq_view(data, 0u64, b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a")
+            }
+            if mime == "image/webp" {
+                return bytes_eq_view(data, 0u64, b"RIFF") && bytes_eq_view(data, 8u64, b"WEBP")
+            }
+            false
+        }
+        MediaKind.Video => data.len() >= 12u64 && bytes_eq_view(data, 4u64, b"ftyp"),
+        MediaKind.Audio => {
+            if mime == "audio/ogg" { return bytes_eq_view(data, 0u64, b"OggS") }
+            if mime == "audio/mpeg" {
+                if bytes_eq_view(data, 0u64, b"ID3") { return true }
+                return data.len() >= 2u64 && data[0] == 0xffu8 && (data[1] & 0xe0u8) == 0xe0u8
+            }
+            if mime == "audio/mp4" { return data.len() >= 12u64 && bytes_eq_view(data, 4u64, b"ftyp") }
+            if mime == "audio/aac" {
+                return data.len() >= 2u64 && data[0] == 0xffu8 && (data[1] & 0xf0u8) == 0xf0u8
+            }
+            false
+        }
+    }
+}
+
+pub fn valid_filename(filename: str) -> bool {
+    if filename.len() == 0u64 || filename.len() > MAX_FILENAME_BYTES { return false }
+    if filename == "." || filename == ".." { return false }
+    for b in std.bytes.of_str(filename) {
+        if b < 32u8 || b == 47u8 || b == 92u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+pub fn valid_thumbnail(thumb: [u8]) -> bool {
+    if thumb.len() == 0u64 { return true }
+    if thumb.len() > MAX_THUMBNAIL_BYTES { return false }
+    thumb.len() >= 3u64 && thumb[0] == 0xffu8 && thumb[1] == 0xd8u8 && thumb[2] == 0xffu8
+}
+
+pub fn validate_media_meta(kind: MediaKind, mime: str, filename: str, size: u64, thumb: [u8]) -> bool {
+    if !mime_allowed(kind, mime) { return false }
+    if !valid_filename(filename) { return false }
+    if size == 0u64 || size > max_bytes_for(kind) { return false }
+    valid_thumbnail(thumb)
+}
+
+pub fn validate_media_payload(kind: MediaKind, mime: str, filename: str, data: [u8], thumb: [u8]) -> bool {
+    if !validate_media_meta(kind, mime, filename, data.len(), thumb) { return false }
+    magic_matches(kind, mime, data)
+}
+
+pub fn encrypted_size_for(file_size: u64) -> u64 {
+    ((file_size / 16u64) + 1u64) * 16u64 + MEDIA_MAC_BYTES
+}
+
+pub fn validate_descriptor(d: MediaDescriptor) -> bool {
+    if !validate_media_meta(d.kind, d.mime, d.filename, d.file_size, d.thumbnail) { return false }
+    if d.encrypted_size != encrypted_size_for(d.file_size) || d.caption.len() > MAX_CAPTION_BYTES { return false }
+    if d.direct_path.is_empty() || d.direct_path.len() > 1024u64 { return false }
+    true
+}
+
+fn wm_copy32(src: [u8]) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = src[i] }
+    out
+}
+
+fn wm_copy16(src: [u8]) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = src[i] }
+    out
+}
+
+pub fn media_id_from_enc_sha256(sha: [u8; 32]) -> str {
+    std.enc.hex_str(sha)
+}
+
+/// Derive iv/cipherKey/macKey from a 32-byte media key using HKDF-SHA256("WhatsApp Media Keys").
+pub fn derive_media_keys(media_key: [u8; 32]) -> MediaKeys fails { MediaError } {
+    let okm = try {
+        wacrypto.hkdf_sha256([], media_key, b"WhatsApp Media Keys", 80u64)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail MediaError { kind: MediaErrorKind.InvalidKey } }
+    }
+    MediaKeys {
+        iv: wm_copy16(okm[0..16]),
+        cipher_key: wm_copy32(okm[16..48]),
+        mac_key: wm_copy32(okm[48..80]),
+    }
+}
+
+fn media_mac(mac_key: [u8; 32], iv: [u8; 16], ct: [u8]) -> [u8; 32] {
+    let input: Vec<u8> = []
+    for b in iv { input.push(b) }
+    input.push_bytes(ct)
+    std.crypto.hmac_sha256(mac_key, input)
+}
+
+pub fn encrypt_media(data: [u8], media_key: [u8; 32]) -> EncryptedMedia fails { MediaError } {
+    if data.len() == 0u64 { fail MediaError { kind: MediaErrorKind.Empty } }
+    let keys = derive_media_keys(media_key)?
+    let ct = try {
+        wacrypto.aes256_cbc_encrypt(keys.cipher_key, keys.iv, data)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail MediaError { kind: MediaErrorKind.InvalidCiphertext } }
+    }
+    let tag = media_mac(keys.mac_key, keys.iv, ct)
+    let out: Vec<u8> = []
+    out.push_bytes(ct)
+    for i in 0..MEDIA_MAC_BYTES { out.push(tag[i]) }
+    let size = out.len()
+    let fsha = std.crypto.sha256(data)
+    let esha = std.crypto.sha256(out)
+    EncryptedMedia { ciphertext: out, encrypted_size: size, file_sha256: fsha, file_enc_sha256: esha }
+}
+
+pub fn decrypt_media(encrypted: [u8], media_key: [u8; 32], expected_sha256: Option<[u8; 32]>) -> Vec<u8> fails { MediaError } {
+    if encrypted.len() < MEDIA_MAC_BYTES + 16u64 { fail MediaError { kind: MediaErrorKind.InvalidCiphertext } }
+    let ct_len = encrypted.len() - MEDIA_MAC_BYTES
+    if ct_len % 16u64 != 0u64 { fail MediaError { kind: MediaErrorKind.InvalidCiphertext } }
+    let keys = derive_media_keys(media_key)?
+    let ct = encrypted[0..ct_len]
+    let received_tag = encrypted[ct_len..encrypted.len()]
+    let expected_tag = media_mac(keys.mac_key, keys.iv, ct)
+    let tag_ok = true
+    for i in 0..MEDIA_MAC_BYTES {
+        let a = expected_tag[i]
+        let b = received_tag[i]
+        if a != b { tag_ok = false }
+    }
+    if !tag_ok { fail MediaError { kind: MediaErrorKind.MacMismatch } }
+    let plain = try {
+        wacrypto.aes256_cbc_decrypt(keys.cipher_key, keys.iv, ct)?
+    } catch {
+        wacrypto.CryptoError { kind } => {
+            fail MediaError { kind: if kind is wacrypto.CryptoErrorKind.InvalidPadding { MediaErrorKind.InvalidPadding } else { MediaErrorKind.InvalidCiphertext } }
+        }
+    }
+    match expected_sha256 {
+        .Some(want) => {
+            if std.crypto.sha256(plain) != want { fail MediaError { kind: MediaErrorKind.HashMismatch } }
+        }
+        .None => {}
+    }
+    plain
+}
+
+pub struct ProgressiveAssembler {
+    pub total_size: u64,
+    pub chunk_size: u64,
+    pub received: Vec<u8>,
+    pub expected_sha256: Option<[u8; 32]>,
+    pub chunks: u32,
+    pub complete: bool,
+}
+
+pub fn ProgressiveAssembler.new(total_size: u64, chunk_size: u64, expected_sha256: Option<[u8; 32]>) -> ProgressiveAssembler fails { MediaError } {
+    if chunk_size == 0u64 { fail MediaError { kind: MediaErrorKind.InvalidChunkSize } }
+    if total_size == 0u64 { fail MediaError { kind: MediaErrorKind.Empty } }
+    let data: Vec<u8> = []
+    ProgressiveAssembler { total_size, chunk_size, received: data, expected_sha256, chunks: 0u32, complete: false }
+}
+
+/// Append one progressive chunk; rejects wrong-sized/overflow/empty chunks and post-completion writes.
+pub fn ProgressiveAssembler.push_chunk(mut a: ProgressiveAssembler, chunk: [u8]) -> bool fails { MediaError } {
+    if a.complete { fail MediaError { kind: MediaErrorKind.AlreadyComplete } }
+    if chunk.len() == 0u64 || chunk.len() > a.chunk_size { fail MediaError { kind: MediaErrorKind.InvalidChunk } }
+    if chunk.len() > a.total_size - a.received.len() { fail MediaError { kind: MediaErrorKind.Overflow } }
+    a.received.push_bytes(chunk)
+    a.chunks += 1u32
+    if a.received.len() == a.total_size {
+        a.complete = true
+        return true
+    }
+    false
+}
+
+pub fn ProgressiveAssembler.finish(move a: ProgressiveAssembler) -> Vec<u8> fails { MediaError } {
+    if !a.complete || a.received.len() != a.total_size { fail MediaError { kind: MediaErrorKind.Incomplete } }
+    match a.expected_sha256 {
+        .Some(want) => {
+            if std.crypto.sha256(a.received) != want { fail MediaError { kind: MediaErrorKind.HashMismatch } }
+        }
+        .None => {}
+    }
+    a.received
+}
+
+pub fn split_chunks(data: [u8], chunk_size: u64) -> Vec<Vec<u8>> fails { MediaError } {
+    if chunk_size == 0u64 { fail MediaError { kind: MediaErrorKind.InvalidChunkSize } }
+    let out: Vec<Vec<u8>> = []
+    let off = 0u64
+    while off < data.len() {
+        let end = if off + chunk_size > data.len() { data.len() } else { off + chunk_size }
+        let part: Vec<u8> = []
+        part.push_bytes(data[off..end])
+        out.push(part)
+        off = end
+    }
+    out
+}
+
+fn vec32(a: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in a { out.push(b) }
+    out
+}
+
+fn audio_default_filename(mime: str) -> str {
+    if mime == "audio/ogg" { return "audio.ogg" }
+    if mime == "audio/mpeg" { return "audio.mp3" }
+    if mime == "audio/mp4" { return "audio.m4a" }
+    if mime == "audio/aac" { return "audio.aac" }
+    "audio.bin"
+}
+
+/// Build a waproto Message envelope carrying the typed media message for this descriptor.
+pub fn descriptor_to_message(d: MediaDescriptor) -> waproto.Message fails { MediaError } {
+    if !validate_descriptor(d) { fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+    let msg = waproto.default_message()
+    if d.kind is MediaKind.Image {
+        let im = waproto.default_image_message()
+        im.url = .Some(d.direct_path.clone())
+        im.mimetype = .Some(d.mime.clone())
+        im.caption = .Some(d.caption.clone())
+        im.file_sha256 = .Some(vec32(d.file_sha256))
+        im.file_length = .Some(d.file_size)
+        im.height = .Some(d.height)
+        im.width = .Some(d.width)
+        im.media_key = .Some(vec32(d.media_key))
+        im.file_enc_sha256 = .Some(vec32(d.file_enc_sha256))
+        im.direct_path = .Some(d.direct_path.clone())
+        im.media_key_timestamp = .Some(0u64)
+        if d.thumbnail.len() > 0u64 { im.jpeg_thumbnail = .Some(d.thumbnail.clone()) }
+        im.view_once = .Some(d.view_once)
+        msg.image_message = .Some(im)
+    } else if d.kind is MediaKind.Video {
+        let vm = waproto.default_video_message()
+        vm.url = .Some(d.direct_path.clone())
+        vm.mimetype = .Some(d.mime.clone())
+        vm.file_sha256 = .Some(vec32(d.file_sha256))
+        vm.file_length = .Some(d.file_size)
+        vm.seconds = .Some(d.seconds)
+        vm.media_key = .Some(vec32(d.media_key))
+        vm.caption = .Some(d.caption.clone())
+        vm.height = .Some(d.height)
+        vm.width = .Some(d.width)
+        vm.file_enc_sha256 = .Some(vec32(d.file_enc_sha256))
+        vm.direct_path = .Some(d.direct_path.clone())
+        vm.media_key_timestamp = .Some(0u64)
+        if d.thumbnail.len() > 0u64 { vm.jpeg_thumbnail = .Some(d.thumbnail.clone()) }
+        vm.view_once = .Some(d.view_once)
+        msg.video_message = .Some(vm)
+    } else if d.kind is MediaKind.Audio {
+        let am = waproto.default_audio_message()
+        am.url = .Some(d.direct_path.clone())
+        am.mimetype = .Some(d.mime.clone())
+        am.file_sha256 = .Some(vec32(d.file_sha256))
+        am.file_length = .Some(d.file_size)
+        am.seconds = .Some(d.seconds)
+        am.ptt = .Some(d.mime == "audio/ogg")
+        am.media_key = .Some(vec32(d.media_key))
+        am.file_enc_sha256 = .Some(vec32(d.file_enc_sha256))
+        am.direct_path = .Some(d.direct_path.clone())
+        am.media_key_timestamp = .Some(0u64)
+        msg.audio_message = .Some(am)
+    } else {
+        let dm = waproto.default_document_message()
+        dm.url = .Some(d.direct_path.clone())
+        dm.mimetype = .Some(d.mime.clone())
+        dm.title = .Some(d.caption.clone())
+        dm.file_sha256 = .Some(vec32(d.file_sha256))
+        dm.file_length = .Some(d.file_size)
+        dm.page_count = .Some(d.page_count)
+        dm.media_key = .Some(vec32(d.media_key))
+        dm.file_name = .Some(d.filename.clone())
+        dm.file_enc_sha256 = .Some(vec32(d.file_enc_sha256))
+        dm.direct_path = .Some(d.direct_path.clone())
+        dm.media_key_timestamp = .Some(0u64)
+        if d.thumbnail.len() > 0u64 { dm.jpeg_thumbnail = .Some(d.thumbnail.clone()) }
+        msg.document_message = .Some(dm)
+    }
+    msg
+}
+
+fn arr32_from_vec(v: Vec<u8>) -> Option<[u8; 32]> {
+    if v.len() != 32u64 { return .None }
+    .Some(wm_copy32(v))
+}
+
+fn sha_from_opt(v: Option<Vec<u8>>) -> [u8; 32] fails { MediaError } {
+    match v {
+        .Some(b) => match arr32_from_vec(b) { .Some(a) => a, .None => fail MediaError { kind: MediaErrorKind.InvalidDescriptor } },
+        .None => { fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+    }
+}
+
+fn required_str(move v: Option<str>) -> str fails { MediaError } {
+    match v { .Some(x) => x, .None => fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+}
+
+fn from_image(move mm: waproto.ImageMessage) -> MediaDescriptor fails { MediaError } {
+    let thumb: Vec<u8> = match mm.jpeg_thumbnail { .Some(v) => v, .None => [] }
+    MediaDescriptor {
+        kind: MediaKind.Image, mime: required_str(move mm.mimetype)?, filename: "image.bin", caption: mm.caption ?? "",
+        file_size: mm.file_length ?? 0u64, encrypted_size: encrypted_size_for(mm.file_length ?? 0u64),
+        file_sha256: sha_from_opt(mm.file_sha256)?, file_enc_sha256: sha_from_opt(mm.file_enc_sha256)?,
+        media_key: sha_from_opt(mm.media_key)?, direct_path: mm.direct_path ?? (mm.url ?? ""), thumbnail: thumb,
+        progressive: false, width: mm.width ?? 0u32, height: mm.height ?? 0u32, seconds: 0u32,
+        page_count: 0u32, view_once: mm.view_once ?? false,
+    }
+}
+
+fn from_video(move mm: waproto.VideoMessage) -> MediaDescriptor fails { MediaError } {
+    let thumb: Vec<u8> = match mm.jpeg_thumbnail { .Some(v) => v, .None => [] }
+    MediaDescriptor {
+        kind: MediaKind.Video, mime: required_str(move mm.mimetype)?, filename: "video.bin", caption: mm.caption ?? "",
+        file_size: mm.file_length ?? 0u64, encrypted_size: encrypted_size_for(mm.file_length ?? 0u64),
+        file_sha256: sha_from_opt(mm.file_sha256)?, file_enc_sha256: sha_from_opt(mm.file_enc_sha256)?,
+        media_key: sha_from_opt(mm.media_key)?, direct_path: mm.direct_path ?? (mm.url ?? ""), thumbnail: thumb,
+        progressive: false, width: mm.width ?? 0u32, height: mm.height ?? 0u32, seconds: mm.seconds ?? 0u32,
+        page_count: 0u32, view_once: mm.view_once ?? false,
+    }
+}
+
+fn from_audio(move mm: waproto.AudioMessage) -> MediaDescriptor fails { MediaError } {
+    let mime = required_str(move mm.mimetype)?
+    MediaDescriptor {
+        kind: MediaKind.Audio, mime: mime.clone(), filename: audio_default_filename(mime), caption: "",
+        file_size: mm.file_length ?? 0u64, encrypted_size: encrypted_size_for(mm.file_length ?? 0u64),
+        file_sha256: sha_from_opt(mm.file_sha256)?, file_enc_sha256: sha_from_opt(mm.file_enc_sha256)?,
+        media_key: sha_from_opt(mm.media_key)?, direct_path: mm.direct_path ?? (mm.url ?? ""), thumbnail: [],
+        progressive: false, width: 0u32, height: 0u32, seconds: mm.seconds ?? 0u32,
+        page_count: 0u32, view_once: false,
+    }
+}
+
+fn from_document(move mm: waproto.DocumentMessage) -> MediaDescriptor fails { MediaError } {
+    let thumb: Vec<u8> = match mm.jpeg_thumbnail { .Some(v) => v, .None => [] }
+    MediaDescriptor {
+        kind: MediaKind.Document, mime: required_str(move mm.mimetype)?,
+        filename: mm.file_name ?? "document.bin", caption: mm.title ?? "",
+        file_size: mm.file_length ?? 0u64, encrypted_size: encrypted_size_for(mm.file_length ?? 0u64),
+        file_sha256: sha_from_opt(mm.file_sha256)?, file_enc_sha256: sha_from_opt(mm.file_enc_sha256)?,
+        media_key: sha_from_opt(mm.media_key)?, direct_path: mm.direct_path ?? (mm.url ?? ""), thumbnail: thumb,
+        progressive: false, width: 0u32, height: 0u32, seconds: 0u32,
+        page_count: mm.page_count ?? 0u32, view_once: false,
+    }
+}
+
+/// Extract a MediaDescriptor from whichever typed media message is present (exactly one).
+pub fn descriptor_from_message(move m: waproto.Message) -> MediaDescriptor fails { MediaError } {
+    let count = 0u32
+    if m.image_message is .Some(_) { count += 1u32 }
+    if m.video_message is .Some(_) { count += 1u32 }
+    if m.audio_message is .Some(_) { count += 1u32 }
+    if m.document_message is .Some(_) { count += 1u32 }
+    if count != 1u32 { fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+    let desc = if m.image_message is .Some(_) {
+        let mm = match m.image_message { .Some(x) => x, .None => fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+        from_image(move mm)?
+    } else if m.video_message is .Some(_) {
+        let mm = match m.video_message { .Some(x) => x, .None => fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+        from_video(move mm)?
+    } else if m.audio_message is .Some(_) {
+        let mm = match m.audio_message { .Some(x) => x, .None => fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+        from_audio(move mm)?
+    } else {
+        let mm = match m.document_message { .Some(x) => x, .None => fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+        from_document(move mm)?
+    }
+    if !validate_descriptor(desc) { fail MediaError { kind: MediaErrorKind.InvalidDescriptor } }
+    desc
+}

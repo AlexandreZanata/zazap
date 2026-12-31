@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v4, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v5, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 4u32
+        assert Store.schema_version(mut mut_v1)? == 5u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 
@@ -166,7 +166,7 @@ test "M7 store CRUD: groups/members, sender keys, app state, chats and history s
         let path = std.path.join(td.path(), "m7.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 4u32
+        assert Store.schema_version(mut store)? == 5u32
         Store.upsert_group(mut store, GroupRecord {
             jid: "120363000000000001@g.us",
             subject: "Grupo Teste",
@@ -242,5 +242,60 @@ test "M7 store CRUD: groups/members, sender keys, app state, chats and history s
         assert Store.list_app_state(mut store)?.len() == 0u64
         assert Store.list_chats(mut store)?.len() == 0u64
         assert Store.list_history_sync(mut store)?.len() == 0u64
+    }
+}
+
+test "M8 store media records: CRUD, status updates, list ordering and wipe" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_m8_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "m8.db")
+        let store = Store.open(path)?
+        defer Store.close(move store)
+        assert Store.schema_version(mut store)? == 5u32
+        let rec = MediaRecord {
+            id: "abc123", chat: "chat1", kind: "image", mime: "image/jpeg", filename: "foto.jpg",
+            caption: "oi", file_size: 100u64, encrypted_size: 138u64,
+            file_sha256: [1u8, 2u8], file_enc_sha256: [3u8, 4u8], media_key: [5u8, 6u8],
+            direct_path: "/mmedia/abc123", thumbnail: [7u8, 8u8], progressive: true, view_once: false,
+            width: 640u32, height: 480u32, seconds: 0u32, page_count: 0u32,
+            status: "ready", attempts: 0u32, error: "", created_at: 10i64, updated_at: 10i64,
+            last_accessed: 10i64, cache_enc: "abc123.enc", cache_plain: "",
+        }
+        Store.upsert_media(mut store, rec)?
+        let loaded = match Store.load_media(mut store, "abc123")? {
+            .Some(r) => r,
+            .None => { assert false; rec }
+        }
+        assert loaded.chat == "chat1" && loaded.kind == "image" && loaded.file_size == 100u64
+        assert loaded.progressive && !loaded.view_once && loaded.thumbnail.len() == 2u64
+        assert loaded.cache_enc == "abc123.enc"
+        assert Store.count_media(mut store)? == 1u64
+        assert Store.list_media(mut store)?.len() == 1u64
+        Store.update_media(mut store, MediaUpdate {
+            id: "abc123", status: "uploaded", error: "", attempts: 1u32,
+            updated_at: 20i64, last_accessed: 20i64, cache_enc: "abc123.enc", cache_plain: "",
+        })?
+        match Store.load_media(mut store, "abc123")? {
+            .Some(r) => assert r.status == "uploaded" && r.attempts == 1u32 && r.updated_at == 20i64,
+            .None => assert false,
+        }
+        let rec2 = MediaRecord {
+            id: "def456", chat: "chat2", kind: "audio", mime: "audio/ogg", filename: "voice.ogg",
+            caption: "", file_size: 50u64, encrypted_size: 74u64,
+            file_sha256: [9u8], file_enc_sha256: [10u8], media_key: [11u8],
+            direct_path: "/mmedia/def456", thumbnail: [], progressive: false, view_once: false,
+            width: 0u32, height: 0u32, seconds: 5u32, page_count: 0u32,
+            status: "downloaded", attempts: 2u32, error: "", created_at: 5i64, updated_at: 5i64,
+            last_accessed: 5i64, cache_enc: "", cache_plain: "def456.bin",
+        }
+        Store.upsert_media(mut store, rec2)?
+        let list = Store.list_media(mut store)?
+        assert list.len() == 2u64 && list[0u64].id == "def456"
+        assert Store.delete_media(mut store, "abc123")?
+        assert !Store.delete_media(mut store, "missing")?
+        assert Store.count_media(mut store)? == 1u64
+        Store.wipe_account(mut store)?
+        assert Store.count_media(mut store)? == 0u64
     }
 }
