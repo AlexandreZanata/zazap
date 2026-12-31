@@ -1,4 +1,4 @@
-# Zazap beta 0.1 release notes (`0.1.001-12-30-2026`)
+# Zazap beta 0.1 release notes (`0.1.002-12-30-2026`)
 
 Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy are in
 [`docs/VERSIONING.md`](VERSIONING.md).
@@ -16,7 +16,7 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
 - M5: `watransport` (mock transport, bounded reconnect backoff, transport contract, live WebSocket/TLS
   adapter via `http.WsConn` + pure-Blood TLS) and `waclient` pairing/login core (deterministic device
   credentials, QR URL, pair code, contract, mock Noise+WABinary pairing with store persistence, status/logout).
-- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `status`, `logout`; version `0.1.001-12-30-2026`.
+- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `status`, `logout`; version `0.1.002-12-30-2026`.
 
 ## Verification performed (Linux)
 
