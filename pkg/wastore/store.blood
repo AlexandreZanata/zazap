@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 5u32
+pub const SCHEMA_VERSION: u32 = 6u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -96,6 +96,98 @@ pub struct ChatRecord {
     pub name: str,
     pub last_ts: i64,
     pub unread: u32,
+}
+
+pub struct StatusPost {
+    pub id: str,
+    pub owner_jid: str,
+    pub kind: str,
+    pub text: str,
+    pub media_id: str,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub audience: str,
+    pub muted: bool,
+    pub kept: bool,
+    pub deleted: bool,
+}
+
+pub struct StatusView {
+    pub status_id: str,
+    pub viewer_jid: str,
+    pub viewed_at: i64,
+    pub reaction: str,
+    pub reply_text: str,
+}
+
+pub struct StatusFlagsUpdate {
+    pub id: str,
+    pub audience: str,
+    pub muted: bool,
+    pub kept: bool,
+    pub deleted: bool,
+    pub expires_at: i64,
+}
+
+pub struct ChannelRecord {
+    pub jid: str,
+    pub name: str,
+    pub description: str,
+    pub verified: bool,
+    pub followers: u64,
+    pub following: bool,
+    pub muted: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub struct ChannelFlagsUpdate {
+    pub jid: str,
+    pub followers: u64,
+    pub following: bool,
+    pub muted: bool,
+    pub updated_at: i64,
+}
+
+pub struct ChannelUpdateRecord {
+    pub id: str,
+    pub channel_jid: str,
+    pub text: str,
+    pub media_id: str,
+    pub created_at: i64,
+    pub deleted: bool,
+}
+
+pub struct ChannelReactionRecord {
+    pub update_id: str,
+    pub actor_jid: str,
+    pub emoji: str,
+    pub updated_at: i64,
+}
+
+pub struct CommunityRecord {
+    pub jid: str,
+    pub name: str,
+    pub description: str,
+    pub announcement_group_jid: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub struct CommunityMemberRecord {
+    pub community_jid: str,
+    pub member_jid: str,
+    pub role: str,
+}
+
+pub struct ViewEventRecord {
+    pub id: u64,
+    pub target_kind: str,
+    pub target_id: str,
+    pub viewer_jid: str,
+    pub event_kind: str,
+    pub payload: str,
+    pub created_at: i64,
 }
 
 pub struct MediaRecord {
@@ -294,6 +386,9 @@ fn migration_sql(version: u32) -> str {
     }
     if version == 5u32 {
         return "CREATE TABLE media(id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, filename TEXT NOT NULL, caption TEXT NOT NULL, file_size INTEGER NOT NULL, encrypted_size INTEGER NOT NULL, file_sha256 BLOB NOT NULL, file_enc_sha256 BLOB NOT NULL, media_key BLOB NOT NULL, direct_path TEXT NOT NULL, thumbnail BLOB NOT NULL, progressive INTEGER NOT NULL DEFAULT 0, view_once INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_accessed INTEGER NOT NULL, cache_enc TEXT NOT NULL DEFAULT '', cache_plain TEXT NOT NULL DEFAULT ''); CREATE INDEX media_status ON media(status); CREATE INDEX media_last_accessed ON media(last_accessed); CREATE INDEX media_chat ON media(chat);"
+    }
+    if version == 6u32 {
+        return "CREATE TABLE status_posts(id TEXT PRIMARY KEY, owner_jid TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, media_id TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, audience TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, kept INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0); CREATE TABLE status_views(status_id TEXT NOT NULL, viewer_jid TEXT NOT NULL, viewed_at INTEGER NOT NULL, reaction TEXT NOT NULL DEFAULT '', reply_text TEXT NOT NULL DEFAULT '', PRIMARY KEY(status_id, viewer_jid)); CREATE TABLE channels(jid TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 0, followers INTEGER NOT NULL DEFAULT 0, following INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE channel_updates(id TEXT PRIMARY KEY, channel_jid TEXT NOT NULL, text TEXT NOT NULL, media_id TEXT NOT NULL, created_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0); CREATE TABLE channel_reactions(update_id TEXT NOT NULL, actor_jid TEXT NOT NULL, emoji TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(update_id, actor_jid)); CREATE TABLE communities(jid TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, announcement_group_jid TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE community_members(community_jid TEXT NOT NULL, member_jid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(community_jid, member_jid)); CREATE TABLE community_subgroups(community_jid TEXT NOT NULL, group_jid TEXT NOT NULL, PRIMARY KEY(community_jid, group_jid)); CREATE TABLE view_events(id INTEGER PRIMARY KEY AUTOINCREMENT, target_kind TEXT NOT NULL, target_id TEXT NOT NULL, viewer_jid TEXT NOT NULL, event_kind TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(target_kind, target_id, viewer_jid, event_kind)); CREATE INDEX status_posts_owner ON status_posts(owner_jid, created_at); CREATE INDEX status_views_status ON status_views(status_id); CREATE INDEX channel_updates_channel ON channel_updates(channel_jid, created_at); CREATE INDEX community_members_community ON community_members(community_jid); CREATE INDEX view_events_target ON view_events(target_kind, target_id);"
     }
     ""
 }
@@ -592,6 +687,15 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
     let _ = exec_params(mut s.db, "DELETE FROM chats", [])?
     let _ = exec_params(mut s.db, "DELETE FROM history_sync", [])?
     let _ = exec_params(mut s.db, "DELETE FROM media", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM status_views", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM status_posts", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM channel_reactions", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM channel_updates", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM channels", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM community_subgroups", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM community_members", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM communities", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM view_events", [])?
     try {
         let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
     } catch {
@@ -955,6 +1059,315 @@ pub fn Store.delete_media(mut s: Store, id: str) -> bool needs { std.sys.Fs } fa
 
 pub fn Store.count_media(mut s: Store) -> u64 needs { std.sys.Fs } fails { StoreError } {
     let rs = query_params(mut s.db, "SELECT COUNT(*) FROM media", [])?
+    if rs.len() == 0u64 { return 0u64 }
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+// ---------------------------------------------------------------------------
+// M9: statuses, channels/newsletters, communities and view events
+// ---------------------------------------------------------------------------
+
+fn status_from_row(rs: bsqlite.RowSet, i: u64) -> StatusPost fails { StoreError } {
+    StatusPost {
+        id: cell_text(rs, i, 0u64)?,
+        owner_jid: cell_text(rs, i, 1u64)?,
+        kind: cell_text(rs, i, 2u64)?,
+        text: cell_text(rs, i, 3u64)?,
+        media_id: cell_text(rs, i, 4u64)?,
+        created_at: cell_i64(rs, i, 5u64)?,
+        expires_at: cell_i64(rs, i, 6u64)?,
+        audience: cell_text(rs, i, 7u64)?,
+        muted: cell_i64(rs, i, 8u64)? != 0i64,
+        kept: cell_i64(rs, i, 9u64)? != 0i64,
+        deleted: cell_i64(rs, i, 10u64)? != 0i64,
+    }
+}
+
+pub fn Store.upsert_status(mut s: Store, st: StatusPost) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO status_posts(id, owner_jid, kind, text, media_id, created_at, expires_at, audience, muted, kept, deleted) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(st.id), bsqlite.OwnedVal.text(st.owner_jid), bsqlite.OwnedVal.text(st.kind),
+        bsqlite.OwnedVal.text(st.text), bsqlite.OwnedVal.text(st.media_id), bsqlite.OwnedVal.Int(st.created_at),
+        bsqlite.OwnedVal.Int(st.expires_at), bsqlite.OwnedVal.text(st.audience),
+        bsqlite.OwnedVal.Int(if st.muted { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(if st.kept { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if st.deleted { 1i64 } else { 0i64 }),
+    ])?
+}
+
+pub fn Store.load_status(mut s: Store, id: str) -> Option<StatusPost> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, owner_jid, kind, text, media_id, created_at, expires_at, audience, muted, kept, deleted FROM status_posts WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(status_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_statuses(mut s: Store) -> Vec<StatusPost> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, owner_jid, kind, text, media_id, created_at, expires_at, audience, muted, kept, deleted FROM status_posts ORDER BY created_at, id", [])?
+    let out: Vec<StatusPost> = []
+    for i in 0..rs.len() { out.push(status_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.update_status_flags(mut s: Store, u: StatusFlagsUpdate) needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE status_posts SET audience = ?, muted = ?, kept = ?, deleted = ?, expires_at = ? WHERE id = ?", [
+        bsqlite.OwnedVal.text(u.audience), bsqlite.OwnedVal.Int(if u.muted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.kept { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.deleted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(u.expires_at), bsqlite.OwnedVal.text(u.id),
+    ])?
+    if changed == 0i64 { fail StoreError { kind: StoreErrorKind.NotFound } }
+}
+
+pub fn Store.upsert_status_view(mut s: Store, v: StatusView) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO status_views(status_id, viewer_jid, viewed_at, reaction, reply_text) VALUES(?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(v.status_id), bsqlite.OwnedVal.text(v.viewer_jid),
+        bsqlite.OwnedVal.Int(v.viewed_at), bsqlite.OwnedVal.text(v.reaction), bsqlite.OwnedVal.text(v.reply_text),
+    ])?
+}
+
+pub fn Store.load_status_view(mut s: Store, status_id: str, viewer_jid: str) -> Option<StatusView> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT status_id, viewer_jid, viewed_at, reaction, reply_text FROM status_views WHERE status_id = ? AND viewer_jid = ?", [bsqlite.OwnedVal.text(status_id), bsqlite.OwnedVal.text(viewer_jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(StatusView {
+        status_id: cell_text(rs, 0u64, 0u64)?, viewer_jid: cell_text(rs, 0u64, 1u64)?,
+        viewed_at: cell_i64(rs, 0u64, 2u64)?, reaction: cell_text(rs, 0u64, 3u64)?,
+        reply_text: cell_text(rs, 0u64, 4u64)?,
+    })
+}
+
+pub fn Store.list_status_views(mut s: Store, status_id: str) -> Vec<StatusView> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT status_id, viewer_jid, viewed_at, reaction, reply_text FROM status_views WHERE status_id = ? ORDER BY viewed_at, viewer_jid", [bsqlite.OwnedVal.text(status_id)])?
+    let out: Vec<StatusView> = []
+    for i in 0..rs.len() {
+        out.push(StatusView {
+            status_id: cell_text(rs, i, 0u64)?, viewer_jid: cell_text(rs, i, 1u64)?,
+            viewed_at: cell_i64(rs, i, 2u64)?, reaction: cell_text(rs, i, 3u64)?,
+            reply_text: cell_text(rs, i, 4u64)?,
+        })
+    }
+    out
+}
+
+fn channel_from_row(rs: bsqlite.RowSet, i: u64) -> ChannelRecord fails { StoreError } {
+    ChannelRecord {
+        jid: cell_text(rs, i, 0u64)?, name: cell_text(rs, i, 1u64)?, description: cell_text(rs, i, 2u64)?,
+        verified: cell_i64(rs, i, 3u64)? != 0i64, followers: cell_u64(rs, i, 4u64)?,
+        following: cell_i64(rs, i, 5u64)? != 0i64, muted: cell_i64(rs, i, 6u64)? != 0i64,
+        created_at: cell_i64(rs, i, 7u64)?, updated_at: cell_i64(rs, i, 8u64)?,
+    }
+}
+
+pub fn Store.upsert_channel(mut s: Store, c: ChannelRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO channels(jid, name, description, verified, followers, following, muted, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(c.jid), bsqlite.OwnedVal.text(c.name), bsqlite.OwnedVal.text(c.description),
+        bsqlite.OwnedVal.Int(if c.verified { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(c.followers.to_i64()),
+        bsqlite.OwnedVal.Int(if c.following { 1i64 } else { 0i64 }), bsqlite.OwnedVal.Int(if c.muted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(c.created_at), bsqlite.OwnedVal.Int(c.updated_at),
+    ])?
+}
+
+pub fn Store.load_channel(mut s: Store, jid: str) -> Option<ChannelRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, description, verified, followers, following, muted, created_at, updated_at FROM channels WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(channel_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_channels(mut s: Store) -> Vec<ChannelRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, description, verified, followers, following, muted, created_at, updated_at FROM channels ORDER BY updated_at DESC, jid", [])?
+    let out: Vec<ChannelRecord> = []
+    for i in 0..rs.len() { out.push(channel_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.update_channel_flags(mut s: Store, u: ChannelFlagsUpdate) needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE channels SET followers = ?, following = ?, muted = ?, updated_at = ? WHERE jid = ?", [
+        bsqlite.OwnedVal.Int(u.followers.to_i64()),
+        bsqlite.OwnedVal.Int(if u.following { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if u.muted { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(u.updated_at), bsqlite.OwnedVal.text(u.jid),
+    ])?
+    if changed == 0i64 { fail StoreError { kind: StoreErrorKind.NotFound } }
+}
+
+fn channel_update_from_row(rs: bsqlite.RowSet, i: u64) -> ChannelUpdateRecord fails { StoreError } {
+    ChannelUpdateRecord {
+        id: cell_text(rs, i, 0u64)?, channel_jid: cell_text(rs, i, 1u64)?, text: cell_text(rs, i, 2u64)?,
+        media_id: cell_text(rs, i, 3u64)?, created_at: cell_i64(rs, i, 4u64)?, deleted: cell_i64(rs, i, 5u64)? != 0i64,
+    }
+}
+
+pub fn Store.upsert_channel_update(mut s: Store, u: ChannelUpdateRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO channel_updates(id, channel_jid, text, media_id, created_at, deleted) VALUES(?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(u.id), bsqlite.OwnedVal.text(u.channel_jid), bsqlite.OwnedVal.text(u.text),
+        bsqlite.OwnedVal.text(u.media_id), bsqlite.OwnedVal.Int(u.created_at),
+        bsqlite.OwnedVal.Int(if u.deleted { 1i64 } else { 0i64 }),
+    ])?
+}
+
+pub fn Store.load_channel_update(mut s: Store, id: str) -> Option<ChannelUpdateRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, channel_jid, text, media_id, created_at, deleted FROM channel_updates WHERE id = ?", [bsqlite.OwnedVal.text(id)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(channel_update_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_channel_updates(mut s: Store, channel_jid: str) -> Vec<ChannelUpdateRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, channel_jid, text, media_id, created_at, deleted FROM channel_updates WHERE channel_jid = ? ORDER BY created_at, id", [bsqlite.OwnedVal.text(channel_jid)])?
+    let out: Vec<ChannelUpdateRecord> = []
+    for i in 0..rs.len() { out.push(channel_update_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.set_channel_update_deleted(mut s: Store, id: str, deleted: bool) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE channel_updates SET deleted = ? WHERE id = ?", [
+        bsqlite.OwnedVal.Int(if deleted { 1i64 } else { 0i64 }), bsqlite.OwnedVal.text(id),
+    ])?
+    changed > 0i64
+}
+
+pub fn Store.put_channel_reaction(mut s: Store, r: ChannelReactionRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO channel_reactions(update_id, actor_jid, emoji, updated_at) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(r.update_id), bsqlite.OwnedVal.text(r.actor_jid),
+        bsqlite.OwnedVal.text(r.emoji), bsqlite.OwnedVal.Int(r.updated_at),
+    ])?
+}
+
+pub fn Store.load_channel_reaction(mut s: Store, update_id: str, actor_jid: str) -> Option<ChannelReactionRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT update_id, actor_jid, emoji, updated_at FROM channel_reactions WHERE update_id = ? AND actor_jid = ?", [bsqlite.OwnedVal.text(update_id), bsqlite.OwnedVal.text(actor_jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(ChannelReactionRecord {
+        update_id: cell_text(rs, 0u64, 0u64)?, actor_jid: cell_text(rs, 0u64, 1u64)?,
+        emoji: cell_text(rs, 0u64, 2u64)?, updated_at: cell_i64(rs, 0u64, 3u64)?,
+    })
+}
+
+pub fn Store.list_channel_reactions(mut s: Store, update_id: str) -> Vec<ChannelReactionRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT update_id, actor_jid, emoji, updated_at FROM channel_reactions WHERE update_id = ? ORDER BY actor_jid", [bsqlite.OwnedVal.text(update_id)])?
+    let out: Vec<ChannelReactionRecord> = []
+    for i in 0..rs.len() {
+        out.push(ChannelReactionRecord {
+            update_id: cell_text(rs, i, 0u64)?, actor_jid: cell_text(rs, i, 1u64)?,
+            emoji: cell_text(rs, i, 2u64)?, updated_at: cell_i64(rs, i, 3u64)?,
+        })
+    }
+    out
+}
+
+fn community_from_row(rs: bsqlite.RowSet, i: u64) -> CommunityRecord fails { StoreError } {
+    CommunityRecord {
+        jid: cell_text(rs, i, 0u64)?, name: cell_text(rs, i, 1u64)?, description: cell_text(rs, i, 2u64)?,
+        announcement_group_jid: cell_text(rs, i, 3u64)?, created_at: cell_i64(rs, i, 4u64)?, updated_at: cell_i64(rs, i, 5u64)?,
+    }
+}
+
+pub fn Store.upsert_community(mut s: Store, c: CommunityRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO communities(jid, name, description, announcement_group_jid, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(c.jid), bsqlite.OwnedVal.text(c.name), bsqlite.OwnedVal.text(c.description),
+        bsqlite.OwnedVal.text(c.announcement_group_jid), bsqlite.OwnedVal.Int(c.created_at), bsqlite.OwnedVal.Int(c.updated_at),
+    ])?
+}
+
+pub fn Store.load_community(mut s: Store, jid: str) -> Option<CommunityRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, description, announcement_group_jid, created_at, updated_at FROM communities WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(community_from_row(rs, 0u64)?)
+}
+
+pub fn Store.list_communities(mut s: Store) -> Vec<CommunityRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, description, announcement_group_jid, created_at, updated_at FROM communities ORDER BY jid", [])?
+    let out: Vec<CommunityRecord> = []
+    for i in 0..rs.len() { out.push(community_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.delete_community(mut s: Store, jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "DELETE FROM community_members WHERE community_jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    let _ = exec_params(mut s.db, "DELETE FROM community_subgroups WHERE community_jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    let changed = exec_params(mut s.db, "DELETE FROM communities WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    changed > 0i64
+}
+
+pub fn Store.upsert_community_member(mut s: Store, m: CommunityMemberRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO community_members(community_jid, member_jid, role) VALUES(?, ?, ?)", [
+        bsqlite.OwnedVal.text(m.community_jid), bsqlite.OwnedVal.text(m.member_jid), bsqlite.OwnedVal.text(m.role),
+    ])?
+}
+
+pub fn Store.load_community_member(mut s: Store, community_jid: str, member_jid: str) -> Option<CommunityMemberRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT community_jid, member_jid, role FROM community_members WHERE community_jid = ? AND member_jid = ?", [bsqlite.OwnedVal.text(community_jid), bsqlite.OwnedVal.text(member_jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(CommunityMemberRecord {
+        community_jid: cell_text(rs, 0u64, 0u64)?, member_jid: cell_text(rs, 0u64, 1u64)?, role: cell_text(rs, 0u64, 2u64)?,
+    })
+}
+
+pub fn Store.list_community_members(mut s: Store, community_jid: str) -> Vec<CommunityMemberRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT community_jid, member_jid, role FROM community_members WHERE community_jid = ? ORDER BY member_jid", [bsqlite.OwnedVal.text(community_jid)])?
+    let out: Vec<CommunityMemberRecord> = []
+    for i in 0..rs.len() {
+        out.push(CommunityMemberRecord {
+            community_jid: cell_text(rs, i, 0u64)?, member_jid: cell_text(rs, i, 1u64)?, role: cell_text(rs, i, 2u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.remove_community_member(mut s: Store, community_jid: str, member_jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM community_members WHERE community_jid = ? AND member_jid = ?", [bsqlite.OwnedVal.text(community_jid), bsqlite.OwnedVal.text(member_jid)])?
+    changed > 0i64
+}
+
+pub fn Store.add_community_subgroup(mut s: Store, community_jid: str, group_jid: str) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR IGNORE INTO community_subgroups(community_jid, group_jid) VALUES(?, ?)", [bsqlite.OwnedVal.text(community_jid), bsqlite.OwnedVal.text(group_jid)])?
+}
+
+pub fn Store.remove_community_subgroup(mut s: Store, community_jid: str, group_jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM community_subgroups WHERE community_jid = ? AND group_jid = ?", [bsqlite.OwnedVal.text(community_jid), bsqlite.OwnedVal.text(group_jid)])?
+    changed > 0i64
+}
+
+pub fn Store.list_community_subgroups(mut s: Store, community_jid: str) -> Vec<str> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT group_jid FROM community_subgroups WHERE community_jid = ? ORDER BY group_jid", [bsqlite.OwnedVal.text(community_jid)])?
+    let out: Vec<str> = []
+    for i in 0..rs.len() { out.push(cell_text(rs, i, 0u64)?) }
+    out
+}
+
+fn view_event_from_row(rs: bsqlite.RowSet, i: u64) -> ViewEventRecord fails { StoreError } {
+    ViewEventRecord {
+        id: cell_u64(rs, i, 0u64)?, target_kind: cell_text(rs, i, 1u64)?, target_id: cell_text(rs, i, 2u64)?,
+        viewer_jid: cell_text(rs, i, 3u64)?, event_kind: cell_text(rs, i, 4u64)?, payload: cell_text(rs, i, 5u64)?,
+        created_at: cell_i64(rs, i, 6u64)?,
+    }
+}
+
+pub fn Store.upsert_view_event(mut s: Store, e: ViewEventRecord) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id FROM view_events WHERE target_kind = ? AND target_id = ? AND viewer_jid = ? AND event_kind = ?", [
+        bsqlite.OwnedVal.text(e.target_kind), bsqlite.OwnedVal.text(e.target_id),
+        bsqlite.OwnedVal.text(e.viewer_jid), bsqlite.OwnedVal.text(e.event_kind),
+    ])?
+    if rs.len() > 0u64 {
+        let id = cell_u64(rs, 0u64, 0u64)?
+        let _ = exec_params(mut s.db, "UPDATE view_events SET payload = ?, created_at = ? WHERE id = ?", [
+            bsqlite.OwnedVal.text(e.payload), bsqlite.OwnedVal.Int(e.created_at), bsqlite.OwnedVal.Int(id.to_i64()),
+        ])?
+        return id
+    }
+    let _ = exec_params(mut s.db, "INSERT INTO view_events(target_kind, target_id, viewer_jid, event_kind, payload, created_at) VALUES(?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(e.target_kind), bsqlite.OwnedVal.text(e.target_id),
+        bsqlite.OwnedVal.text(e.viewer_jid), bsqlite.OwnedVal.text(e.event_kind),
+        bsqlite.OwnedVal.text(e.payload), bsqlite.OwnedVal.Int(e.created_at),
+    ])?
+    let rs2 = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
+    cell_u64(rs2, 0u64, 0u64)?
+}
+
+pub fn Store.list_view_events(mut s: Store, target_kind: str, target_id: str) -> Vec<ViewEventRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, target_kind, target_id, viewer_jid, event_kind, payload, created_at FROM view_events WHERE target_kind = ? AND target_id = ? ORDER BY id", [bsqlite.OwnedVal.text(target_kind), bsqlite.OwnedVal.text(target_id)])?
+    let out: Vec<ViewEventRecord> = []
+    for i in 0..rs.len() { out.push(view_event_from_row(rs, i)?) }
+    out
+}
+
+pub fn Store.count_view_events(mut s: Store) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM view_events", [])?
     if rs.len() == 0u64 { return 0u64 }
     cell_u64(rs, 0u64, 0u64)?
 }

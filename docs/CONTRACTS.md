@@ -260,7 +260,19 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M8 tests: 5 pure wamedia tests (validation/limits/thumbnails, media crypto/tamper, progressive chunks, 4-kind proto round-trip, transfer contract), 1 wastore media CRUD/wipe test, 2 waclient media manager tests (upload/download/progressive/tamper/paste, LRU cache bounds). Workspace total **100/100**, 0 lint.
 - Live-network boundary: mock CDN and local cache only; real WhatsApp media endpoints/live account require issue #9 and stay gated by `ZA_LIVE=1`.
 
-## 12. Planned contracts (to implement with each milestone)
+## 12. Implemented contract: M9 status, channels & communities (`pkg/wastore`, `pkg/waclient`, CLI)
+
+- `wastore` schema **v6**: migration 6 adds `status_posts`, `status_views`, `channels`, `channel_updates`, `channel_reactions`, `communities`, `community_members`, `community_subgroups`, `view_events` + indexes; CRUD methods for all records, soft-delete updates, deduplicated view-event upsert/update and `wipe_account` clearing all social tables.
+- `waclient/social.blood`: status posts (text/image/video metadata, TTL 1..86400s, audience contacts/contacts_except/selected, 700-byte text cap, owner/viewer checks), feed excludes expired/deleted unless kept, view/views viewer list, reactions/replies, owner delete, privacy/mute/kept flags, status_phase_of mapping, WABinary `<status>` encode/decode; channels/newsletters (`@newsletter` JID validation, 128-byte name/1024 description, verified/followers/following/muted, follow/unfollow follower accounting, feed updates 4096-byte cap + media_id, update delete, view/reaction event + reactions list, WABinary `<channel>` node); communities (`@community` JID + `@g.us` announcement group, owner/admin/member roles, owner immutability, admin-only promote/demote rules, subgroup add/remove max 50 validating existing group, metadata edit, announcement set, leave owner protection, owner delete cascade, WABinary `<community>` node with subgroups); unified view-event log validates target kind/exists, event kind view/reaction/reply, 4096-byte payload and deduplicates by `(target_kind,target_id,viewer_jid,event_kind)`.
+- Contracts (`social_contract.blood`):
+  - Status lifecycle: **6 states** `Empty`, `Active`, `Viewed`, `Kept`, `Expired`, `Deleted` × **7 events** `Post`, `View`, `Keep`, `Unkeep`, `Expire`, `Delete`, `Reset` = **42 pairs**, **15 valid / 27 invalid** vs independent oracle.
+  - Channel follow state: **5 states** `Unknown`, `Preview`, `Following`, `Muted`, `Unfollowed` × **7 events** `Discover`, `Preview`, `Follow`, `Mute`, `Unmute`, `Unfollow`, `Reset` = **35 pairs**, **13 valid / 22 invalid**.
+  - Community lifecycle: **4 states** `Absent`, `Created`, `Active`, `Deleted` × **8 events** `Create`, `SetAnnouncement`, `AddSubgroup`, `AddMember`, `Promote`, `Leave`, `Delete`, `Reset` = **32 pairs**, **11 valid / 21 invalid**.
+- CLI: `bench-social --dir PATH [--iterations N]` deterministic status/channel/community roundtrip benchmark.
+- M9 tests: 6 waclient social tests (3 contract matrices + status flow + channel flow + community flow) + 1 wastore M9 CRUD/wipe test. Workspace total **107/107**, 0 lint.
+- Live-network boundary: local deterministic store/wire only; live status/channel/community sync remains gated by issue #9 / `ZA_LIVE=1`.
+
+## 13. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -281,10 +293,13 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~App-state sync~~ | ~~M7~~ | **Implemented** — see §10 | | |
 | ~~History sync~~ | ~~M7~~ | **Implemented** — see §10 | | |
 | ~~Media transfer manager~~ | ~~M8~~ | **Implemented** — see §11 | | |
+| ~~Status lifecycle~~ | ~~M9~~ | **Implemented** — see §12 | | |
+| ~~Channel follow state~~ | ~~M9~~ | **Implemented** — see §12 | | |
+| ~~Community lifecycle~~ | ~~M9~~ | **Implemented** — see §12 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 13. Windows parity rule for contracts
+## 14. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

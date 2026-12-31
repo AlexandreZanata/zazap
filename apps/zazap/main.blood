@@ -1,7 +1,7 @@
 /// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.1.006-12-31-2026"
+pub const VERSION: str = "0.1.007-12-31-2026"
 
 priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -38,6 +38,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  bench --dir PATH [--iterations N]  run deterministic mock message benchmark")
     let _ = say("  bench-group --dir PATH [--iterations N]  run deterministic mock group roundtrip benchmark")
     let _ = say("  bench-media --dir PATH [--iterations N]  run deterministic media prepare/upload/download benchmark")
+    let _ = say("  bench-social --dir PATH [--iterations N]  run deterministic status/channel/community benchmark")
     let _ = say("  status                  show persisted link status")
     let _ = say("  logout                  wipe persisted credentials and sessions")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
@@ -305,6 +306,46 @@ priv fn cmd_bench_media(dir: str, iterations: u32) -> u8 needs { std.sys.Fs, std
     0u8
 }
 
+priv fn cmd_bench_social(dir: str, iterations: u32) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if dir.is_empty() {
+        let _ = say("bench-social: --dir PATH is required")
+        return 2u8
+    }
+    let db = std.path.join(dir, "social.db")
+    let alice = "5511999999999:12@s.whatsapp.net"
+    let bob = "5511888888888:9@s.whatsapp.net"
+    let cid = "120363000000000888@newsletter"
+    let gid = "120363000000000889@g.us"
+    let comm = "120363000000000890@community"
+    let base_ts = 1_700_000_000i64
+    let no_members: Vec<str> = []
+    let _ = try {
+        waclient.create_channel(db, waclient.ChannelSpec { jid: cid.clone(), name: "Bench Channel", description: "bench", verified: true, followers: 0u64, created_at: base_ts })?
+        waclient.create_group(db, waclient.CreateGroupSpec { group_jid: gid.clone(), subject: "Bench Community", creator_jid: alice.clone(), member_jids: no_members, timestamp: base_ts })?
+        waclient.create_community(db, waclient.CommunitySpec { jid: comm, name: "Bench Community", description: "bench", announcement_group_jid: gid.clone(), owner_jid: alice.clone(), created_at: base_ts })?
+        true
+    } catch { e => { let _ = say("bench-social: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let start_ns = std.perf.now_ns()
+    let i = 0u32
+    while i < iterations {
+        let t = base_ts + 100i64 + i.to_i64() * 10i64
+        let st_spec = waclient.StatusPostSpec { owner_jid: alice.clone(), kind: "text", text: "status-${i}".clone(), media_id: "", created_at: t, ttl_seconds: 86_400u64, audience: "contacts" }
+        let st = try { waclient.post_status(db, st_spec)? } catch { e => { let _ = say("bench-social: status failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.view_status(db, st.id, bob, t + 1i64)? } catch { e => { let _ = say("bench-social: view failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.react_to_status(db, waclient.StatusInteraction { status_id: st.id.clone(), viewer_jid: bob.clone(), value: "🔥", timestamp: t + 2i64 })? } catch { e => { let _ = say("bench-social: react failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let upd = try { waclient.post_channel_update(db, waclient.ChannelUpdateSpec { channel_jid: cid.clone(), text: "update-${i}".clone(), media_id: "", created_at: t + 3i64 })? } catch { e => { let _ = say("bench-social: channel failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.view_channel_update(db, upd.id, bob, t + 4i64)? } catch { e => { let _ = say("bench-social: channel view failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.react_to_channel_update(db, waclient.ChannelReactionSpec { update_id: upd.id, actor_jid: bob.clone(), emoji: "👍", timestamp: t + 5i64 })? } catch { e => { let _ = say("bench-social: channel react failed (${client_error_name(e.kind)})"); return 1u8 } }
+        i += 1u32
+    }
+    let elapsed_ns = std.perf.now_ns() - start_ns
+    let elapsed_ms = elapsed_ns.to_f64() / 1_000_000.0
+    let avg_ms = elapsed_ms / std.num.max<f64>(1.0, iterations.to_f64())
+    let rss = std.perf.rss_bytes() ?? 0u64
+    let _ = say("{\"kind\":\"zazap_m9_social_roundtrip\",\"iterations\":${iterations},\"elapsed_ms\":${elapsed_ms},\"avg_ms\":${avg_ms},\"rss_mib\":${rss.to_f64() / 1_048_576.0}}")
+    0u8
+}
+
 priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let status = try {
         waclient.link_status(db_path)?
@@ -399,7 +440,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         return 0u8
     }
     if cmd == "" || cmd == "version" {
-        let _ = say("zazap ${VERSION} (beta 0.1; M8: media)")
+        let _ = say("zazap ${VERSION} (beta 0.1; M9: status + channels)")
         return 0u8
     }
     if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
@@ -408,6 +449,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     if cmd == "bench" { return cmd_bench(bench_dir, iterations) }
     if cmd == "bench-group" { return cmd_bench_group(bench_dir, iterations) }
     if cmd == "bench-media" { return cmd_bench_media(bench_dir, iterations) }
+    if cmd == "bench-social" { return cmd_bench_social(bench_dir, iterations) }
     if cmd == "status" { return cmd_status(db_path) }
     if cmd == "logout" { return cmd_logout(db_path) }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")

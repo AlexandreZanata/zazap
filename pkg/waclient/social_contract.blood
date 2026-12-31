@@ -1,0 +1,264 @@
+/// M9 contracts: status lifecycle, channel follow state, community lifecycle.
+namespace waclient
+
+@derive(Copy, Eq, Show)
+pub enum StatusPhase {
+    Empty,
+    Active,
+    Viewed,
+    Kept,
+    Expired,
+    Deleted,
+}
+
+@derive(Copy, Eq, Show)
+pub enum StatusEvent {
+    Post,
+    View,
+    Keep,
+    Unkeep,
+    Expire,
+    Delete,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SocialTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_status_phases() -> Vec<StatusPhase> {
+    let out: Vec<StatusPhase> = []
+    out.push(StatusPhase.Empty)
+    out.push(StatusPhase.Active)
+    out.push(StatusPhase.Viewed)
+    out.push(StatusPhase.Kept)
+    out.push(StatusPhase.Expired)
+    out.push(StatusPhase.Deleted)
+    out
+}
+
+pub fn all_status_events() -> Vec<StatusEvent> {
+    let out: Vec<StatusEvent> = []
+    out.push(StatusEvent.Post)
+    out.push(StatusEvent.View)
+    out.push(StatusEvent.Keep)
+    out.push(StatusEvent.Unkeep)
+    out.push(StatusEvent.Expire)
+    out.push(StatusEvent.Delete)
+    out.push(StatusEvent.Reset)
+    out
+}
+
+pub fn status_phase_step(phase: StatusPhase, event: StatusEvent) -> Result<StatusPhase, SocialTransitionError> {
+    match phase {
+        StatusPhase.Empty => match event {
+            StatusEvent.Post => .Ok(StatusPhase.Active),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        StatusPhase.Active => match event {
+            StatusEvent.View => .Ok(StatusPhase.Viewed),
+            StatusEvent.Keep => .Ok(StatusPhase.Kept),
+            StatusEvent.Expire => .Ok(StatusPhase.Expired),
+            StatusEvent.Delete => .Ok(StatusPhase.Deleted),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        StatusPhase.Viewed => match event {
+            StatusEvent.View => .Ok(StatusPhase.Viewed),
+            StatusEvent.Keep => .Ok(StatusPhase.Kept),
+            StatusEvent.Expire => .Ok(StatusPhase.Expired),
+            StatusEvent.Delete => .Ok(StatusPhase.Deleted),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        StatusPhase.Kept => match event {
+            StatusEvent.View => .Ok(StatusPhase.Kept),
+            StatusEvent.Unkeep => .Ok(StatusPhase.Active),
+            StatusEvent.Delete => .Ok(StatusPhase.Deleted),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        StatusPhase.Expired => match event {
+            StatusEvent.Delete => .Ok(StatusPhase.Deleted),
+            StatusEvent.Reset => .Ok(StatusPhase.Empty),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        StatusPhase.Deleted => match event {
+            StatusEvent.Reset => .Ok(StatusPhase.Empty),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn status_phase_label(p: StatusPhase) -> str {
+    match p {
+        StatusPhase.Empty => "empty",
+        StatusPhase.Active => "active",
+        StatusPhase.Viewed => "viewed",
+        StatusPhase.Kept => "kept",
+        StatusPhase.Expired => "expired",
+        StatusPhase.Deleted => "deleted",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChannelPhase {
+    Unknown,
+    Preview,
+    Following,
+    Muted,
+    Unfollowed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChannelEvent {
+    Discover,
+    Preview,
+    Follow,
+    Mute,
+    Unmute,
+    Unfollow,
+    Reset,
+}
+
+pub fn all_channel_phases() -> Vec<ChannelPhase> {
+    let out: Vec<ChannelPhase> = []
+    out.push(ChannelPhase.Unknown)
+    out.push(ChannelPhase.Preview)
+    out.push(ChannelPhase.Following)
+    out.push(ChannelPhase.Muted)
+    out.push(ChannelPhase.Unfollowed)
+    out
+}
+
+pub fn all_channel_events() -> Vec<ChannelEvent> {
+    let out: Vec<ChannelEvent> = []
+    out.push(ChannelEvent.Discover)
+    out.push(ChannelEvent.Preview)
+    out.push(ChannelEvent.Follow)
+    out.push(ChannelEvent.Mute)
+    out.push(ChannelEvent.Unmute)
+    out.push(ChannelEvent.Unfollow)
+    out.push(ChannelEvent.Reset)
+    out
+}
+
+pub fn channel_phase_step(phase: ChannelPhase, event: ChannelEvent) -> Result<ChannelPhase, SocialTransitionError> {
+    match phase {
+        ChannelPhase.Unknown => match event {
+            ChannelEvent.Discover => .Ok(ChannelPhase.Preview),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        ChannelPhase.Preview => match event {
+            ChannelEvent.Preview => .Ok(ChannelPhase.Preview),
+            ChannelEvent.Follow => .Ok(ChannelPhase.Following),
+            ChannelEvent.Reset => .Ok(ChannelPhase.Unknown),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        ChannelPhase.Following => match event {
+            ChannelEvent.Mute => .Ok(ChannelPhase.Muted),
+            ChannelEvent.Unfollow => .Ok(ChannelPhase.Unfollowed),
+            ChannelEvent.Reset => .Ok(ChannelPhase.Unknown),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        ChannelPhase.Muted => match event {
+            ChannelEvent.Unmute => .Ok(ChannelPhase.Following),
+            ChannelEvent.Unfollow => .Ok(ChannelPhase.Unfollowed),
+            ChannelEvent.Reset => .Ok(ChannelPhase.Unknown),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        ChannelPhase.Unfollowed => match event {
+            ChannelEvent.Preview => .Ok(ChannelPhase.Preview),
+            ChannelEvent.Follow => .Ok(ChannelPhase.Following),
+            ChannelEvent.Reset => .Ok(ChannelPhase.Unknown),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn channel_phase_label(p: ChannelPhase) -> str {
+    match p {
+        ChannelPhase.Unknown => "unknown",
+        ChannelPhase.Preview => "preview",
+        ChannelPhase.Following => "following",
+        ChannelPhase.Muted => "muted",
+        ChannelPhase.Unfollowed => "unfollowed",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommunityPhase {
+    Absent,
+    Created,
+    Active,
+    Deleted,
+}
+
+@derive(Copy, Eq, Show)
+pub enum CommunityEvent {
+    Create,
+    SetAnnouncement,
+    AddSubgroup,
+    AddMember,
+    Promote,
+    Leave,
+    Delete,
+    Reset,
+}
+
+pub fn all_community_phases() -> Vec<CommunityPhase> {
+    let out: Vec<CommunityPhase> = []
+    out.push(CommunityPhase.Absent)
+    out.push(CommunityPhase.Created)
+    out.push(CommunityPhase.Active)
+    out.push(CommunityPhase.Deleted)
+    out
+}
+
+pub fn all_community_events() -> Vec<CommunityEvent> {
+    let out: Vec<CommunityEvent> = []
+    out.push(CommunityEvent.Create)
+    out.push(CommunityEvent.SetAnnouncement)
+    out.push(CommunityEvent.AddSubgroup)
+    out.push(CommunityEvent.AddMember)
+    out.push(CommunityEvent.Promote)
+    out.push(CommunityEvent.Leave)
+    out.push(CommunityEvent.Delete)
+    out.push(CommunityEvent.Reset)
+    out
+}
+
+pub fn community_phase_step(phase: CommunityPhase, event: CommunityEvent) -> Result<CommunityPhase, SocialTransitionError> {
+    match phase {
+        CommunityPhase.Absent => match event {
+            CommunityEvent.Create => .Ok(CommunityPhase.Created),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        CommunityPhase.Created => match event {
+            CommunityEvent.SetAnnouncement => .Ok(CommunityPhase.Active),
+            CommunityEvent.AddSubgroup => .Ok(CommunityPhase.Created),
+            CommunityEvent.AddMember => .Ok(CommunityPhase.Created),
+            CommunityEvent.Delete => .Ok(CommunityPhase.Deleted),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        CommunityPhase.Active => match event {
+            CommunityEvent.AddSubgroup => .Ok(CommunityPhase.Active),
+            CommunityEvent.AddMember => .Ok(CommunityPhase.Active),
+            CommunityEvent.Promote => .Ok(CommunityPhase.Active),
+            CommunityEvent.Leave => .Ok(CommunityPhase.Active),
+            CommunityEvent.Delete => .Ok(CommunityPhase.Deleted),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+        CommunityPhase.Deleted => match event {
+            CommunityEvent.Reset => .Ok(CommunityPhase.Absent),
+            _ => .Err(SocialTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn community_phase_label(p: CommunityPhase) -> str {
+    match p {
+        CommunityPhase.Absent => "absent",
+        CommunityPhase.Created => "created",
+        CommunityPhase.Active => "active",
+        CommunityPhase.Deleted => "deleted",
+    }
+}
