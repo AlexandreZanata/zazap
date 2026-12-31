@@ -1,7 +1,7 @@
 /// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.1.008-12-31-2026"
+pub const VERSION: str = "0.1.009-12-31-2026"
 
 priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -40,6 +40,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  bench-media --dir PATH [--iterations N]  run deterministic media prepare/upload/download benchmark")
     let _ = say("  bench-social --dir PATH [--iterations N]  run deterministic status/channel/community benchmark")
     let _ = say("  bench-call --dir PATH [--iterations N]  run deterministic call lifecycle/media benchmark")
+    let _ = say("  bench-business --dir PATH [--iterations N]  run deterministic business catalog/order benchmark")
     let _ = say("  status                  show persisted link status")
     let _ = say("  logout                  wipe persisted credentials and sessions")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
@@ -383,6 +384,55 @@ priv fn cmd_bench_call(dir: str, iterations: u32) -> u8 needs { std.sys.Fs, std.
     0u8
 }
 
+priv fn cmd_bench_business(dir: str, iterations: u32) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if dir.is_empty() {
+        let _ = say("bench-business: --dir PATH is required")
+        return 2u8
+    }
+    let db = std.path.join(dir, "business.db")
+    let biz = "5511999999999:12@s.whatsapp.net"
+    let customer = "5511888888888:9@s.whatsapp.net"
+    let base_ts = 1_700_000_000i64
+    let profile = waclient.BusinessProfileSpec {
+        business_jid: biz.clone(), name: "Bench Loja", description: "bench", category: "Roupas",
+        address: "Rua 1", website: "https://loja.example", email: "a@b.com",
+        hours: "9-18", verified: true, away_enabled: false, away_message: "", timestamp: base_ts,
+    }
+    let p_spec = waclient.ProductSpec {
+        id: "prod1", business_jid: biz.clone(), name: "Camisa", description: "algodão",
+        price_minor: 4990u64, currency: "BRL", media_id: "", timestamp: base_ts + 1i64,
+    }
+    let q_spec = waclient.QuickReplySpec { id: "qr1", business_jid: biz.clone(), shortcut: "/pix", text: "Chave", timestamp: base_ts + 2i64 }
+    let l_spec = waclient.LabelSpec { id: "lbl1", business_jid: biz.clone(), name: "VIP", color: 3u32, timestamp: base_ts + 3i64 }
+    let _ = try {
+        waclient.save_business_profile(db, profile)?
+        waclient.create_product(db, p_spec)?
+        waclient.advance_product(db, waclient.ProductAdvanceSpec { product_id: "prod1", event: wabiz.ProductEvent.Publish, timestamp: base_ts + 4i64 })?
+        waclient.save_quick_reply(db, q_spec)?
+        waclient.save_label(db, l_spec)?
+        true
+    } catch { e => { let _ = say("bench-business: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let start_ns = std.perf.now_ns()
+    let i = 0u32
+    while i < iterations {
+        let t = base_ts + 100i64 + i.to_i64() * 10i64
+        let items: Vec<waclient.CartItemSpec> = [waclient.CartItemSpec { product_id: "prod1", quantity: 1u32 }]
+        let order = try { waclient.create_cart_order(db, waclient.OrderSpec { business_jid: biz.clone(), customer_jid: customer.clone(), items, timestamp: t })? } catch { e => { let _ = say("bench-business: cart failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.advance_order(db, waclient.OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.PlaceOrder, timestamp: t + 1i64 })? } catch { e => { let _ = say("bench-business: place failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.advance_order(db, waclient.OrderAdvanceSpec { order_id: order.id.clone(), event: wabiz.OrderEvent.Confirm, timestamp: t + 2i64 })? } catch { e => { let _ = say("bench-business: confirm failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.advance_order(db, waclient.OrderAdvanceSpec { order_id: order.id, event: wabiz.OrderEvent.Complete, timestamp: t + 3i64 })? } catch { e => { let _ = say("bench-business: complete failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.expand_quick_reply(db, biz, "/pix")? } catch { e => { let _ = say("bench-business: quick reply failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let _ = try { waclient.assign_chat_label(db, waclient.ChatLabelSpec { chat_jid: customer.clone(), label_id: "lbl1", timestamp: t + 4i64 })? } catch { e => { let _ = say("bench-business: label failed (${client_error_name(e.kind)})"); return 1u8 } }
+        i += 1u32
+    }
+    let elapsed_ns = std.perf.now_ns() - start_ns
+    let elapsed_ms = elapsed_ns.to_f64() / 1_000_000.0
+    let avg_ms = elapsed_ms / std.num.max<f64>(1.0, iterations.to_f64())
+    let rss = std.perf.rss_bytes() ?? 0u64
+    let _ = say("{\"kind\":\"zazap_m11_business_roundtrip\",\"iterations\":${iterations},\"elapsed_ms\":${elapsed_ms},\"avg_ms\":${avg_ms},\"rss_mib\":${rss.to_f64() / 1_048_576.0}}")
+    0u8
+}
+
 priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let status = try {
         waclient.link_status(db_path)?
@@ -477,7 +527,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         return 0u8
     }
     if cmd == "" || cmd == "version" {
-        let _ = say("zazap ${VERSION} (beta 0.1; M10: calls)")
+        let _ = say("zazap ${VERSION} (beta 0.1; M11: business)")
         return 0u8
     }
     if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
@@ -488,6 +538,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     if cmd == "bench-media" { return cmd_bench_media(bench_dir, iterations) }
     if cmd == "bench-social" { return cmd_bench_social(bench_dir, iterations) }
     if cmd == "bench-call" { return cmd_bench_call(bench_dir, iterations) }
+    if cmd == "bench-business" { return cmd_bench_business(bench_dir, iterations) }
     if cmd == "status" { return cmd_status(db_path) }
     if cmd == "logout" { return cmd_logout(db_path) }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")

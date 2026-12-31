@@ -205,6 +205,8 @@ M9 adds status/channels/communities core in `waclient/social.blood` with `wastor
 
 M10 adds pure `pkg/wacall` (call lifecycle 8×9 contract, permission 4×4 contract, media/SDP profile, permission gating, X25519+HKDF call keys), wastore schema v7 calls/events/participants and `waclient/calls.blood` manager/signaling nodes/WABinary call signaling; CLI `bench-call` and benchmark `bench/results/zazap_m10_linux.json`. Live WebRTC media/capture and OS permission portal adapter remain pending M12/live account. Workspace total after M10: **113/113 tests, 0 lint**.
 
+M11 adds pure `pkg/wabiz` (order/product contracts, profile/catalog/quick-reply/label validation, cart arithmetic/share text), wastore schema v8 business tables and `waclient/business.blood` manager/WABinary business+product nodes; CLI `bench-business` and benchmark `bench/results/zazap_m11_linux.json`. Live business sync/payments remain external/pending #9. Workspace total after M11: **119/119 tests, 0 lint**.
+
 ## 8. Rust-grade engineering practices in Blood
 
 Blood already provides ownership/borrowing, explicit effects and typed failures; Zazap applies the engineering discipline of high-quality Rust crates on top of it:

@@ -1,0 +1,177 @@
+/// M11 pure business tests: order/product contracts, field validation, cart arithmetic
+/// and product share formatting.
+namespace wabiz
+
+priv fn expected_order_phase(s: OrderPhase, e: OrderEvent) -> Option<OrderPhase> {
+    match s {
+        OrderPhase.Empty => match e { OrderEvent.AddItem => .Some(OrderPhase.Cart), _ => .None },
+        OrderPhase.Cart => match e {
+            OrderEvent.AddItem => .Some(OrderPhase.Cart),
+            OrderEvent.PlaceOrder => .Some(OrderPhase.Placed),
+            OrderEvent.Cancel => .Some(OrderPhase.Cancelled),
+            _ => .None,
+        },
+        OrderPhase.Placed => match e {
+            OrderEvent.Confirm => .Some(OrderPhase.Confirmed),
+            OrderEvent.Cancel => .Some(OrderPhase.Cancelled),
+            _ => .None,
+        },
+        OrderPhase.Confirmed => match e {
+            OrderEvent.Complete => .Some(OrderPhase.Completed),
+            OrderEvent.Cancel => .Some(OrderPhase.Cancelled),
+            _ => .None,
+        },
+        OrderPhase.Completed => match e { OrderEvent.Reset => .Some(OrderPhase.Empty), _ => .None },
+        OrderPhase.Cancelled => match e { OrderEvent.Reset => .Some(OrderPhase.Empty), _ => .None },
+    }
+}
+
+priv fn expected_product_phase(s: ProductPhase, e: ProductEvent) -> Option<ProductPhase> {
+    match s {
+        ProductPhase.Draft => match e { ProductEvent.Publish => .Some(ProductPhase.Published), _ => .None },
+        ProductPhase.Published => match e {
+            ProductEvent.MarkOutOfStock => .Some(ProductPhase.OutOfStock),
+            ProductEvent.Hide => .Some(ProductPhase.Hidden),
+            ProductEvent.Archive => .Some(ProductPhase.Archived),
+            _ => .None,
+        },
+        ProductPhase.OutOfStock => match e {
+            ProductEvent.Restock => .Some(ProductPhase.Published),
+            ProductEvent.Hide => .Some(ProductPhase.Hidden),
+            ProductEvent.Archive => .Some(ProductPhase.Archived),
+            _ => .None,
+        },
+        ProductPhase.Hidden => match e {
+            ProductEvent.Show => .Some(ProductPhase.Published),
+            ProductEvent.Archive => .Some(ProductPhase.Archived),
+            _ => .None,
+        },
+        ProductPhase.Archived => match e { ProductEvent.Reset => .Some(ProductPhase.Draft), _ => .None },
+    }
+}
+
+test "order lifecycle contract covers all 36 phase-event pairs against oracle" {
+    let phases = all_order_phases()
+    let events = all_order_events()
+    assert phases.len() == 6u64 && events.len() == 6u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_order_phase(st, ev)
+            match order_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 36u64
+    assert valid == 10u64 && invalid == 26u64
+    assert order_phase_label(OrderPhase.Confirmed) == "confirmed"
+    assert order_phase_from_label("placed") is .Some(OrderPhase.Placed)
+    assert order_phase_from_label("bad") is .None
+    assert order_event_label(OrderEvent.PlaceOrder) == "place_order"
+    assert order_phase_step(OrderPhase.Confirmed, OrderEvent.Complete) is .Ok(OrderPhase.Completed)
+}
+
+test "product lifecycle contract covers all 35 phase-event pairs against oracle" {
+    let phases = all_product_phases()
+    let events = all_product_events()
+    assert phases.len() == 5u64 && events.len() == 7u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_product_phase(st, ev)
+            match product_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 35u64
+    assert valid == 10u64 && invalid == 25u64
+    assert product_phase_label(ProductPhase.OutOfStock) == "out_of_stock"
+    assert product_phase_from_label("draft") is .Some(ProductPhase.Draft)
+    assert product_phase_from_label("nope") is .None
+    assert product_phase_step(ProductPhase.OutOfStock, ProductEvent.Restock) is .Ok(ProductPhase.Published)
+}
+
+test "business validation, order arithmetic and share formatting" {
+    assert valid_jid("alice@s.whatsapp.net")
+    assert !valid_jid("bad")
+    assert valid_id("prod-1_A")
+    assert !valid_id("")
+    assert !valid_id("bad id")
+    assert !valid_id("bad/id")
+    assert valid_currency("BRL") && valid_currency("USD")
+    assert !valid_currency("brl") && !valid_currency("BR") && !valid_currency("BRLL")
+    assert valid_price_minor(1u64) && valid_price_minor(MAX_PRICE_MINOR)
+    assert !valid_price_minor(0u64) && !valid_price_minor(MAX_PRICE_MINOR + 1u64)
+    assert valid_quantity(1u32) && valid_quantity(99u32)
+    assert !valid_quantity(0u32) && !valid_quantity(100u32)
+    assert valid_label_color(0u32) && valid_label_color(19u32) && !valid_label_color(20u32)
+    assert valid_shortcut("/pix") && valid_shortcut("/hello_1")
+    assert !valid_shortcut("pix") && !valid_shortcut("/") && !valid_shortcut("/bad space")
+
+    let ok_profile = ProfileFields { name: "Loja", description: "desc", category: "Roupas", address: "Rua 1", website: "https://loja.example", email: "a@b.com", hours: "9-18", away_enabled: false, away_message: "" }
+    assert validate_profile_fields(ok_profile)
+    let bad_away = ProfileFields { name: "Loja", description: "", category: "Roupas", address: "", website: "", email: "", hours: "", away_enabled: true, away_message: "" }
+    assert !validate_profile_fields(bad_away)
+    let away_ok = ProfileFields { name: "Loja", description: "", category: "Roupas", address: "", website: "", email: "", hours: "", away_enabled: true, away_message: "Volto já" }
+    assert validate_profile_fields(away_ok)
+    let bad_web = ProfileFields { name: "Loja", description: "", category: "Roupas", address: "", website: "ftp://loja", email: "", hours: "", away_enabled: false, away_message: "" }
+    assert !validate_profile_fields(bad_web)
+    let bad_mail = ProfileFields { name: "Loja", description: "", category: "Roupas", address: "", website: "", email: "not-an-email", hours: "", away_enabled: false, away_message: "" }
+    assert !validate_profile_fields(bad_mail)
+    let ok_prod = ProductFields { name: "Camisa", description: "algodão", price_minor: 4990u64, currency: "BRL", media_id: "" }
+    assert validate_product_fields(ok_prod)
+    let bad_prod = ProductFields { name: "", description: "", price_minor: 0u64, currency: "brl", media_id: "" }
+    assert !validate_product_fields(bad_prod)
+    assert validate_quick_reply("/pix", "Chave: 123")
+    assert !validate_quick_reply("/pix", "") && !validate_quick_reply("pix", "x")
+    assert validate_label("VIP", 3u32) && !validate_label("", 3u32) && !validate_label("VIP", 20u32)
+
+    let lines: Vec<OrderLineInput> = [OrderLineInput { unit_price_minor: 4990u64, quantity: 2u32 }, OrderLineInput { unit_price_minor: 1500u64, quantity: 1u32 }]
+    assert calculate_order_total(lines)? == 11_480u64
+    let empty: Vec<OrderLineInput> = []
+    let e_empty = try { let _ = calculate_order_total(empty)?; BizErrorKind.InvalidItems } catch { e => e.kind }
+    assert e_empty is BizErrorKind.InvalidItems
+    let bad_qty: Vec<OrderLineInput> = [OrderLineInput { unit_price_minor: 100u64, quantity: 100u32 }]
+    let e_qty = try { let _ = calculate_order_total(bad_qty)?; BizErrorKind.InvalidQuantity } catch { e => e.kind }
+    assert e_qty is BizErrorKind.InvalidQuantity
+    let bad_price: Vec<OrderLineInput> = [OrderLineInput { unit_price_minor: 0u64, quantity: 1u32 }]
+    let e_price = try { let _ = calculate_order_total(bad_price)?; BizErrorKind.InvalidPrice } catch { e => e.kind }
+    assert e_price is BizErrorKind.InvalidPrice
+    let too_many: Vec<OrderLineInput> = []
+    for _i in 0..101u64 { too_many.push(OrderLineInput { unit_price_minor: 100u64, quantity: 1u32 }) }
+    let e_many = try { let _ = calculate_order_total(too_many)?; BizErrorKind.InvalidItems } catch { e => e.kind }
+    assert e_many is BizErrorKind.InvalidItems
+    let max_lines: Vec<OrderLineInput> = []
+    for _i in 0..11u64 { max_lines.push(OrderLineInput { unit_price_minor: MAX_PRICE_MINOR, quantity: 99u32 }) }
+    let e_over = try { let _ = calculate_order_total(max_lines)?; BizErrorKind.Overflow } catch { e => e.kind }
+    assert e_over is BizErrorKind.Overflow
+
+    assert format_price(1234u64, "BRL")? == "12.34 BRL"
+    assert format_price(1005u64, "USD")? == "10.05 USD"
+    assert format_price(5u64, "USD")? == "0.05 USD"
+    assert format_price(100u64, "USD")? == "1.00 USD"
+    let e_curr = try { let _ = format_price(100u64, "usd")?; BizErrorKind.InvalidCurrency } catch { e => e.kind }
+    assert e_curr is BizErrorKind.InvalidCurrency
+    let share = product_share_text(ShareProductInput { id: "prod-1", name: "Camisa", description: "algodão", price_minor: 4990u64, currency: "BRL" })?
+    assert share.contains("Camisa") && share.contains("49.90 BRL") && share.contains("produto:prod-1")
+    let bad_share = try { let _ = product_share_text(ShareProductInput { id: "bad id", name: "X", description: "", price_minor: 100u64, currency: "BR" })?; BizErrorKind.InvalidState } catch { e => e.kind }
+    assert bad_share is BizErrorKind.InvalidState
+}

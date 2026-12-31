@@ -1,0 +1,8 @@
+/// Pure M11 business core: order/product contracts, profile/catalog/quick-reply/label/order
+/// validation and commerce calculations.
+Package {
+    name: "wabiz"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}

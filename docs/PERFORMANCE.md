@@ -62,6 +62,14 @@ each open SQLite and rewrite the call record/event rows; this matches the M6–M
 Long-lived Store handles, prepared statements and batched call+event+participant transactions are the
 top optimization before live calls.
 
+## M11 business benchmark
+
+`bench/m11_business_bench.py` runs `zazap bench-business --dir <tmp> --iterations 15` three times; raw data is in
+`bench/results/zazap_m11_linux.json`. Measured on Linux: 15 mock business roundtrips (create cart order +
+place/confirm/complete + expand quick reply + assign label over real SQLite) median 4,738 ms, range
+4,370–10,146 ms, avg 316 ms/roundtrip (range 291–676 ms), RSS ~8.8 MiB. Each iteration performs six separate
+API calls that open SQLite and update product/order/label rows; the same per-call store-open gap dominates.
+
 ## Prioritized gaps
 
 | Area | Gap / hot path | Proposed optimization | Status |
@@ -72,7 +80,7 @@ top optimization before live calls.
 | Noise/transport | `std.crypto.aes_gcm_seal/open` called with key bytes; each call re-derives key schedule; frame path allocates `Vec` for ciphertext + framing; `WsConn.recv` copies binary payload into a new `Vec` | Keep `AesGcmKey` in `CipherState`; reuse a bounded receive buffer / frame decoder; batch small writes (magic/header+length+frame in one buffer) | Pending |
 | Media pipeline | Media upload/download holds full payload/hash/chunks in memory; download uses whole-file reads from mock CDN; cache file writes whole buffers; no streaming or resumable partial on disk yet | Stream chunk files with bounded buffers, resume partial from disk, hash incrementally, move media bytes out of SQLite metadata path | Pending |
 | Receive/decrypt loop | `waclient` mock path uses synchronous copies; real dispatch should avoid decoding nodes twice and avoid cloning large BLOBs | Zero-copy WABinary slice decode for trusted inbound frames, bounded buffers, drop large payloads after persistence; parser streaming limits | Pending |
-| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session/group/sender-key/media/social/call state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4/M6/M7; statement cache/batching pending |
+| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session/group/sender-key/media/social/call/business state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4/M6/M7; statement cache/batching pending |
 | Session serialization | Full session blob re-encoded on every save; skipped-key list grows up to 1000 entries | Incremental/packed encoding, cap skipped-key memory with LRU/expiry, prefer compact fixed-width counters | Pending |
 | Crypto memory hygiene | Secret key material lives in ordinary arrays/Vec; zeroization is not systematic | Wrap secret buffers in `std.crypto.Secret`/`wipe` at boundaries; avoid logging errors with values (already enum-only) | Pending |
 | Renderer (UI/full client) | Real window 192 MiB RSS vs 50 MiB core, due wgpu/EGL/LLVM fallback; software fallback retains swapchain/texture allocations | Prefer hardware Vulkan backend where available; lazy font/atlas allocation; release renderer resources when hidden/minimized; measure with `bench/zazap_ui_bench.py` after each change | Open risk; reported honestly in `docs/BENCHMARK.md` |

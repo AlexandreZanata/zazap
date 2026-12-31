@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v7, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v8, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 7u32
+        assert Store.schema_version(mut mut_v1)? == 8u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 
@@ -166,7 +166,7 @@ test "M7 store CRUD: groups/members, sender keys, app state, chats and history s
         let path = std.path.join(td.path(), "m7.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 7u32
+        assert Store.schema_version(mut store)? == 8u32
         Store.upsert_group(mut store, GroupRecord {
             jid: "120363000000000001@g.us",
             subject: "Grupo Teste",
@@ -252,7 +252,7 @@ test "M8 store media records: CRUD, status updates, list ordering and wipe" {
         let path = std.path.join(td.path(), "m8.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 7u32
+        assert Store.schema_version(mut store)? == 8u32
         let rec = MediaRecord {
             id: "abc123", chat: "chat1", kind: "image", mime: "image/jpeg", filename: "foto.jpg",
             caption: "oi", file_size: 100u64, encrypted_size: 138u64,
@@ -307,7 +307,7 @@ test "M9 store social tables: statuses/views, channels/updates/reactions, commun
         let path = std.path.join(td.path(), "m9.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 7u32
+        assert Store.schema_version(mut store)? == 8u32
         let st = StatusPost {
             id: "status_1", owner_jid: "alice@s.whatsapp.net", kind: "text", text: "oi", media_id: "",
             created_at: 100i64, expires_at: 200i64, audience: "contacts", muted: false, kept: false, deleted: false,
@@ -371,7 +371,7 @@ test "M10 store calls/events/participants CRUD and wipe" {
         let path = std.path.join(td.path(), "m10.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 7u32
+        assert Store.schema_version(mut store)? == 8u32
         let call = CallRecord {
             id: "call_1", chat_jid: "bob@s.whatsapp.net", kind: "voice", direction: "outgoing",
             phase: "dialing", initiator_jid: "alice@s.whatsapp.net", started_at: 100i64,
@@ -401,5 +401,53 @@ test "M10 store calls/events/participants CRUD and wipe" {
         assert Store.list_calls(mut store)?.len() == 0u64
         assert Store.list_call_events(mut store, "call_1")?.len() == 0u64
         assert Store.list_call_participants(mut store, "call_1")?.len() == 0u64
+    }
+}
+
+test "M11 store business tables CRUD and wipe" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_m11_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "m11.db")
+        let store = Store.open(path)?
+        defer Store.close(move store)
+        assert Store.schema_version(mut store)? == 8u32
+        let biz = "biz@s.whatsapp.net"
+        Store.upsert_business_profile(mut store, BusinessProfileRecord {
+            business_jid: biz.clone(), name: "Loja", description: "d", category: "Roupas", address: "Rua 1",
+            website: "https://loja.example", email: "a@b.com", hours: "9-18", verified: true,
+            away_enabled: false, away_message: "", updated_at: 1i64,
+        })? 
+        assert Store.load_business_profile(mut store, biz)? is .Some(_)
+        assert Store.list_business_profiles(mut store)?.len() == 1u64
+        Store.upsert_product(mut store, ProductRecord {
+            id: "prod1", business_jid: biz.clone(), name: "Camisa", description: "d", price_minor: 4990u64,
+            currency: "BRL", media_id: "", availability: "draft", created_at: 1i64, updated_at: 1i64,
+        })? 
+        assert Store.load_product(mut store, "prod1")? is .Some(_)
+        assert Store.list_products(mut store, biz)?.len() == 1u64
+        assert Store.count_products(mut store, biz)? == 1u64
+        Store.upsert_quick_reply(mut store, QuickReplyRecord { id: "qr1", business_jid: biz.clone(), shortcut: "/pix", text: "Chave", created_at: 1i64 })? 
+        assert Store.load_quick_reply(mut store, "qr1")? is .Some(_)
+        assert Store.list_quick_replies(mut store, biz)?.len() == 1u64
+        Store.upsert_label(mut store, LabelRecord { id: "lbl1", business_jid: biz.clone(), name: "VIP", color: 3u32, created_at: 1i64 })? 
+        assert Store.load_label(mut store, "lbl1")? is .Some(_)
+        assert Store.list_labels(mut store, biz)?.len() == 1u64
+        Store.assign_chat_label(mut store, "chat@s.whatsapp.net", "lbl1", 2i64)? 
+        assert Store.list_chat_labels(mut store, "chat@s.whatsapp.net")?.len() == 1u64
+        Store.upsert_order(mut store, OrderRecord { id: "ord1", business_jid: biz.clone(), customer_jid: "cust@s.whatsapp.net", currency: "BRL", status: "cart", total_minor: 4990u64, created_at: 1i64, updated_at: 1i64 })? 
+        Store.put_order_item(mut store, OrderItemRecord { order_id: "ord1", product_id: "prod1", quantity: 1u32, unit_price_minor: 4990u64 })? 
+        assert Store.load_order(mut store, "ord1")? is .Some(_)
+        assert Store.list_orders(mut store, biz)?.len() == 1u64
+        assert Store.count_order_items(mut store, "ord1")? == 1u64
+        assert Store.list_order_items(mut store, "ord1")?.len() == 1u64
+        assert Store.unassign_chat_label(mut store, "chat@s.whatsapp.net", "lbl1")?
+        assert Store.delete_quick_reply(mut store, "qr1")?
+        assert Store.delete_product(mut store, "prod1")?
+        assert Store.delete_label(mut store, "lbl1")?
+        Store.wipe_account(mut store)?
+        assert Store.list_business_profiles(mut store)?.len() == 0u64
+        assert Store.list_orders(mut store, biz)?.len() == 0u64
+        assert Store.list_order_items(mut store, "ord1")?.len() == 0u64
     }
 }
