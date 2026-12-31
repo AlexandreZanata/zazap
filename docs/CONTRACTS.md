@@ -296,7 +296,18 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M11 tests: 3 wabiz tests (2 contracts + validation/arithmetic/share), 2 waclient business manager tests, 1 wastore business store test. Workspace total **119/119**, 0 lint.
 - Live-network/payments boundary: local business state/catalog/orders only; live business catalog/order sync remains gated by issue #9 / `ZA_LIVE=1`; regional payments and mobile-managed automation remain external/verify and no payment processing is performed.
 
-## 15. Planned contracts (to implement with each milestone)
+## 15. Implemented contract: M12 desktop UX & platform seams (`pkg/wadesk`, `pkg/waclient`, CLI)
+
+- `wadesk` pure core (`caps: []`): desktop settings model with validation and key=value prefs codec (theme/follow-system, 7 locales + auto, zoom 50..200, refresh rates, notifications/previews/sounds/DND, tray/badge/autostart/start-minimized/single-instance/profile, spellcheck languages, privacy blur, lock-on-hide/idle, memory budget 128..4096 MiB, proxy mode/host/port/auth with password never persisted), theme/locale resolution and translations (en/pt-BR/es/fr/de/it/ru), zoom/memory clamps, proxy host/port/auth validation + redacted URL, PBKDF2-HMAC-SHA256 passcode hash/verify (10k..1M iterations, constant-time compare), deep-link parsing (wa.me, whatsapp://send, chat.whatsapp.com, channel links), notification decision/preview policy.
+- `waclient/desktop.blood`: validated profile directory paths, linear `ProfileLock` over OS `Fs.try_lock_path` single-instance lock, settings atomic file persistence/fallback, `.desktop` autostart entry generation/write/remove, privacy-safe diagnostics JSON (version/platform/schema_version/linked flags only; no JIDs, paths, keys or message content) + save.
+- Contracts (`wadesk/contract.blood`, `wadesk/wadesk_tests.blood`):
+  - App lock: **4 states** `Unconfigured`, `Unlocked`, `Locked`, `LockedOut` × **6 events** `SetupPasscode`, `Lock`, `UnlockSuccess`, `UnlockFail`, `DisablePasscode`, `Reset` = **24 pairs**, **6 valid / 18 invalid** vs independent oracle.
+  - Notification delivery: **7 states** `Idle`, `Pending`, `Delivered`, `Clicked`, `Dismissed`, `Suppressed`, `Failed` × **7 events** `Emit`, `DeliverOk`, `DeliverFail`, `Suppress`, `Click`, `Dismiss`, `Reset` = **49 pairs**, **10 valid / 39 invalid**.
+- CLI: `diagnose` prints privacy-safe JSON (no content/secrets); `--db` schema/linked awareness.
+- M12 tests: 3 wadesk tests (2 contracts + settings/prefs/lock/proxy/passcode + deep links/notifications), 2 waclient desktop seam tests (profile path/lock/settings/autostart; diagnostics). Workspace total **124/124**, 0 lint.
+- Platform boundary: native tray icon, OS notification daemon, permission portals, file dialogs, clipboard/drop UI hooks and full UI settings panels remain platform adapter work; core settings/contracts/locks/autostart entries/diagnostics are validated locally on Linux, Windows CI runs the same deterministic suite.
+
+## 16. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -324,10 +335,12 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Call permissions~~ | ~~M10~~ | **Implemented** — see §13 | | |
 | ~~Order lifecycle~~ | ~~M11~~ | **Implemented** — see §14 | | |
 | ~~Product lifecycle~~ | ~~M11~~ | **Implemented** — see §14 | | |
+| ~~App lock~~ | ~~M12~~ | **Implemented** — see §15 | | |
+| ~~Notification delivery~~ | ~~M12~~ | **Implemented** — see §15 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 16. Windows parity rule for contracts
+## 17. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

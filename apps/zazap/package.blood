@@ -1,6 +1,6 @@
 Package {
     name: "zazap"
-    version: "0.1.9-12-31-2026"
+    version: "0.1.10-12-31-2026"
     entry: "zazap.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [

@@ -1,4 +1,4 @@
-# Zazap beta 0.1 release notes (`0.1.009-12-31-2026`)
+# Zazap beta 0.1 release notes (`0.1.010-12-31-2026`)
 
 Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy are in
 [`docs/VERSIONING.md`](VERSIONING.md).
@@ -22,12 +22,13 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
 - M9: social core — status lifecycle/posts/feed/viewers/views/reactions/replies/privacy/expiry/delete + WABinary status node; channels/newsletters metadata/follow/mute/feed/reactions/views + node; communities metadata/roles/subgroups/announcement/edit/leave/delete + node; unified deduplicated view-event log; wastore schema v6; contracts status 6×7=42 (15/27), channel 5×7=35 (13/22), community 4×8=32 (11/21); CLI `bench-social`; benchmark `bench/results/zazap_m9_linux.json`; tests 107/107.
 - M10: calls core — new pure `pkg/wacall` (call lifecycle/ permission contracts, media/SDP validation, permission gating, X25519+HKDF call key derivation), wastore schema v7 calls/events/participants, waclient call manager (lifecycle advance/duration/missed/rejected, media mute/video/noise/screen-share controls, group participants up to 32 host-only add, history/favorites/missed, WABinary signaling offer/accept/reject/terminate/screen/media/reaction nodes); contracts call 8×9=72 (18/54), permission 4×4=16 (6/10); CLI `bench-call`; benchmark `bench/results/zazap_m10_linux.json`; tests 113/113.
 - M11: business core — pure `pkg/wabiz` validation/order arithmetic/contracts (order 6×6=36 pairs 10/26, product 5×7=35 pairs 10/25); wastore schema v8 profiles/products/quick replies/labels/chat labels/orders/order items; waclient manager for profile/away/verified/WABinary node, catalog lifecycle/caps/share/product node, quick reply CRUD/expand/caps, labels/chat assignment, cart order totals/currency/product validation and order lifecycle; CLI `bench-business`; benchmark `bench/results/zazap_m11_linux.json`; tests 119/119.
-- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `bench-group`, `bench-media`, `bench-social`, `bench-call`, `bench-business`, `status`, `logout`; version `0.1.009-12-31-2026`.
+- M12: desktop UX core — pure `pkg/wadesk` (settings validate/encode/decode with secret redaction, theme follow-system, 7 locales + auto, zoom/memory clamp, spellcheck, notification/DND/preview decisions, privacy flag, PBKDF2 passcode, proxy validation/redaction, deep links, lock/notification contracts); waclient platform seams (profile dirs, OS single-instance lock, settings persistence, autostart `.desktop` writer/remover, privacy-safe diagnostics) and CLI `diagnose`; contracts lock 4×6=24 (6/18), notification 7×7=49 (10/39); tests 124/124.
+- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `bench-group`, `bench-media`, `bench-social`, `bench-call`, `bench-business`, `diagnose`, `status`, `logout`; version `0.1.010-12-31-2026`.
 
 ## Verification performed (Linux)
 
-- `blood check` ok; `blood test` **119/119** (including contract matrices: client 7×8, transport 9×12,
-  pairing 6×11, retry 5×6, Noise 5×9, Signal 5×9, group 5×9, app-state sync 7×8, history sync 5×7, media transfer 7×10, status 6×7, channel 5×7, community 4×8, call 8×9, permission 4×4, order 6×6, product 5×7, UI 6×6); `blood lint` 0 findings.
+- `blood check` ok; `blood test` **124/124** (including contract matrices: client 7×8, transport 9×12,
+  pairing 6×11, retry 5×6, Noise 5×9, Signal 5×9, group 5×9, app-state sync 7×8, history sync 5×7, media transfer 7×10, status 6×7, channel 5×7, community 4×8, call 8×9, permission 4×4, order 6×6, product 5×7, lock 4×6, notification 7×7, UI 6×6); `blood lint` 0 findings.
 - Live transport smoke gated by `ZA_LIVE=1` connected to `wss://web.whatsapp.com/ws/chat` over TLS/WebSocket
   with `tls.Unaudited` and closed cleanly.
 - Mock QR pairing executed the Noise XX handshake, framed encrypted WABinary `pair-device`/ACK/`pair-success`
@@ -59,6 +60,6 @@ Real-account validation requires the owner's own phone and the live companion ap
   performed by the agent; `login --live` is gated by `ZA_LIVE=1` and refuses to fake a linked state.
 - Pair-code node encryption of the real service is represented by the contract and local deterministic
   path; live pair-code approval is pending owner validation.
-- Classic Signal v3 suite only (no Kyber/PQXDh/SPQR); M7 group sender keys use classic AES-256-CBC/HMAC + XEdDSA. M6 messaging, M7 groups/sync, M8 media, M9 social, M10 calls and M11 business are validated end-to-end over deterministic mock transport/wire bytes/CDN + real SQLite/cache files; live account messaging/groups/history/media/status/channels/communities/calls/business require the owner-phone pairing follow-up (#9), and native WebRTC/media capture/payments remain pending M12/external.
+- Classic Signal v3 suite only (no Kyber/PQXDh/SPQR); M7 group sender keys use classic AES-256-CBC/HMAC + XEdDSA. M6 messaging, M7 groups/sync, M8 media, M9 social, M10 calls and M11 business are validated end-to-end over deterministic mock transport/wire bytes/CDN + real SQLite/cache files; live account messaging/groups/history/media/status/channels/communities/calls/business require the owner-phone pairing follow-up (#9); native tray/OS notifications, WebRTC/media capture, OS permission portals and payments remain pending platform adapters/external.
 - Windows CI runs the same deterministic check/test/lint suite; Windows live/network and performance
   measurements are separate and not claimed here.

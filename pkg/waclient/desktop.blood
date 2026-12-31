@@ -1,0 +1,184 @@
+/// M12 desktop platform seams: profile paths/single-instance lock, settings persistence,
+/// autostart entry generation/removal and privacy-safe diagnostics.
+namespace waclient
+
+pub linear struct ProfileLock {
+    priv inner: std.sys.Fs.Lock,
+}
+
+fn desk_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn desk_err_io(_e: std.sys.IoError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn desk_err_desk(e: wadesk.DeskError) -> ClientError {
+    let kind = match e.kind {
+        wadesk.DeskErrorKind.InvalidTheme => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidLocale => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidZoom => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidProfile => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidProxy => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidPort => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidPasscode => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidSettings => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidLanguage => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidUrl => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidBudget => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.InvalidRefresh => ClientErrorKind.InvalidInput,
+        wadesk.DeskErrorKind.TooManyLanguages => ClientErrorKind.InvalidInput,
+    }
+    ClientError { kind }
+}
+
+/// Validate a profile name and return its directory under `base_dir/profiles/<name>`.
+pub fn profile_dir(base_dir: str, profile_name: str) -> str fails { ClientError } {
+    if base_dir.is_empty() || base_dir.len() > 1024u64 || !wadesk.valid_profile_name(profile_name) {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let profiles = std.path.join(base_dir, "profiles")
+    std.path.join(profiles, profile_name)
+}
+
+pub fn ensure_profile_dir(base_dir: str, profile_name: str) -> str needs { std.sys.Fs } fails { ClientError } {
+    let dir = profile_dir(base_dir, profile_name)?
+    try { std.sys.Fs.make_dir_all(dir)? } catch { e => fail desk_err_io(e) }
+    dir
+}
+
+pub fn profile_lock_path(base_dir: str, profile_name: str) -> str fails { ClientError } {
+    let dir = profile_dir(base_dir, profile_name)?
+    std.path.join(dir, "instance.lock")
+}
+
+/// Try to take the per-profile single-instance OS file lock (non-blocking).
+pub fn acquire_profile_lock(lock_path: str) -> Option<ProfileLock> needs { std.sys.Fs } fails { ClientError } {
+    if lock_path.is_empty() || lock_path.len() > 1024u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if std.path.parent_view(lock_path) is .Some(pv) {
+        let parent = pv.to_owned()
+        if parent.len() > 0u64 && parent != "." && parent != "/" {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail desk_err_io(e) }
+        }
+    }
+    let maybe = try { std.sys.Fs.try_lock_path(lock_path)? } catch { e => fail desk_err_io(e) }
+    match maybe {
+        .Some(inner) => .Some(ProfileLock { inner }),
+        .None => .None,
+    }
+}
+
+pub fn release_profile_lock(move lock: ProfileLock) needs { std.sys.Fs } {
+    let ProfileLock { inner } = lock
+    std.sys.Fs.Lock.release(move inner)
+}
+
+/// Persist validated desktop settings as key=value prefs (no proxy password secret).
+pub fn save_desktop_settings(path: str, settings: wadesk.DesktopSettings) needs { std.sys.Fs } fails { ClientError } {
+    if path.is_empty() || path.len() > 1024u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let encoded = try { wadesk.settings_encode(settings)? } catch { e => fail desk_err_desk(e) }
+    if std.path.parent_view(path) is .Some(pv) {
+        let parent = pv.to_owned()
+        if parent.len() > 0u64 && parent != "." && parent != "/" {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail desk_err_io(e) }
+        }
+    }
+    let payload = "${encoded}\n"
+    try { std.sys.write_text(path, payload)? } catch { e => fail desk_err_io(e) }
+}
+
+pub fn load_desktop_settings(path: str) -> wadesk.DesktopSettings needs { std.sys.Fs } {
+    if path.is_empty() { return wadesk.default_settings() }
+    let exists = try { std.sys.Fs.exists(path)? } catch { e => { let _ = e; false } }
+    if !exists { return wadesk.default_settings() }
+    let text = try { std.sys.Fs.read_text(path)? } catch { e => { let _ = e; "" } }
+    wadesk.settings_decode(text)
+}
+
+fn desk_valid_exec_path(path: str) -> bool {
+    if path.len() == 0u64 || path.len() > 512u64 { return false }
+    for b in std.bytes.of_str(path) {
+        if b < 32u8 || b == 127u8 || b == 34u8 { return false }
+    }
+    true
+}
+
+/// Generate a freedesktop-compatible autostart .desktop entry (path is caller-supplied).
+pub fn autostart_desktop_entry(binary_path: str, profile_name: str) -> str fails { ClientError } {
+    if !desk_valid_exec_path(binary_path) || !wadesk.valid_profile_name(profile_name) {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    let lines: Vec<str> = [
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=Zazap",
+        "Comment=Zazap messaging client",
+        "Exec=\"${binary_path}\" --profile \"${profile_name}\"",
+        "Terminal=false",
+        "X-GNOME-Autostart-enabled=true",
+    ]
+    std.text.join(lines, "\n")
+}
+
+pub fn autostart_file_path(autostart_dir: str, profile_name: str) -> str fails { ClientError } {
+    if autostart_dir.is_empty() || autostart_dir.len() > 1024u64 || !wadesk.valid_profile_name(profile_name) {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    std.path.join(autostart_dir, "zazap-${profile_name}.desktop")
+}
+
+pub fn write_autostart_entry(autostart_dir: str, binary_path: str, profile_name: str) -> str needs { std.sys.Fs } fails { ClientError } {
+    let content = autostart_desktop_entry(binary_path, profile_name)?
+    let path = autostart_file_path(autostart_dir, profile_name)?
+    try { std.sys.Fs.make_dir_all(autostart_dir)? } catch { e => fail desk_err_io(e) }
+    try { std.sys.write_text(path, "${content}\n")? } catch { e => fail desk_err_io(e) }
+    path
+}
+
+pub fn remove_autostart_entry(autostart_dir: str, profile_name: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let path = autostart_file_path(autostart_dir, profile_name)?
+    let exists = try { std.sys.Fs.exists(path)? } catch { e => fail desk_err_io(e) }
+    if !exists { return false }
+    try { std.sys.Fs.remove(path)? } catch { e => fail desk_err_io(e) }
+    true
+}
+
+fn desk_json_clean(value: str) -> str {
+    if value.len() == 0u64 || value.len() > 128u64 { return "unknown" }
+    for b in std.bytes.of_str(value) {
+        if b < 32u8 || b == 34u8 || b == 92u8 || b == 127u8 { return "unknown" }
+    }
+    value.clone()
+}
+
+/// Privacy-safe diagnostics: version/platform/schema/linked only; no JIDs, paths, keys or content.
+pub fn diagnostic_report(db_path: str, platform: str, version: str, timestamp: i64) -> str needs { std.sys.Fs } fails { ClientError } {
+    let schema_version = 0u32
+    let linked = false
+    if !db_path.is_empty() {
+        let exists = try { std.sys.Fs.exists(db_path)? } catch { e => fail desk_err_io(e) }
+        if exists {
+            let store = try { wastore.Store.open(db_path)? } catch { e => fail desk_err_store(e) }
+            schema_version = try { wastore.Store.schema_version(mut store)? } catch { e => { wastore.Store.close(move store); fail desk_err_store(e) } }
+            let auth = try { wastore.Store.load_auth(mut store)? } catch { e => { wastore.Store.close(move store); fail desk_err_store(e) } }
+            linked = auth is .Some(_)
+            wastore.Store.close(move store)
+        }
+    }
+    let safe_platform = desk_json_clean(platform)
+    let safe_version = desk_json_clean(version)
+    let linked_text = if linked { "true" } else { "false" }
+    "{\"schema\":1,\"version\":\"${safe_version}\",\"platform\":\"${safe_platform}\",\"schema_version\":${schema_version},\"linked\":${linked_text},\"message_content\":false,\"secrets_redacted\":true,\"timestamp\":${timestamp}}"
+}
+
+pub fn save_diagnostic_report(path: str, report: str) needs { std.sys.Fs } fails { ClientError } {
+    if path.is_empty() || path.len() > 1024u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if std.path.parent_view(path) is .Some(pv) {
+        let parent = pv.to_owned()
+        if parent.len() > 0u64 && parent != "." && parent != "/" {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail desk_err_io(e) }
+        }
+    }
+    try { std.sys.write_text(path, "${report}\n")? } catch { e => fail desk_err_io(e) }
+}

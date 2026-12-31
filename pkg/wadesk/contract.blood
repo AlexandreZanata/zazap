@@ -1,0 +1,171 @@
+/// M12 desktop state contracts: app-lock lifecycle and notification delivery lifecycle.
+namespace wadesk
+
+@derive(Copy, Eq, Show)
+pub enum LockState {
+    Unconfigured,
+    Unlocked,
+    Locked,
+    LockedOut,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LockEvent {
+    SetupPasscode,
+    Lock,
+    UnlockSuccess,
+    UnlockFail,
+    DisablePasscode,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeskTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_lock_states() -> Vec<LockState> {
+    let out: Vec<LockState> = []
+    out.push(LockState.Unconfigured)
+    out.push(LockState.Unlocked)
+    out.push(LockState.Locked)
+    out.push(LockState.LockedOut)
+    out
+}
+
+pub fn all_lock_events() -> Vec<LockEvent> {
+    let out: Vec<LockEvent> = []
+    out.push(LockEvent.SetupPasscode)
+    out.push(LockEvent.Lock)
+    out.push(LockEvent.UnlockSuccess)
+    out.push(LockEvent.UnlockFail)
+    out.push(LockEvent.DisablePasscode)
+    out.push(LockEvent.Reset)
+    out
+}
+
+pub fn lock_state_step(state: LockState, event: LockEvent) -> Result<LockState, DeskTransitionError> {
+    match state {
+        LockState.Unconfigured => match event {
+            LockEvent.SetupPasscode => .Ok(LockState.Unlocked),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        LockState.Unlocked => match event {
+            LockEvent.Lock => .Ok(LockState.Locked),
+            LockEvent.DisablePasscode => .Ok(LockState.Unconfigured),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        LockState.Locked => match event {
+            LockEvent.UnlockSuccess => .Ok(LockState.Unlocked),
+            LockEvent.UnlockFail => .Ok(LockState.LockedOut),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        LockState.LockedOut => match event {
+            LockEvent.Reset => .Ok(LockState.Locked),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn lock_state_label(s: LockState) -> str {
+    match s {
+        LockState.Unconfigured => "unconfigured",
+        LockState.Unlocked => "unlocked",
+        LockState.Locked => "locked",
+        LockState.LockedOut => "locked-out",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum NotificationState {
+    Idle,
+    Pending,
+    Delivered,
+    Clicked,
+    Dismissed,
+    Suppressed,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NotificationEvent {
+    Emit,
+    DeliverOk,
+    DeliverFail,
+    Suppress,
+    Click,
+    Dismiss,
+    Reset,
+}
+
+pub fn all_notification_states() -> Vec<NotificationState> {
+    let out: Vec<NotificationState> = []
+    out.push(NotificationState.Idle)
+    out.push(NotificationState.Pending)
+    out.push(NotificationState.Delivered)
+    out.push(NotificationState.Clicked)
+    out.push(NotificationState.Dismissed)
+    out.push(NotificationState.Suppressed)
+    out.push(NotificationState.Failed)
+    out
+}
+
+pub fn all_notification_events() -> Vec<NotificationEvent> {
+    let out: Vec<NotificationEvent> = []
+    out.push(NotificationEvent.Emit)
+    out.push(NotificationEvent.DeliverOk)
+    out.push(NotificationEvent.DeliverFail)
+    out.push(NotificationEvent.Suppress)
+    out.push(NotificationEvent.Click)
+    out.push(NotificationEvent.Dismiss)
+    out.push(NotificationEvent.Reset)
+    out
+}
+
+pub fn notification_state_step(state: NotificationState, event: NotificationEvent) -> Result<NotificationState, DeskTransitionError> {
+    match state {
+        NotificationState.Idle => match event {
+            NotificationEvent.Emit => .Ok(NotificationState.Pending),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        NotificationState.Pending => match event {
+            NotificationEvent.DeliverOk => .Ok(NotificationState.Delivered),
+            NotificationEvent.DeliverFail => .Ok(NotificationState.Failed),
+            NotificationEvent.Suppress => .Ok(NotificationState.Suppressed),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        NotificationState.Delivered => match event {
+            NotificationEvent.Click => .Ok(NotificationState.Clicked),
+            NotificationEvent.Dismiss => .Ok(NotificationState.Dismissed),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        NotificationState.Clicked => match event {
+            NotificationEvent.Dismiss => .Ok(NotificationState.Dismissed),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        NotificationState.Dismissed => match event {
+            NotificationEvent.Reset => .Ok(NotificationState.Idle),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        NotificationState.Suppressed => match event {
+            NotificationEvent.Reset => .Ok(NotificationState.Idle),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+        NotificationState.Failed => match event {
+            NotificationEvent.Reset => .Ok(NotificationState.Idle),
+            _ => .Err(DeskTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn notification_state_label(s: NotificationState) -> str {
+    match s {
+        NotificationState.Idle => "idle",
+        NotificationState.Pending => "pending",
+        NotificationState.Delivered => "delivered",
+        NotificationState.Clicked => "clicked",
+        NotificationState.Dismissed => "dismissed",
+        NotificationState.Suppressed => "suppressed",
+        NotificationState.Failed => "failed",
+    }
+}

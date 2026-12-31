@@ -207,6 +207,8 @@ M10 adds pure `pkg/wacall` (call lifecycle 8×9 contract, permission 4×4 contra
 
 M11 adds pure `pkg/wabiz` (order/product contracts, profile/catalog/quick-reply/label validation, cart arithmetic/share text), wastore schema v8 business tables and `waclient/business.blood` manager/WABinary business+product nodes; CLI `bench-business` and benchmark `bench/results/zazap_m11_linux.json`. Live business sync/payments remain external/pending #9. Workspace total after M11: **119/119 tests, 0 lint**.
 
+M12 adds pure `pkg/wadesk` (lock/notification contracts, settings/prefs, theme/i18n, zoom, passcode, proxy, notifications, deep links), waclient desktop seams (profile paths/OS single-instance lock, settings persistence, autostart entry, privacy-safe diagnostics) and CLI `diagnose`; native tray/OS notification/portal/UI wiring remains platform adapter work. Workspace total after M12: **124/124 tests, 0 lint**.
+
 ## 8. Rust-grade engineering practices in Blood
 
 Blood already provides ownership/borrowing, explicit effects and typed failures; Zazap applies the engineering discipline of high-quality Rust crates on top of it:

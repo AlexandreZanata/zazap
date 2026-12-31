@@ -1,0 +1,104 @@
+/// M12 desktop platform seam tests: profile paths/lock, settings persistence, autostart
+/// entry generation/removal and privacy-safe diagnostics.
+namespace waclient
+
+priv fn desk_seed(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v }
+    out
+}
+
+test "desktop profile paths, single-instance lock, settings persistence and autostart" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_desktop_")?
+        defer std.r#test.TempDir.close(move td)?
+        let base = std.path.join(td.path(), "config")
+        let expected_dir = std.path.join(std.path.join(base, "profiles"), "work")
+        assert profile_dir(base, "work")? == expected_dir
+        let e_bad_p = try { let _ = profile_dir(base, "Bad Name")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad_p is ClientErrorKind.InvalidInput
+        let e_bad_base = try { let _ = profile_dir("", "work")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_bad_base is ClientErrorKind.InvalidInput
+        let created = ensure_profile_dir(base, "work")?
+        assert created == expected_dir
+        assert std.sys.Fs.exists(expected_dir)?
+
+        let lock_path = profile_lock_path(base, "work")?
+        let l1 = match acquire_profile_lock(lock_path)? { .Some(l) => l, .None => { assert false; fail ClientError { kind: ClientErrorKind.InvalidState } } }
+        defer release_profile_lock(move l1)
+        let second_blocked = match acquire_profile_lock(lock_path)? {
+            .Some(l) => { release_profile_lock(move l); false }
+            .None => true,
+        }
+        assert second_blocked
+        assert profile_lock_path(base, "work")? == lock_path
+
+        let settings_path = std.path.join(expected_dir, "settings.conf")
+        let s0 = wadesk.default_settings()
+        s0.theme = wadesk.ThemeChoice.FollowSystem
+        s0.minimal_system = true
+        s0.locale = wadesk.LocaleChoice.PtBr
+        s0.zoom_percent = 125u32
+        s0.profile_name = "work"
+        s0.privacy_blur = true
+        s0.memory_budget_mb = 256u32
+        s0.proxy = wadesk.ProxyConfig { mode: wadesk.ProxyMode.Http, host: "proxy.example", port: 8080u16, username: "alice", password: "secret-value" }
+        save_desktop_settings(settings_path, s0)?
+        let raw = std.sys.Fs.read_text(settings_path)? 
+        assert raw.contains("theme=system") && raw.contains("zoom=125") && raw.contains("profile=work")
+        assert !raw.contains("secret-value")
+        let loaded = load_desktop_settings(settings_path)
+        assert loaded.theme is wadesk.ThemeChoice.FollowSystem && loaded.minimal_system && loaded.locale is wadesk.LocaleChoice.PtBr
+        assert loaded.zoom_percent == 125u32 && loaded.privacy_blur && loaded.memory_budget_mb == 256u32
+        assert loaded.proxy.mode is wadesk.ProxyMode.Http && loaded.proxy.host == "proxy.example" && loaded.proxy.port == 8080u16
+        assert loaded.proxy.username == "alice" && loaded.proxy.password == "runtime-secret"
+        let defaults = load_desktop_settings(std.path.join(expected_dir, "missing.conf"))
+        assert defaults.zoom_percent == 100u32 && defaults.profile_name == "default"
+        let bad_path = std.path.join(expected_dir, "bad.conf")
+        std.sys.write_text(bad_path, "zoom=999\ntheme=nope\nprofile=BAD\n")?
+        let fallback = load_desktop_settings(bad_path)
+        assert fallback.zoom_percent == 100u32 && fallback.theme is wadesk.ThemeChoice.ClassicDark
+        let bad_settings = wadesk.default_settings()
+        bad_settings.zoom_percent = 5u32
+        let e_save = try { save_desktop_settings(settings_path, bad_settings)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_save is ClientErrorKind.InvalidInput
+
+        let auto_dir = std.path.join(td.path(), "autostart")
+        let auto_path = write_autostart_entry(auto_dir, "/opt/zazap/zazap", "work")?
+        assert auto_path == autostart_file_path(auto_dir, "work")?
+        assert std.sys.Fs.exists(auto_path)?
+        let entry = std.sys.Fs.read_text(auto_path)?
+        assert entry.contains("[Desktop Entry]") && entry.contains("Exec=\"/opt/zazap/zazap\" --profile \"work\"") && entry.contains("X-GNOME-Autostart-enabled=true")
+        assert remove_autostart_entry(auto_dir, "work")?
+        assert !remove_autostart_entry(auto_dir, "work")?
+        let e_auto_bin = try { let _ = autostart_desktop_entry("bad\npath", "work")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_auto_bin is ClientErrorKind.InvalidInput
+        let e_auto_prof = try { let _ = autostart_desktop_entry("/opt/zazap", "BAD")?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e_auto_prof is ClientErrorKind.InvalidInput
+    }
+}
+
+test "diagnostics report is privacy-safe, schema-aware and file-persistable" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_diag_")?
+        defer std.r#test.TempDir.close(move td)?
+        let missing = std.path.join(td.path(), "missing.db")
+        let r0 = diagnostic_report(missing, "linux", "0.1.010-12-31-2026", 1000i64)?
+        assert r0.contains("\"version\":\"0.1.010-12-31-2026\"") && r0.contains("\"schema_version\":0")
+        assert r0.contains("\"linked\":false") && r0.contains("\"message_content\":false") && r0.contains("\"secrets_redacted\":true")
+        let r_bad = diagnostic_report(missing, "bad\"platform", "ver\\bad", 1001i64)?
+        assert r_bad.contains("\"platform\":\"unknown\"") && r_bad.contains("\"version\":\"unknown\"")
+
+        let db = std.path.join(td.path(), "linked.db")
+        let profile = AccountProfile { jid: "5511999999999:12@s.whatsapp.net", lid: "111@lid", platform: "linux", push_name: "Diag Test" }
+        let _ = mock_pair_qr(db, desk_seed(0x51u8), desk_seed(0x52u8), "DIAG-REF", profile, 1000i64)?
+        let r1 = diagnostic_report(db, "Linux", "0.1.010-12-31-2026", 2000i64)?
+        assert r1.contains("\"schema_version\":${wastore.SCHEMA_VERSION}") && r1.contains("\"linked\":true")
+        assert r1.contains("\"message_content\":false") && r1.contains("\"secrets_redacted\":true")
+        assert !r1.contains("5511999999999") && !r1.contains("Diag Test") && !r1.contains(db)
+        let report_path = std.path.join(td.path(), "diag.json")
+        save_diagnostic_report(report_path, r1)?
+        let saved = std.sys.Fs.read_text(report_path)?
+        assert saved.contains(r1)
+    }
+}
