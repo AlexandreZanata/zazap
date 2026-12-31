@@ -1,0 +1,171 @@
+/// App-state sync and history sync contracts (M7).
+namespace waclient
+
+@derive(Copy, Eq, Show)
+pub enum SyncPhase {
+    Idle,
+    Fetching,
+    Decoding,
+    Applying,
+    Synced,
+    Conflict,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SyncEvent {
+    Start,
+    FetchReady,
+    DecodeReady,
+    ApplyReady,
+    ConflictDetected,
+    Retry,
+    Fail,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SyncTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_sync_phases() -> Vec<SyncPhase> {
+    let out: Vec<SyncPhase> = []
+    out.push(SyncPhase.Idle)
+    out.push(SyncPhase.Fetching)
+    out.push(SyncPhase.Decoding)
+    out.push(SyncPhase.Applying)
+    out.push(SyncPhase.Synced)
+    out.push(SyncPhase.Conflict)
+    out.push(SyncPhase.Failed)
+    out
+}
+
+pub fn all_sync_events() -> Vec<SyncEvent> {
+    let out: Vec<SyncEvent> = []
+    out.push(SyncEvent.Start)
+    out.push(SyncEvent.FetchReady)
+    out.push(SyncEvent.DecodeReady)
+    out.push(SyncEvent.ApplyReady)
+    out.push(SyncEvent.ConflictDetected)
+    out.push(SyncEvent.Retry)
+    out.push(SyncEvent.Fail)
+    out.push(SyncEvent.Reset)
+    out
+}
+
+pub fn sync_phase_step(phase: SyncPhase, event: SyncEvent) -> Result<SyncPhase, SyncTransitionError> {
+    match phase {
+        SyncPhase.Idle => match event {
+            SyncEvent.Start => .Ok(SyncPhase.Fetching),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        SyncPhase.Fetching => match event {
+            SyncEvent.FetchReady => .Ok(SyncPhase.Decoding),
+            SyncEvent.Fail => .Ok(SyncPhase.Failed),
+            SyncEvent.Reset => .Ok(SyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        SyncPhase.Decoding => match event {
+            SyncEvent.DecodeReady => .Ok(SyncPhase.Applying),
+            SyncEvent.Fail => .Ok(SyncPhase.Failed),
+            SyncEvent.Reset => .Ok(SyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        SyncPhase.Applying => match event {
+            SyncEvent.ApplyReady => .Ok(SyncPhase.Synced),
+            SyncEvent.ConflictDetected => .Ok(SyncPhase.Conflict),
+            SyncEvent.Fail => .Ok(SyncPhase.Failed),
+            SyncEvent.Reset => .Ok(SyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        SyncPhase.Synced => match event {
+            SyncEvent.Start => .Ok(SyncPhase.Fetching),
+            SyncEvent.Reset => .Ok(SyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        SyncPhase.Conflict => match event {
+            SyncEvent.Retry => .Ok(SyncPhase.Fetching),
+            SyncEvent.Reset => .Ok(SyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        SyncPhase.Failed => match event {
+            SyncEvent.Retry => .Ok(SyncPhase.Fetching),
+            SyncEvent.Reset => .Ok(SyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum HistorySyncPhase {
+    Idle,
+    NotificationSeen,
+    Downloaded,
+    Applied,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum HistorySyncEvent {
+    Notification,
+    DownloadOk,
+    DownloadFail,
+    ApplyOk,
+    ApplyFail,
+    Retry,
+    Reset,
+}
+
+pub fn all_history_phases() -> Vec<HistorySyncPhase> {
+    let out: Vec<HistorySyncPhase> = []
+    out.push(HistorySyncPhase.Idle)
+    out.push(HistorySyncPhase.NotificationSeen)
+    out.push(HistorySyncPhase.Downloaded)
+    out.push(HistorySyncPhase.Applied)
+    out.push(HistorySyncPhase.Failed)
+    out
+}
+
+pub fn all_history_events() -> Vec<HistorySyncEvent> {
+    let out: Vec<HistorySyncEvent> = []
+    out.push(HistorySyncEvent.Notification)
+    out.push(HistorySyncEvent.DownloadOk)
+    out.push(HistorySyncEvent.DownloadFail)
+    out.push(HistorySyncEvent.ApplyOk)
+    out.push(HistorySyncEvent.ApplyFail)
+    out.push(HistorySyncEvent.Retry)
+    out.push(HistorySyncEvent.Reset)
+    out
+}
+
+pub fn history_phase_step(phase: HistorySyncPhase, event: HistorySyncEvent) -> Result<HistorySyncPhase, SyncTransitionError> {
+    match phase {
+        HistorySyncPhase.Idle => match event {
+            HistorySyncEvent.Notification => .Ok(HistorySyncPhase.NotificationSeen),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        HistorySyncPhase.NotificationSeen => match event {
+            HistorySyncEvent.DownloadOk => .Ok(HistorySyncPhase.Downloaded),
+            HistorySyncEvent.DownloadFail => .Ok(HistorySyncPhase.Failed),
+            HistorySyncEvent.Reset => .Ok(HistorySyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        HistorySyncPhase.Downloaded => match event {
+            HistorySyncEvent.ApplyOk => .Ok(HistorySyncPhase.Applied),
+            HistorySyncEvent.ApplyFail => .Ok(HistorySyncPhase.Failed),
+            HistorySyncEvent.Reset => .Ok(HistorySyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        HistorySyncPhase.Applied => match event {
+            HistorySyncEvent.Notification => .Ok(HistorySyncPhase.NotificationSeen),
+            HistorySyncEvent.Reset => .Ok(HistorySyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+        HistorySyncPhase.Failed => match event {
+            HistorySyncEvent.Retry => .Ok(HistorySyncPhase.NotificationSeen),
+            HistorySyncEvent.Reset => .Ok(HistorySyncPhase.Idle),
+            _ => .Err(SyncTransitionError.InvalidTransition),
+        },
+    }
+}

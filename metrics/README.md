@@ -14,7 +14,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | Field | Type | Description |
 |---|---|---|
 | `session_id` | string | UTC timestamp/ID, e.g. `2026-12-30T20:10:00Z-m1-wabinary` |
-| `phase` | string | Milestone: `M1`..`M6`, `UI` (native UI library slice) or `post-MVP` |
+| `phase` | string | Milestone: `M1`..`M7`, `UI` (native UI library slice) or `post-MVP` |
 | `task` | string | Short task name |
 | `model` | string | OpenCode model id, e.g. `opencode-go/deepseek-v4.1-flash` |
 | `started_at` / `ended_at` | string/null | ISO-8601 UTC |
@@ -50,6 +50,7 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 | M4 | wasignal X3DH/Double Ratchet + wastore SQLite migrations/CRUD | opencode-go/deepseek-v4.1-flash | — | 64/64 | 0 | — | — |
 | M5 | watransport + pairing/login + CLI + beta 0.1 policy/dependabol/perf audit | opencode-go/deepseek-v4.1-flash | — | 72/72 | 0 | — | — |
 | M6 | 1:1 messaging/receipts/outbox retry + Noise-framed mock transport + CLI send/watch/bench | opencode-go/deepseek-v4.1-flash | — | 77/77 | 0 | — | — |
+| M7 | groups & sync core (sender keys, group messaging, app-state/history sync) + CI efficiency | opencode-go/deepseek-v4.1-flash | — | 92/92 | 0 | — | — |
 
 ## Files
 

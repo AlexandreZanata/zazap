@@ -1,4 +1,4 @@
-# Zazap delivery queue after M5 (beta 0.1 line)
+# Zazap delivery queue (beta 0.1 line)
 
 Policy: **stay on `0.1` until validated with real users** (`0.1.NNN-MM-DD-YYYY`; see
 [`VERSIONING.md`](VERSIONING.md)). Every phase below lands through a PR with `blood check`, `blood test`,
@@ -19,7 +19,7 @@ not fake success.
   SignalMessage/PreKeySignalMessage wire mapping; wire `wasignal` sessions and `waclient` to the live
   Noise transport; outbox retry/backoff; inbound dispatch; CLI `send`, `watch`, reconnect policy; offline
   tests + gated live smoke; benchmark + telemetry.
-- [ ] **M7 — Groups & sync**: group metadata, sender keys, group messaging, app-state sync, history sync
+- [x] **M7 — Groups & sync** (local protocol/store core, contracts, benchmark; live account sync remains gated by #9): group metadata, sender keys, group messaging, app-state sync, history sync
   (validated against RECON IDs in README/docs/RECON.md); contracts for group state and sync actions.
 - [ ] **M8 — Media**: image/audio/video/document download/upload, progressive media, thumbnails,
   download manager, drag-drop/paste, media limits/cache bounds.

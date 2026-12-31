@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 3u32
+pub const SCHEMA_VERSION: u32 = 4u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -67,6 +67,43 @@ pub struct OutboxItem {
     pub created_at: i64,
     pub attempts: u32,
     pub wire_id: str,
+}
+
+pub struct GroupRecord {
+    pub jid: str,
+    pub subject: str,
+    pub description: str,
+    pub announce: bool,
+    pub locked: bool,
+    pub updated_at: i64,
+}
+
+pub struct GroupMemberRecord {
+    pub group_jid: str,
+    pub member_jid: str,
+    pub role: str,
+}
+
+pub struct AppStateRecord {
+    pub name: str,
+    pub value: Vec<u8>,
+    pub version: u64,
+    pub updated_at: i64,
+}
+
+pub struct ChatRecord {
+    pub jid: str,
+    pub name: str,
+    pub last_ts: i64,
+    pub unread: u32,
+}
+
+pub struct HistorySyncRecord {
+    pub id: u64,
+    pub sync_type: str,
+    pub payload: Vec<u8>,
+    pub processed: bool,
+    pub created_at: i64,
 }
 
 pub linear struct Store {
@@ -210,6 +247,9 @@ fn migration_sql(version: u32) -> str {
     }
     if version == 3u32 {
         return "ALTER TABLE messages ADD COLUMN wire_id TEXT NOT NULL DEFAULT ''; ALTER TABLE outbox ADD COLUMN wire_id TEXT NOT NULL DEFAULT ''; CREATE INDEX messages_wire ON messages(wire_id); CREATE INDEX outbox_wire ON outbox(wire_id);"
+    }
+    if version == 4u32 {
+        return "CREATE TABLE groups(jid TEXT PRIMARY KEY, subject TEXT NOT NULL, description TEXT NOT NULL, announce INTEGER NOT NULL DEFAULT 0, locked INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE TABLE group_members(group_jid TEXT NOT NULL, member_jid TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY(group_jid, member_jid)); CREATE TABLE sender_keys(group_jid TEXT NOT NULL, sender_jid TEXT NOT NULL, record BLOB NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(group_jid, sender_jid)); CREATE TABLE app_state(name TEXT PRIMARY KEY, value BLOB NOT NULL, version INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE chats(jid TEXT PRIMARY KEY, name TEXT NOT NULL, last_ts INTEGER NOT NULL, unread INTEGER NOT NULL DEFAULT 0); CREATE TABLE history_sync(id INTEGER PRIMARY KEY AUTOINCREMENT, sync_type TEXT NOT NULL, payload BLOB NOT NULL, processed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL); CREATE INDEX group_members_group ON group_members(group_jid); CREATE INDEX history_sync_processed ON history_sync(processed);"
     }
     ""
 }
@@ -501,6 +541,12 @@ pub fn Store.wipe_account(mut s: Store) needs { std.sys.Fs } fails { StoreError 
     let _ = exec_params(mut s.db, "DELETE FROM prekeys", [])?
     let _ = exec_params(mut s.db, "DELETE FROM sessions", [])?
     let _ = exec_params(mut s.db, "DELETE FROM outbox", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM groups", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM group_members", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM sender_keys", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM app_state", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM chats", [])?
+    let _ = exec_params(mut s.db, "DELETE FROM history_sync", [])?
     try {
         let _ = bsqlite.Database.exec(mut s.db, "COMMIT")?
     } catch {
@@ -521,4 +567,237 @@ pub fn Store.delete_outbox_by_wire(mut s: Store, wire_id: str) -> bool needs { s
     if wire_id.is_empty() { return false }
     let changed = exec_params(mut s.db, "DELETE FROM outbox WHERE wire_id = ?", [bsqlite.OwnedVal.text(wire_id)])?
     changed > 0i64
+}
+
+// ---------------------------------------------------------------------------
+// M7: groups, sender keys, app-state, chats and history sync
+// ---------------------------------------------------------------------------
+
+pub fn Store.upsert_group(mut s: Store, g: GroupRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO groups(jid, subject, description, announce, locked, updated_at) VALUES(?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(g.jid),
+        bsqlite.OwnedVal.text(g.subject),
+        bsqlite.OwnedVal.text(g.description),
+        bsqlite.OwnedVal.Int(if g.announce { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(if g.locked { 1i64 } else { 0i64 }),
+        bsqlite.OwnedVal.Int(g.updated_at),
+    ])?
+}
+
+pub fn Store.load_group(mut s: Store, jid: str) -> Option<GroupRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, subject, description, announce, locked, updated_at FROM groups WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(GroupRecord {
+        jid: cell_text(rs, 0u64, 0u64)?,
+        subject: cell_text(rs, 0u64, 1u64)?,
+        description: cell_text(rs, 0u64, 2u64)?,
+        announce: cell_i64(rs, 0u64, 3u64)? != 0i64,
+        locked: cell_i64(rs, 0u64, 4u64)? != 0i64,
+        updated_at: cell_i64(rs, 0u64, 5u64)?,
+    })
+}
+
+pub fn Store.list_groups(mut s: Store) -> Vec<GroupRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, subject, description, announce, locked, updated_at FROM groups ORDER BY jid", [])?
+    let out: Vec<GroupRecord> = []
+    for i in 0..rs.len() {
+        out.push(GroupRecord {
+            jid: cell_text(rs, i, 0u64)?,
+            subject: cell_text(rs, i, 1u64)?,
+            description: cell_text(rs, i, 2u64)?,
+            announce: cell_i64(rs, i, 3u64)? != 0i64,
+            locked: cell_i64(rs, i, 4u64)? != 0i64,
+            updated_at: cell_i64(rs, i, 5u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.delete_group(mut s: Store, jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "DELETE FROM group_members WHERE group_jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    let _ = exec_params(mut s.db, "DELETE FROM sender_keys WHERE group_jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    let changed = exec_params(mut s.db, "DELETE FROM groups WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    changed > 0i64
+}
+
+pub fn Store.upsert_group_member(mut s: Store, group_jid: str, member_jid: str, role: str) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO group_members(group_jid, member_jid, role) VALUES(?, ?, ?)", [
+        bsqlite.OwnedVal.text(group_jid),
+        bsqlite.OwnedVal.text(member_jid),
+        bsqlite.OwnedVal.text(role),
+    ])?
+}
+
+pub fn Store.remove_group_member(mut s: Store, group_jid: str, member_jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM group_members WHERE group_jid = ? AND member_jid = ?", [
+        bsqlite.OwnedVal.text(group_jid),
+        bsqlite.OwnedVal.text(member_jid),
+    ])?
+    changed > 0i64
+}
+
+pub fn Store.clear_group_members(mut s: Store, group_jid: str) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "DELETE FROM group_members WHERE group_jid = ?", [bsqlite.OwnedVal.text(group_jid)])?
+}
+
+pub fn Store.load_group_members(mut s: Store, group_jid: str) -> Vec<GroupMemberRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT group_jid, member_jid, role FROM group_members WHERE group_jid = ? ORDER BY member_jid", [bsqlite.OwnedVal.text(group_jid)])?
+    let out: Vec<GroupMemberRecord> = []
+    for i in 0..rs.len() {
+        out.push(GroupMemberRecord {
+            group_jid: cell_text(rs, i, 0u64)?,
+            member_jid: cell_text(rs, i, 1u64)?,
+            role: cell_text(rs, i, 2u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.count_group_members(mut s: Store, group_jid: str) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM group_members WHERE group_jid = ?", [bsqlite.OwnedVal.text(group_jid)])?
+    if rs.len() == 0u64 { return 0u64 }
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.put_sender_key(mut s: Store, group_jid: str, sender_jid: str, record: [u8], updated_at: i64) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO sender_keys(group_jid, sender_jid, record, updated_at) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(group_jid),
+        bsqlite.OwnedVal.text(sender_jid),
+        bsqlite.OwnedVal.blob(record),
+        bsqlite.OwnedVal.Int(updated_at),
+    ])?
+}
+
+pub fn Store.load_sender_key(mut s: Store, group_jid: str, sender_jid: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT record FROM sender_keys WHERE group_jid = ? AND sender_jid = ?", [
+        bsqlite.OwnedVal.text(group_jid),
+        bsqlite.OwnedVal.text(sender_jid),
+    ])?
+    if rs.len() == 0u64 { return .None }
+    .Some(cell_blob(rs, 0u64, 0u64)?)
+}
+
+pub fn Store.delete_sender_key(mut s: Store, group_jid: str, sender_jid: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "DELETE FROM sender_keys WHERE group_jid = ? AND sender_jid = ?", [
+        bsqlite.OwnedVal.text(group_jid),
+        bsqlite.OwnedVal.text(sender_jid),
+    ])?
+    changed > 0i64
+}
+
+pub fn Store.put_app_state(mut s: Store, name: str, value: [u8], version: u64, updated_at: i64) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO app_state(name, value, version, updated_at) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(name),
+        bsqlite.OwnedVal.blob(value),
+        bsqlite.OwnedVal.Int(version.to_i64()),
+        bsqlite.OwnedVal.Int(updated_at),
+    ])?
+}
+
+pub fn Store.load_app_state(mut s: Store, name: str) -> Option<AppStateRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT name, value, version, updated_at FROM app_state WHERE name = ?", [bsqlite.OwnedVal.text(name)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(AppStateRecord {
+        name: cell_text(rs, 0u64, 0u64)?,
+        value: cell_blob(rs, 0u64, 1u64)?,
+        version: cell_u64(rs, 0u64, 2u64)?,
+        updated_at: cell_i64(rs, 0u64, 3u64)?,
+    })
+}
+
+pub fn Store.list_app_state(mut s: Store) -> Vec<AppStateRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT name, value, version, updated_at FROM app_state ORDER BY name", [])?
+    let out: Vec<AppStateRecord> = []
+    for i in 0..rs.len() {
+        out.push(AppStateRecord {
+            name: cell_text(rs, i, 0u64)?,
+            value: cell_blob(rs, i, 1u64)?,
+            version: cell_u64(rs, i, 2u64)?,
+            updated_at: cell_i64(rs, i, 3u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.upsert_chat(mut s: Store, c: ChatRecord) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO chats(jid, name, last_ts, unread) VALUES(?, ?, ?, ?)", [
+        bsqlite.OwnedVal.text(c.jid),
+        bsqlite.OwnedVal.text(c.name),
+        bsqlite.OwnedVal.Int(c.last_ts),
+        bsqlite.OwnedVal.Int(c.unread.to_i64()),
+    ])?
+}
+
+pub fn Store.load_chat(mut s: Store, jid: str) -> Option<ChatRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, last_ts, unread FROM chats WHERE jid = ?", [bsqlite.OwnedVal.text(jid)])?
+    if rs.len() == 0u64 { return .None }
+    .Some(ChatRecord {
+        jid: cell_text(rs, 0u64, 0u64)?,
+        name: cell_text(rs, 0u64, 1u64)?,
+        last_ts: cell_i64(rs, 0u64, 2u64)?,
+        unread: cell_u64(rs, 0u64, 3u64)?.to_u32(),
+    })
+}
+
+pub fn Store.list_chats(mut s: Store) -> Vec<ChatRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT jid, name, last_ts, unread FROM chats ORDER BY last_ts DESC, jid", [])?
+    let out: Vec<ChatRecord> = []
+    for i in 0..rs.len() {
+        out.push(ChatRecord {
+            jid: cell_text(rs, i, 0u64)?,
+            name: cell_text(rs, i, 1u64)?,
+            last_ts: cell_i64(rs, i, 2u64)?,
+            unread: cell_u64(rs, i, 3u64)?.to_u32(),
+        })
+    }
+    out
+}
+
+pub fn Store.insert_history_sync(mut s: Store, sync_type: str, payload: [u8], created_at: i64) -> u64 needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "INSERT INTO history_sync(sync_type, payload, created_at) VALUES(?, ?, ?)", [
+        bsqlite.OwnedVal.text(sync_type),
+        bsqlite.OwnedVal.blob(payload),
+        bsqlite.OwnedVal.Int(created_at),
+    ])?
+    let rs = query_params(mut s.db, "SELECT last_insert_rowid()", [])?
+    cell_u64(rs, 0u64, 0u64)?
+}
+
+pub fn Store.load_history_sync(mut s: Store, id: u64) -> Option<HistorySyncRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, sync_type, payload, processed, created_at FROM history_sync WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    if rs.len() == 0u64 { return .None }
+    .Some(HistorySyncRecord {
+        id: cell_u64(rs, 0u64, 0u64)?,
+        sync_type: cell_text(rs, 0u64, 1u64)?,
+        payload: cell_blob(rs, 0u64, 2u64)?,
+        processed: cell_i64(rs, 0u64, 3u64)? != 0i64,
+        created_at: cell_i64(rs, 0u64, 4u64)?,
+    })
+}
+
+pub fn Store.mark_history_sync_processed(mut s: Store, id: u64) -> bool needs { std.sys.Fs } fails { StoreError } {
+    let changed = exec_params(mut s.db, "UPDATE history_sync SET processed = 1 WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
+    changed > 0i64
+}
+
+pub fn Store.list_history_sync(mut s: Store) -> Vec<HistorySyncRecord> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, sync_type, payload, processed, created_at FROM history_sync ORDER BY id", [])?
+    let out: Vec<HistorySyncRecord> = []
+    for i in 0..rs.len() {
+        out.push(HistorySyncRecord {
+            id: cell_u64(rs, i, 0u64)?,
+            sync_type: cell_text(rs, i, 1u64)?,
+            payload: cell_blob(rs, i, 2u64)?,
+            processed: cell_i64(rs, i, 3u64)? != 0i64,
+            created_at: cell_i64(rs, i, 4u64)?,
+        })
+    }
+    out
+}
+
+pub fn Store.message_wire_exists(mut s: Store, wire_id: str) -> bool needs { std.sys.Fs } fails { StoreError } {
+    if wire_id.is_empty() { return false }
+    let rs = query_params(mut s.db, "SELECT COUNT(*) FROM messages WHERE wire_id = ?", [bsqlite.OwnedVal.text(wire_id)])?
+    if rs.len() == 0u64 { return false }
+    cell_u64(rs, 0u64, 0u64)? > 0u64
 }

@@ -23,6 +23,16 @@ store-open/SQL-parse cost per call (each API call opens a fresh writer and bsqli
 work): this is the highest-priority M6 performance gap — keep a single long-lived Store in client/watch loops,
 add prepared statement caching, and batch message+session+outbox writes in one transaction.
 
+## M7 group messaging benchmark
+
+`bench/m7_group_bench.py` runs `zazap bench-group --dir <tmp> --iterations 50` three times; raw data is in
+`bench/results/zazap_m7_linux.json`. Measured on Linux: 50 mock group roundtrips (sender-key
+`send_group_text` + `receive_group_wire` over real SQLite stores) median 6898 ms, range 4985–7607 ms,
+avg 138.0 ms/roundtrip (range 99.7–152.1 ms), RSS ~8.3 MiB. This is ~2.4x slower than the M6 1:1 mock
+roundtrip because each group operation opens SQLite and reloads/rewrites group metadata, membership and
+sender-key state plus the message row. Same top optimization: long-lived Store handles, prepared statement
+cache and single-transaction batch for state + message + outbox writes.
+
 ## Prioritized gaps
 
 | Area | Gap / hot path | Proposed optimization | Status |
@@ -32,7 +42,7 @@ add prepared statement caching, and batch message+session+outbox writes in one t
 | AES/HMAC (Signal path) | Pure-Blood AES `gmul` recomputes 8-step multiplication per byte/column every round; per-message key expansion each message | Precompute AES T-tables/xtime tables at compile/runtime; reuse `AesGcmKey`/round keys across frames; compare with a SIMD/hardware backend behind a non-core adapter only if owner approves | Pending (profile first) |
 | Noise/transport | `std.crypto.aes_gcm_seal/open` called with key bytes; each call re-derives key schedule; frame path allocates `Vec` for ciphertext + framing; `WsConn.recv` copies binary payload into a new `Vec` | Keep `AesGcmKey` in `CipherState`; reuse a bounded receive buffer / frame decoder; batch small writes (magic/header+length+frame in one buffer) | Pending |
 | Receive/decrypt loop | `waclient` mock path uses synchronous copies; real dispatch should avoid decoding nodes twice and avoid cloning large BLOBs | Zero-copy WABinary slice decode for trusted inbound frames, bounded buffers, drop large payloads after persistence; parser streaming limits | Pending |
-| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session auth/state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4; statement cache/batching pending |
+| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session/group/sender-key state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4/M6/M7; statement cache/batching pending |
 | Session serialization | Full session blob re-encoded on every save; skipped-key list grows up to 1000 entries | Incremental/packed encoding, cap skipped-key memory with LRU/expiry, prefer compact fixed-width counters | Pending |
 | Crypto memory hygiene | Secret key material lives in ordinary arrays/Vec; zeroization is not systematic | Wrap secret buffers in `std.crypto.Secret`/`wipe` at boundaries; avoid logging errors with values (already enum-only) | Pending |
 | Renderer (UI/full client) | Real window 192 MiB RSS vs 50 MiB core, due wgpu/EGL/LLVM fallback; software fallback retains swapchain/texture allocations | Prefer hardware Vulkan backend where available; lazy font/atlas allocation; release renderer resources when hidden/minimized; measure with `bench/zazap_ui_bench.py` after each change | Open risk; reported honestly in `docs/BENCHMARK.md` |

@@ -202,7 +202,7 @@ Session lifecycle contract (`pkg/wasignal/contract.blood`): **5 phases** `Empty`
 
 Tests (`pkg/wastore/wastore_tests.blood`): v0->v2 migration, 0600 permission check, auth/prekey/session/message/outbox CRUD, atomic transaction rollback, legacy v1->v2 migration with data retained, newer schema refusal, corrupt file refusal.
 
-Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace total **64/64**, 0 lint. (wastore schema advanced to v3 in M6; migration tests now assert v1→v3.)
+Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace total **64/64**, 0 lint. (wastore schema advanced to v3 in M6 and v4 in M7; migration tests assert v1→v4.)
 
 ## 8. Implemented contract: watransport + waclient pairing (M5)
 
@@ -234,7 +234,22 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M6 tests (`pkg/waclient/messaging_tests.blood`): retry contract 30 pairs; waproto envelope/SignalMessage public roundtrip; full Alice→Bob prekey bootstrap (real `waproto` parse of wire prekey), Bob normal reply, delivery/read receipts updating status and removing outbox, prekey consumption, tampered ciphertext atomic failure + valid retry; full Noise_XX handshake + framed encrypted mock-transport exchange of a prekey message and delivery receipt; outbox backoff/due/exhausted/delete-by-wire. Workspace total **77/77**, 0 lint.
 - Live-network boundary: real companion account pairing is still the owner-phone follow-up (#9). M6 full protocol tests use real Noise/WABinary/wasignal/SQLite over deterministic mock transport; `ZA_LIVE=1` remains the gate for real network operations.
 
-## 10. Planned contracts (to implement with each milestone)
+## 10. Implemented contract: M7 groups & sync (`pkg/waproto`, `pkg/wasignal`, `pkg/wastore`, `pkg/waclient`, CLI)
+
+- `waproto` additions: public `SenderKeyDistributionMessage` (`group_id=1`, `axolotl_sender_key_distribution_message=2`), `HistorySyncNotification` (fileSha256=1, fileLength=2, mediaKey=3, directPath=4, syncType=5 enum 0..6, chunkOrder=6, originalMessageId=7), `SyncActionData` (`index=1`, `value=2`, `padding=3`, `version=4`) and `SyncActionValue` subset (`timestamp=1`, star=2, contact=3, mute=4, pin=5, labelEdit=12, archiveChat=15, markChatAsRead=18) with public encode/decode and round-trip tests.
+- `wasignal/sender_key.blood`: classic group sender keys — `SenderKeyDistribution`/`SenderKeyState`/`SenderKeyReceiver`; AES-256-CBC + HMAC-SHA256 (`WhisperGroup` HKDF) with XEdDSA signature over the wire body; bounded `MAX_SKIP_KEYS` window; out-of-order/duplicate/key-id/signature/tamper failures are atomic and leave receiver state unchanged; serialization for sender/receiver/distribution.
+- `wastore` schema **v4**: migration 4 adds `groups`, `group_members`, `sender_keys`, `app_state`, `chats`, `history_sync` tables + indexes; existing v1/v2/v3 databases migrate to v4; `wipe_account` clears the new tables too. CRUD: group/member CRUD + clear/delete; `put/load/delete_sender_key`; `put/load/list_app_state`; `upsert/load/list_chat`; `insert/load/list/mark_processed history_sync`; `message_wire_exists`.
+- `waclient/groups.blood`: `GroupMetadata`/`GroupMember` validation (1..1024 members, exactly one superadmin, unique member JIDs, roles member/admin/superadmin, subject/description bounds); WABinary `<group><participant/></group>` encode/decode; create/edit/announce/add/remove/role-change/leave/delete with admin role enforcement, last-admin/superadmin invariants, ownership transfer on superadmin leave, group deletion when last member leaves; sender-key distribution envelope + group text `<message><enc type=skmsg|skdist>`; send/receive enforce membership, announce-only blocks non-admin senders, duplicate/tamper atomicity, failed sender-key decrypt/insert leaves state/messages unchanged until success.
+- `waclient/sync.blood`: typed app-state mutations encoded through `SyncActionData`; apply outcomes `Applied`, `IgnoredStale`, `Duplicate`, `Conflict` (strictly higher version applied; lower stale; equal version+same value+timestamp duplicate; equal version different value/timestamp conflict); persisted `app_state` rows; history batches encoded as WABinary `<history>` nodes, validated (known sync type, unique chats/messages, chat membership), applied idempotently via wire-id dedupe, recorded as processed `history_sync` rows; history notification WABinary envelope.
+- Contracts (`group_contract.blood`, `sync_contract.blood`):
+  - Group lifecycle: **5 states** `Absent`, `Active`, `AnnounceOnly`, `Left`, `Deleted` × **9 events** `Create`, `EditMetadata`, `SetAnnounce`, `ClearAnnounce`, `AddMember`, `RemoveMember`, `Leave`, `Delete`, `Reset` = **45 pairs**, **15 valid / 30 invalid** vs independent oracle.
+  - App-state sync: **7 states** `Idle`, `Fetching`, `Decoding`, `Applying`, `Synced`, `Conflict`, `Failed` × **8 events** = **56 pairs**, **17 valid / 39 invalid**.
+  - History sync: **5 states** `Idle`, `NotificationSeen`, `Downloaded`, `Applied`, `Failed` × **7 events** = **35 pairs**, **11 valid / 24 invalid**.
+- CLI: `bench-group --dir PATH [--iterations N]` runs the deterministic two-account sender-key group roundtrip benchmark.
+- M7 tests: 3 waproto additions, 2 wasignal sender-key tests, 1 wastore M7 CRUD test, 3 group tests (metadata/CRUD/group messaging), 3 sync tests (contracts/mutation/history). Workspace total **92/92**, 0 lint.
+- Live-network boundary: owner real-account pairing remains issue #9; M7 is validated offline with deterministic wire bytes + real SQLite, live server group/app-state/history sync stays gated by `ZA_LIVE=1`.
+
+## 11. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -251,10 +266,13 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Pairing/login~~ | ~~M5~~ | **Implemented** — see §8 | | |
 | ~~M6 1:1 messaging/receipts/outbox~~ | ~~M6~~ | **Implemented** — see §9 | | |
 | ~~Reconnect/retry policy~~ | ~~M5/M6~~ | **Implemented** — see §9 | | |
+| ~~Group lifecycle~~ | ~~M7~~ | **Implemented** — see §10 | | |
+| ~~App-state sync~~ | ~~M7~~ | **Implemented** — see §10 | | |
+| ~~History sync~~ | ~~M7~~ | **Implemented** — see §10 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 11. Windows parity rule for contracts
+## 12. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

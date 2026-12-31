@@ -1,0 +1,302 @@
+/// M7 sync tests: app-state/history sync contracts, SyncActionData mutation round-trip,
+/// LWW/duplicate/conflict semantics and idempotent history sync application.
+namespace waclient
+
+priv fn expected_sync_phase(s: SyncPhase, e: SyncEvent) -> Option<SyncPhase> {
+    match s {
+        SyncPhase.Idle => match e {
+            SyncEvent.Start => .Some(SyncPhase.Fetching),
+            _ => .None,
+        },
+        SyncPhase.Fetching => match e {
+            SyncEvent.FetchReady => .Some(SyncPhase.Decoding),
+            SyncEvent.Fail => .Some(SyncPhase.Failed),
+            SyncEvent.Reset => .Some(SyncPhase.Idle),
+            _ => .None,
+        },
+        SyncPhase.Decoding => match e {
+            SyncEvent.DecodeReady => .Some(SyncPhase.Applying),
+            SyncEvent.Fail => .Some(SyncPhase.Failed),
+            SyncEvent.Reset => .Some(SyncPhase.Idle),
+            _ => .None,
+        },
+        SyncPhase.Applying => match e {
+            SyncEvent.ApplyReady => .Some(SyncPhase.Synced),
+            SyncEvent.ConflictDetected => .Some(SyncPhase.Conflict),
+            SyncEvent.Fail => .Some(SyncPhase.Failed),
+            SyncEvent.Reset => .Some(SyncPhase.Idle),
+            _ => .None,
+        },
+        SyncPhase.Synced => match e {
+            SyncEvent.Start => .Some(SyncPhase.Fetching),
+            SyncEvent.Reset => .Some(SyncPhase.Idle),
+            _ => .None,
+        },
+        SyncPhase.Conflict => match e {
+            SyncEvent.Retry => .Some(SyncPhase.Fetching),
+            SyncEvent.Reset => .Some(SyncPhase.Idle),
+            _ => .None,
+        },
+        SyncPhase.Failed => match e {
+            SyncEvent.Retry => .Some(SyncPhase.Fetching),
+            SyncEvent.Reset => .Some(SyncPhase.Idle),
+            _ => .None,
+        },
+    }
+}
+
+priv fn expected_history_phase(s: HistorySyncPhase, e: HistorySyncEvent) -> Option<HistorySyncPhase> {
+    match s {
+        HistorySyncPhase.Idle => match e {
+            HistorySyncEvent.Notification => .Some(HistorySyncPhase.NotificationSeen),
+            _ => .None,
+        },
+        HistorySyncPhase.NotificationSeen => match e {
+            HistorySyncEvent.DownloadOk => .Some(HistorySyncPhase.Downloaded),
+            HistorySyncEvent.DownloadFail => .Some(HistorySyncPhase.Failed),
+            HistorySyncEvent.Reset => .Some(HistorySyncPhase.Idle),
+            _ => .None,
+        },
+        HistorySyncPhase.Downloaded => match e {
+            HistorySyncEvent.ApplyOk => .Some(HistorySyncPhase.Applied),
+            HistorySyncEvent.ApplyFail => .Some(HistorySyncPhase.Failed),
+            HistorySyncEvent.Reset => .Some(HistorySyncPhase.Idle),
+            _ => .None,
+        },
+        HistorySyncPhase.Applied => match e {
+            HistorySyncEvent.Notification => .Some(HistorySyncPhase.NotificationSeen),
+            HistorySyncEvent.Reset => .Some(HistorySyncPhase.Idle),
+            _ => .None,
+        },
+        HistorySyncPhase.Failed => match e {
+            HistorySyncEvent.Retry => .Some(HistorySyncPhase.NotificationSeen),
+            HistorySyncEvent.Reset => .Some(HistorySyncPhase.Idle),
+            _ => .None,
+        },
+    }
+}
+
+test "app-state sync contract covers all 56 phase-event pairs against oracle" {
+    let phases = all_sync_phases()
+    let events = all_sync_events()
+    assert phases.len() == 7u64 && events.len() == 8u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_sync_phase(st, ev)
+            match sync_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 56u64
+    assert valid == 17u64 && invalid == 39u64
+    assert sync_phase_step(SyncPhase.Conflict, SyncEvent.Retry) is .Ok(SyncPhase.Fetching)
+}
+
+test "history sync contract covers all 35 phase-event pairs against oracle" {
+    let phases = all_history_phases()
+    let events = all_history_events()
+    assert phases.len() == 5u64 && events.len() == 7u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_history_phase(st, ev)
+            match history_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 35u64
+    assert valid == 11u64 && invalid == 24u64
+    assert history_phase_step(HistorySyncPhase.Failed, HistorySyncEvent.Retry) is .Ok(HistorySyncPhase.NotificationSeen)
+}
+
+test "sync mutation encodes/decodes all action types through waproto SyncActionData" {
+    let actions: Vec<str> = ["archive", "mute", "pin", "star", "read", "contact", "label"]
+    let values: Vec<str> = ["1", "0", "1", "1", "0", "Alice Silva", "VIP"]
+    for i in 0..actions.len() {
+        let padding: Vec<u8> = [1u8, 2u8, 3u8]
+        let m = SyncMutation {
+            key: "chat:5511999999999@s.whatsapp.net",
+            action: actions[i].clone(),
+            value: values[i].clone(),
+            version: 5u64 + i,
+            timestamp: 1_700_000_000i64 + i.to_i64(),
+            padding,
+        }
+        let enc = encode_sync_mutation(m)?
+        let dec = decode_sync_mutation(enc)?
+        assert dec.key == "chat:5511999999999@s.whatsapp.net"
+        assert dec.action == actions[i]
+        assert dec.value == values[i]
+        assert dec.version == 5u64 + i
+        assert dec.timestamp == 1_700_000_000i64 + i.to_i64()
+        assert dec.padding.len() == 3u64 && dec.padding[2u64] == 3u8
+    }
+    let empty_pad: Vec<u8> = []
+    let bad_action = SyncMutation { key: "chat:x", action: "unknown", value: "1", version: 1u64, timestamp: 1i64, padding: empty_pad.clone() }
+    let e1 = try { let _ = encode_sync_mutation(bad_action)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+    assert e1 is ClientErrorKind.InvalidInput
+    let bad_key = SyncMutation { key: "", action: "pin", value: "1", version: 1u64, timestamp: 1i64, padding: empty_pad.clone() }
+    let e2 = try { let _ = encode_sync_mutation(bad_key)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+    assert e2 is ClientErrorKind.InvalidInput
+    let bad_ts = SyncMutation { key: "chat:x", action: "pin", value: "1", version: 1u64, timestamp: -1i64, padding: empty_pad }
+    let e3 = try { let _ = encode_sync_mutation(bad_ts)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+    assert e3 is ClientErrorKind.InvalidInput
+    let e4 = try { let _ = decode_sync_mutation([0xffu8, 0xffu8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+    assert e4 is ClientErrorKind.Protocol || e4 is ClientErrorKind.InvalidInput
+}
+
+priv fn mut_at(key: str, action: str, value: str, version: u64, timestamp: i64) -> SyncMutation {
+    let pad: Vec<u8> = []
+    SyncMutation { key: key.clone(), action: action.clone(), value: value.clone(), version, timestamp, padding: pad }
+}
+
+test "app-state sync applies LWW, duplicate, stale and conflict outcomes and persists state" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_sync_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "sync.db")
+        let key = "chat:5511999999999@s.whatsapp.net"
+
+        let first: Vec<SyncMutation> = [mut_at(key, "archive", "1", 2u64, 100i64)]
+        let r1 = apply_sync_mutations(db, first)?
+        assert r1.len() == 1u64 && r1[0u64].result is SyncApplyResult.Applied && r1[0u64].version == 2u64
+        match load_sync_value(db, key, "archive")? {
+            .Some(v) => { assert v.value == "1" && v.version == 2u64 && v.updated_at == 100i64 }
+            .None => assert false,
+        }
+        let dup: Vec<SyncMutation> = [mut_at(key, "archive", "1", 2u64, 100i64)]
+        let r2 = apply_sync_mutations(db, dup)?
+        assert r2[0u64].result is SyncApplyResult.Duplicate && r2[0u64].version == 2u64
+        let conflict_val: Vec<SyncMutation> = [mut_at(key, "archive", "0", 2u64, 100i64)]
+        let r3 = apply_sync_mutations(db, conflict_val)?
+        assert r3[0u64].result is SyncApplyResult.Conflict
+        let conflict_ts: Vec<SyncMutation> = [mut_at(key, "archive", "1", 2u64, 101i64)]
+        let r4 = apply_sync_mutations(db, conflict_ts)?
+        assert r4[0u64].result is SyncApplyResult.Conflict
+        let stale: Vec<SyncMutation> = [mut_at(key, "archive", "0", 1u64, 102i64)]
+        let r5 = apply_sync_mutations(db, stale)?
+        assert r5[0u64].result is SyncApplyResult.IgnoredStale && r5[0u64].version == 2u64
+        match load_sync_value(db, key, "archive")? {
+            .Some(v) => assert v.value == "1" && v.version == 2u64,
+            .None => assert false,
+        }
+        let newer: Vec<SyncMutation> = [mut_at(key, "archive", "0", 3u64, 103i64)]
+        let r6 = apply_sync_mutations(db, newer)?
+        assert r6[0u64].result is SyncApplyResult.Applied && r6[0u64].version == 3u64
+        match load_sync_value(db, key, "archive")? {
+            .Some(v) => assert v.value == "0" && v.version == 3u64 && v.updated_at == 103i64,
+            .None => assert false,
+        }
+        let mixed: Vec<SyncMutation> = [
+            mut_at(key, "mute", "1", 1u64, 104i64),
+            mut_at(key, "mute", "1", 1u64, 104i64),
+            mut_at(key, "pin", "1", 7u64, 105i64),
+        ]
+        let r7 = apply_sync_mutations(db, mixed)?
+        assert r7.len() == 3u64
+        assert r7[0u64].result is SyncApplyResult.Applied && r7[1u64].result is SyncApplyResult.Duplicate && r7[2u64].result is SyncApplyResult.Applied
+        assert r7[0u64].index == "chat:5511999999999@s.whatsapp.net:mute"
+        match load_sync_value(db, key, "pin")? {
+            .Some(v) => assert v.value == "1" && v.version == 7u64,
+            .None => assert false,
+        }
+        assert load_sync_value(db, key, "contact")? is .None
+    }
+}
+
+priv fn sample_history_batch() -> HistoryBatch {
+    let chats: Vec<HistoryChat> = [
+        HistoryChat { jid: "5511999999999@s.whatsapp.net", name: "Alice", last_ts: 1_700_000_100i64, unread: 1u32 },
+        HistoryChat { jid: "120363000000000001@g.us", name: "Grupo", last_ts: 1_700_000_200i64, unread: 5u32 },
+    ]
+    let messages: Vec<HistoryMessage> = [
+        HistoryMessage { chat_jid: "5511999999999@s.whatsapp.net", sender_jid: "5511999999999@s.whatsapp.net", wire_id: "HIST-1", timestamp: 1_700_000_090i64, text: "antiga" },
+        HistoryMessage { chat_jid: "120363000000000001@g.us", sender_jid: "5511888888888@s.whatsapp.net", wire_id: "HIST-2", timestamp: 1_700_000_190i64, text: "grupo antigo" },
+    ]
+    HistoryBatch { sync_type: "recent", chunk_order: 1u32, chats, messages }
+}
+
+test "history sync batch round-trip, idempotent apply and notification wire" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_hist_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "hist.db")
+        let wire = encode_history_batch(sample_history_batch())?
+        let batch = decode_history_batch(wire)?
+        assert batch.sync_type == "recent" && batch.chunk_order == 1u32
+        assert batch.chats.len() == 2u64 && batch.messages.len() == 2u64
+        assert batch.messages[1u64].text == "grupo antigo"
+
+        let out1 = apply_history_sync_wire(db, wire.clone(), 1_700_001_000i64)?
+        assert out1.chats_applied == 2u64 && out1.messages_applied == 2u64 && out1.messages_duplicated == 0u64
+        assert out1.history_id > 0u64
+        let out2 = apply_history_sync_wire(db, wire, 1_700_001_001i64)?
+        assert out2.chats_applied == 2u64 && out2.messages_applied == 0u64 && out2.messages_duplicated == 2u64
+
+        let store = wastore.Store.open(db)?
+        defer wastore.Store.close(move store)
+        assert wastore.Store.list_chats(mut store)?.len() == 2u64
+        match wastore.Store.load_chat(mut store, "120363000000000001@g.us")? {
+            .Some(c) => assert c.name == "Grupo" && c.unread == 5u32 && c.last_ts == 1_700_000_200i64,
+            .None => assert false,
+        }
+        assert wastore.Store.load_messages(mut store, "5511999999999@s.whatsapp.net")?.len() == 1u64
+        assert wastore.Store.load_messages(mut store, "120363000000000001@g.us")?.len() == 1u64
+        let hs = wastore.Store.list_history_sync(mut store)?
+        assert hs.len() == 2u64 && hs[0u64].processed && hs[1u64].processed
+
+        // Malformed batches fail closed.
+        let dup_chats: Vec<HistoryChat> = [
+            HistoryChat { jid: "a@s.whatsapp.net", name: "A", last_ts: 1i64, unread: 0u32 },
+            HistoryChat { jid: "a@s.whatsapp.net", name: "A2", last_ts: 2i64, unread: 0u32 },
+        ]
+        let no_msgs: Vec<HistoryMessage> = []
+        let bad_dup = HistoryBatch { sync_type: "recent", chunk_order: 0u32, chats: dup_chats, messages: no_msgs }
+        let e1 = try { let _ = encode_history_batch(bad_dup)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e1 is ClientErrorKind.InvalidInput
+        let one_chat: Vec<HistoryChat> = [HistoryChat { jid: "a@s.whatsapp.net", name: "A", last_ts: 1i64, unread: 0u32 }]
+        let bad_msg: Vec<HistoryMessage> = [HistoryMessage { chat_jid: "b@s.whatsapp.net", sender_jid: "a@s.whatsapp.net", wire_id: "W", timestamp: 1i64, text: "x" }]
+        let bad_chat = HistoryBatch { sync_type: "recent", chunk_order: 0u32, chats: one_chat, messages: bad_msg }
+        let e2 = try { let _ = encode_history_batch(bad_chat)?; ClientErrorKind.InvalidInput } catch { e => e.kind }
+        assert e2 is ClientErrorKind.InvalidInput
+        let e3 = try { let _ = decode_history_batch([9u8, 9u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert e3 is ClientErrorKind.Protocol
+
+        // History sync notification wire round-trip.
+        let n = waproto.default_history_sync_notification()
+        n.file_sha256 = .Some([1u8, 2u8, 3u8])
+        n.file_length = .Some(2048u64)
+        n.media_key = .Some([4u8, 5u8])
+        n.direct_path = .Some("/v1/history")
+        n.sync_type = .Some(waproto.HistorySyncType.Recent)
+        n.chunk_order = .Some(2u32)
+        n.original_message_id = .Some("HIST-NOTIF-1")
+        let nw = encode_history_notification_wire(n)?
+        let nd = decode_history_notification_wire(nw)?
+        assert nd.original_message_id is .Some(_)
+        assert nd.chunk_order is .Some(_)
+        assert nd.file_length == .Some(2048u64)
+        assert nd.sync_type is .Some(_)
+        let bad_n = try { let _ = decode_history_notification_wire([1u8, 2u8])?; ClientErrorKind.Protocol } catch { e => e.kind }
+        assert bad_n is ClientErrorKind.Protocol
+    }
+}

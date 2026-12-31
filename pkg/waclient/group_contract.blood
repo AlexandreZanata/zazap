@@ -1,0 +1,96 @@
+/// Group lifecycle/state contract (M7).
+namespace waclient
+
+@derive(Copy, Eq, Show)
+pub enum GroupPhase {
+    Absent,
+    Active,
+    AnnounceOnly,
+    Left,
+    Deleted,
+}
+
+@derive(Copy, Eq, Show)
+pub enum GroupEvent {
+    Create,
+    EditMetadata,
+    SetAnnounce,
+    ClearAnnounce,
+    AddMember,
+    RemoveMember,
+    Leave,
+    Delete,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum GroupTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_group_phases() -> Vec<GroupPhase> {
+    let out: Vec<GroupPhase> = []
+    out.push(GroupPhase.Absent)
+    out.push(GroupPhase.Active)
+    out.push(GroupPhase.AnnounceOnly)
+    out.push(GroupPhase.Left)
+    out.push(GroupPhase.Deleted)
+    out
+}
+
+pub fn all_group_events() -> Vec<GroupEvent> {
+    let out: Vec<GroupEvent> = []
+    out.push(GroupEvent.Create)
+    out.push(GroupEvent.EditMetadata)
+    out.push(GroupEvent.SetAnnounce)
+    out.push(GroupEvent.ClearAnnounce)
+    out.push(GroupEvent.AddMember)
+    out.push(GroupEvent.RemoveMember)
+    out.push(GroupEvent.Leave)
+    out.push(GroupEvent.Delete)
+    out.push(GroupEvent.Reset)
+    out
+}
+
+pub fn group_phase_step(phase: GroupPhase, event: GroupEvent) -> Result<GroupPhase, GroupTransitionError> {
+    match phase {
+        GroupPhase.Absent => match event {
+            GroupEvent.Create => .Ok(GroupPhase.Active),
+            _ => .Err(GroupTransitionError.InvalidTransition),
+        },
+        GroupPhase.Active => match event {
+            GroupEvent.EditMetadata => .Ok(GroupPhase.Active),
+            GroupEvent.SetAnnounce => .Ok(GroupPhase.AnnounceOnly),
+            GroupEvent.AddMember | GroupEvent.RemoveMember => .Ok(GroupPhase.Active),
+            GroupEvent.Leave => .Ok(GroupPhase.Left),
+            GroupEvent.Delete => .Ok(GroupPhase.Deleted),
+            _ => .Err(GroupTransitionError.InvalidTransition),
+        },
+        GroupPhase.AnnounceOnly => match event {
+            GroupEvent.EditMetadata => .Ok(GroupPhase.AnnounceOnly),
+            GroupEvent.ClearAnnounce => .Ok(GroupPhase.Active),
+            GroupEvent.AddMember | GroupEvent.RemoveMember => .Ok(GroupPhase.AnnounceOnly),
+            GroupEvent.Leave => .Ok(GroupPhase.Left),
+            GroupEvent.Delete => .Ok(GroupPhase.Deleted),
+            _ => .Err(GroupTransitionError.InvalidTransition),
+        },
+        GroupPhase.Left => match event {
+            GroupEvent.Reset => .Ok(GroupPhase.Absent),
+            _ => .Err(GroupTransitionError.InvalidTransition),
+        },
+        GroupPhase.Deleted => match event {
+            GroupEvent.Reset => .Ok(GroupPhase.Absent),
+            _ => .Err(GroupTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn group_phase_label(p: GroupPhase) -> str {
+    match p {
+        GroupPhase.Absent => "absent",
+        GroupPhase.Active => "active",
+        GroupPhase.AnnounceOnly => "announce-only",
+        GroupPhase.Left => "left",
+        GroupPhase.Deleted => "deleted",
+    }
+}

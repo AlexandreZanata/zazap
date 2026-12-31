@@ -1,0 +1,484 @@
+/// M7 app-state sync (LWW/duplicate/conflict mutations with waproto SyncActionData),
+/// history sync batches over WABinary, and history-sync notification envelopes.
+namespace waclient
+
+pub struct SyncMutation {
+    pub key: str,
+    pub action: str,
+    pub value: str,
+    pub version: u64,
+    pub timestamp: i64,
+    pub padding: Vec<u8>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SyncApplyResult {
+    Applied,
+    IgnoredStale,
+    Duplicate,
+    Conflict,
+}
+
+pub struct SyncOutcome {
+    pub index: str,
+    pub result: SyncApplyResult,
+    pub version: u64,
+}
+
+pub struct SyncStateValue {
+    pub key: str,
+    pub action: str,
+    pub value: str,
+    pub version: u64,
+    pub updated_at: i64,
+}
+
+pub struct HistoryChat {
+    pub jid: str,
+    pub name: str,
+    pub last_ts: i64,
+    pub unread: u32,
+}
+
+pub struct HistoryMessage {
+    pub chat_jid: str,
+    pub sender_jid: str,
+    pub wire_id: str,
+    pub timestamp: i64,
+    pub text: str,
+}
+
+pub struct HistoryBatch {
+    pub sync_type: str,
+    pub chunk_order: u32,
+    pub chats: Vec<HistoryChat>,
+    pub messages: Vec<HistoryMessage>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct HistorySyncOutcome {
+    pub history_id: u64,
+    pub chats_applied: u64,
+    pub messages_applied: u64,
+    pub messages_duplicated: u64,
+}
+
+fn syn_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn syn_err_proto(_e: waproto.WireError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn syn_err_codec(_e: wabinary.CodecError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn syn_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail syn_err_store(e) }
+}
+
+fn parse_bool_value(v: str) -> Option<bool> {
+    if v == "1" || v == "true" { return .Some(true) }
+    if v == "0" || v == "false" { return .Some(false) }
+    .None
+}
+
+fn bool_value(b: bool) -> str {
+    if b { "1" } else { "0" }
+}
+
+fn action_value(m: SyncMutation) -> waproto.SyncActionValue fails { ClientError } {
+    if m.timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let v = waproto.default_sync_action_value()
+    v.timestamp = .Some(m.timestamp.to_u64())
+    if m.action == "archive" {
+        let b = match parse_bool_value(m.value) { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.archive_chat_action = .Some(waproto.ArchiveChatAction { archived: .Some(b) })
+    } else if m.action == "mute" {
+        let b = match parse_bool_value(m.value) { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.mute_action = .Some(waproto.MuteAction { muted: .Some(b), mute_end_timestamp: .None })
+    } else if m.action == "pin" {
+        let b = match parse_bool_value(m.value) { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.pin_action = .Some(waproto.PinAction { pinned: .Some(b) })
+    } else if m.action == "star" {
+        let b = match parse_bool_value(m.value) { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.star_action = .Some(waproto.StarAction { starred: .Some(b) })
+    } else if m.action == "read" {
+        let b = match parse_bool_value(m.value) { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.mark_chat_as_read_action = .Some(waproto.MarkChatAsReadAction { read: .Some(b) })
+    } else if m.action == "contact" {
+        if m.value.is_empty() { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.contact_action = .Some(waproto.ContactAction { full_name: .Some(m.value.clone()), first_name: .None })
+    } else if m.action == "label" {
+        if m.value.is_empty() { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+        v.label_edit_action = .Some(waproto.LabelEditAction { name: .Some(m.value.clone()), color: .None, deleted: .Some(false) })
+    } else {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    v
+}
+
+/// Encode a mutation through the public waproto SyncActionData schema.
+pub fn encode_sync_mutation(m: SyncMutation) -> Vec<u8> fails { ClientError } {
+    if m.key.is_empty() { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    if m.version > 4_294_967_295u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let d = waproto.default_sync_action_data()
+    d.index = .Some(m.key.clone())
+    d.value = .Some(action_value(m)?)
+    d.version = .Some(m.version.to_u32())
+    if m.padding.len() > 0u64 { d.padding = .Some(m.padding.clone()) }
+    try { waproto.encode_sync_action_data(d)? } catch { e => fail syn_err_proto(e) }
+}
+
+/// Decode a SyncActionData wire payload back into one typed mutation (exactly one action set).
+pub fn decode_sync_mutation(bytes: [u8]) -> SyncMutation fails { ClientError } {
+    let d = try { waproto.decode_sync_action_data(bytes)? } catch { e => fail syn_err_proto(e) }
+    let index = match d.index { .Some(v) => v, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+    let version = match d.version { .Some(v) => v, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+    let v = match d.value { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+    let timestamp_u = match v.timestamp { .Some(x) => x, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+    if timestamp_u > 9_223_372_036_854_775_807u64 { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let action: str = ""
+    let value: str = ""
+    let count = 0u8
+    match v.archive_chat_action {
+        .Some(a) => {
+            count += 1u8
+            action = "archive"
+            match a.archived { .Some(b) => value = bool_value(b), .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    match v.mute_action {
+        .Some(a) => {
+            count += 1u8
+            action = "mute"
+            match a.muted { .Some(b) => value = bool_value(b), .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    match v.pin_action {
+        .Some(a) => {
+            count += 1u8
+            action = "pin"
+            match a.pinned { .Some(b) => value = bool_value(b), .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    match v.star_action {
+        .Some(a) => {
+            count += 1u8
+            action = "star"
+            match a.starred { .Some(b) => value = bool_value(b), .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    match v.mark_chat_as_read_action {
+        .Some(a) => {
+            count += 1u8
+            action = "read"
+            match a.read { .Some(b) => value = bool_value(b), .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    match v.contact_action {
+        .Some(a) => {
+            count += 1u8
+            action = "contact"
+            match a.full_name { .Some(x) => value = x, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    match v.label_edit_action {
+        .Some(a) => {
+            count += 1u8
+            action = "label"
+            match a.name { .Some(x) => value = x, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+        .None => {}
+    }
+    if count != 1u8 { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let padding: Vec<u8> = match d.padding { .Some(p) => p, .None => [] }
+    SyncMutation { key: index, action, value, version: version.to_u64(), timestamp: timestamp_u.to_i64(), padding }
+}
+
+fn state_name(m: SyncMutation) -> str {
+    "${m.key}:${m.action}"
+}
+
+/// Apply a batch of typed mutations in order. Version is primary; same version with same
+/// value+timestamp is a duplicate, same version with different content is a conflict, and
+/// lower versions are ignored. Persisted state is updated only for Applied outcomes.
+pub fn apply_sync_mutations(db_path: str, mutations: Vec<SyncMutation>) -> Vec<SyncOutcome> needs { std.sys.Fs } fails { ClientError } {
+    let store = syn_open(db_path)?
+    defer wastore.Store.close(move store)
+    let out: Vec<SyncOutcome> = []
+    for i in 0..mutations.len() {
+        let normalized = decode_sync_mutation(encode_sync_mutation(mutations[i])?)?
+        let name = state_name(normalized)
+        let new_bytes: Vec<u8> = std.bytes.of_str(normalized.value)
+        let existing = try { wastore.Store.load_app_state(mut store, name)? } catch { e => fail syn_err_store(e) }
+        match existing {
+            .None => {
+                try { wastore.Store.put_app_state(mut store, name, new_bytes, normalized.version, normalized.timestamp)? } catch { e => fail syn_err_store(e) }
+                out.push(SyncOutcome { index: name, result: SyncApplyResult.Applied, version: normalized.version })
+            }
+            .Some(cur) => {
+                if normalized.version < cur.version {
+                    out.push(SyncOutcome { index: name, result: SyncApplyResult.IgnoredStale, version: cur.version })
+                } else if normalized.version == cur.version {
+                    if new_bytes == cur.value && normalized.timestamp == cur.updated_at {
+                        out.push(SyncOutcome { index: name, result: SyncApplyResult.Duplicate, version: cur.version })
+                    } else {
+                        out.push(SyncOutcome { index: name, result: SyncApplyResult.Conflict, version: cur.version })
+                    }
+                } else {
+                    try { wastore.Store.put_app_state(mut store, name, new_bytes, normalized.version, normalized.timestamp)? } catch { e => fail syn_err_store(e) }
+                    out.push(SyncOutcome { index: name, result: SyncApplyResult.Applied, version: normalized.version })
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn load_sync_value(db_path: str, key: str, action: str) -> Option<SyncStateValue> needs { std.sys.Fs } fails { ClientError } {
+    let store = syn_open(db_path)?
+    defer wastore.Store.close(move store)
+    let name = "${key}:${action}"
+    let rec = match (try { wastore.Store.load_app_state(mut store, name)? } catch { e => fail syn_err_store(e) }) {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let value = try { std.bytes.to_str(rec.value)? } catch { _ => fail ClientError { kind: ClientErrorKind.Store } }
+    .Some(SyncStateValue { key: key.clone(), action: action.clone(), value, version: rec.version, updated_at: rec.updated_at })
+}
+
+fn valid_history_type(t: str) -> bool {
+    t == "initial_bootstrap" || t == "initial_status_v3" || t == "full" || t == "recent" || t == "push_name" || t == "non_blocking_data" || t == "on_demand"
+}
+
+fn h_attr(node: wabinary.Node, key: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].key == key { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+fn parse_i64_or_fail(s: str) -> i64 fails { ClientError } {
+    try { std.num.parse_i64(s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
+
+fn parse_u32_or_fail(s: str) -> u32 fails { ClientError } {
+    let v = try { std.num.parse_u32(s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    v
+}
+
+fn validate_history_batch(b: HistoryBatch) -> bool {
+    if !valid_history_type(b.sync_type) { return false }
+    for i in 0..b.chats.len() {
+        let c = b.chats[i]
+        if c.jid.is_empty() || c.jid.len() > 128u64 || c.name.len() > 256u64 { return false }
+        for j in 0..i {
+            if b.chats[j].jid == c.jid { return false }
+        }
+    }
+    for i in 0..b.messages.len() {
+        let m = b.messages[i]
+        if m.chat_jid.is_empty() || m.sender_jid.is_empty() || m.wire_id.is_empty() || m.text.is_empty() { return false }
+        if m.wire_id.len() > 128u64 || m.text.len() > 100_000u64 { return false }
+        let chat_found = false
+        for j in 0..b.chats.len() {
+            if b.chats[j].jid == m.chat_jid { chat_found = true }
+        }
+        if !chat_found { return false }
+        for j in 0..i {
+            if b.messages[j].wire_id == m.wire_id { return false }
+        }
+    }
+    true
+}
+
+/// Encode a history sync batch as a WABinary `<history>` node.
+pub fn encode_history_batch(batch: HistoryBatch) -> Vec<u8> fails { ClientError } {
+    if !validate_history_batch(batch) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let children: Vec<wabinary.Node> = []
+    for i in 0..batch.chats.len() {
+        let c = batch.chats[i]
+        children.push(wabinary.Node {
+            tag: "chat",
+            attrs: [
+                wabinary.Attr { key: "jid", value: c.jid.clone() },
+                wabinary.Attr { key: "name", value: c.name.clone() },
+                wabinary.Attr { key: "last_ts", value: "${c.last_ts}" },
+                wabinary.Attr { key: "unread", value: "${c.unread}" },
+            ],
+            content: wabinary.NodeContent.Empty,
+        })
+    }
+    for i in 0..batch.messages.len() {
+        let m = batch.messages[i]
+        let body: Vec<u8> = std.bytes.of_str(m.text)
+        let body_node = wabinary.Node { tag: "body", attrs: [], content: wabinary.NodeContent.Bytes(body) }
+        let msg_children: Vec<wabinary.Node> = [body_node]
+        children.push(wabinary.Node {
+            tag: "message",
+            attrs: [
+                wabinary.Attr { key: "chat", value: m.chat_jid.clone() },
+                wabinary.Attr { key: "sender", value: m.sender_jid.clone() },
+                wabinary.Attr { key: "id", value: m.wire_id.clone() },
+                wabinary.Attr { key: "t", value: "${m.timestamp}" },
+            ],
+            content: wabinary.NodeContent.Children(msg_children),
+        })
+    }
+    let node = wabinary.Node {
+        tag: "history",
+        attrs: [
+            wabinary.Attr { key: "sync_type", value: batch.sync_type.clone() },
+            wabinary.Attr { key: "chunk_order", value: "${batch.chunk_order}" },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail syn_err_codec(e) }
+}
+
+/// Decode and validate a WABinary `<history>` batch.
+pub fn decode_history_batch(bytes: [u8]) -> HistoryBatch fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail syn_err_codec(e) }
+    if node.tag != "history" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let sync_type = h_attr(node, "sync_type")
+    let chunk_order = parse_u32_or_fail(h_attr(node, "chunk_order"))?
+    let chats: Vec<HistoryChat> = []
+    let messages: Vec<HistoryMessage> = []
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag == "chat" {
+                    chats.push(HistoryChat {
+                        jid: h_attr(child, "jid"),
+                        name: h_attr(child, "name"),
+                        last_ts: parse_i64_or_fail(h_attr(child, "last_ts"))?,
+                        unread: parse_u32_or_fail(h_attr(child, "unread"))?,
+                    })
+                } else if child.tag == "message" {
+                    let text = match child.content {
+                        wabinary.NodeContent.Children(mchildren) => {
+                            let found = ""
+                            for mc in mchildren {
+                                if mc.tag == "body" {
+                                    match mc.content {
+                                        wabinary.NodeContent.Bytes(b) => found = try { std.bytes.to_str(b)? } catch { _ => fail ClientError { kind: ClientErrorKind.Protocol } },
+                                        wabinary.NodeContent.Text(t) => found = t.clone(),
+                                        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+                                    }
+                                }
+                            }
+                            found
+                        }
+                        _ => "",
+                    }
+                    messages.push(HistoryMessage {
+                        chat_jid: h_attr(child, "chat"),
+                        sender_jid: h_attr(child, "sender"),
+                        wire_id: h_attr(child, "id"),
+                        timestamp: parse_i64_or_fail(h_attr(child, "t"))?,
+                        text,
+                    })
+                } else {
+                    fail ClientError { kind: ClientErrorKind.Protocol }
+                }
+            }
+        }
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    let batch = HistoryBatch { sync_type, chunk_order, chats, messages }
+    if !validate_history_batch(batch) { fail ClientError { kind: ClientErrorKind.Protocol } }
+    batch
+}
+
+/// Apply a history sync wire batch idempotently: chats upserted, messages deduped by wire id,
+/// and the raw batch recorded as processed.
+pub fn apply_history_sync_wire(db_path: str, wire_bytes: [u8], timestamp: i64) -> HistorySyncOutcome needs { std.sys.Fs } fails { ClientError } {
+    let batch = decode_history_batch(wire_bytes)?
+    let store = syn_open(db_path)?
+    defer wastore.Store.close(move store)
+    let chats_applied = 0u64
+    for i in 0..batch.chats.len() {
+        let c = batch.chats[i]
+        try {
+            wastore.Store.upsert_chat(mut store, wastore.ChatRecord {
+                jid: c.jid.clone(),
+                name: c.name.clone(),
+                last_ts: c.last_ts,
+                unread: c.unread,
+            })?
+        } catch { e => fail syn_err_store(e) }
+        chats_applied += 1u64
+    }
+    let applied = 0u64
+    let duplicated = 0u64
+    for i in 0..batch.messages.len() {
+        let m = batch.messages[i]
+        let exists = try { wastore.Store.message_wire_exists(mut store, m.wire_id)? } catch { e => fail syn_err_store(e) }
+        if exists {
+            duplicated += 1u64
+        } else {
+            let body: Vec<u8> = std.bytes.of_str(m.text)
+            try {
+                let _ = wastore.Store.insert_message_wire(mut store, m.chat_jid, m.sender_jid, false, m.timestamp, "text", body, "received", m.wire_id)?
+            } catch { e => fail syn_err_store(e) }
+            applied += 1u64
+        }
+    }
+    let hid = try { wastore.Store.insert_history_sync(mut store, batch.sync_type, wire_bytes, timestamp)? } catch { e => fail syn_err_store(e) }
+    let _ = try { wastore.Store.mark_history_sync_processed(mut store, hid)? } catch { e => fail syn_err_store(e) }
+    HistorySyncOutcome { history_id: hid, chats_applied, messages_applied: applied, messages_duplicated: duplicated }
+}
+
+/// Wrap a HistorySyncNotification proto payload in a WABinary `<notification type=history_sync>` node.
+pub fn encode_history_notification_wire(n: waproto.HistorySyncNotification) -> Vec<u8> fails { ClientError } {
+    let payload = try { waproto.encode_history_sync_notification(n)? } catch { e => fail syn_err_proto(e) }
+    let data: Vec<u8> = []
+    data.push_bytes(payload)
+    let child = wabinary.Node { tag: "payload", attrs: [], content: wabinary.NodeContent.Bytes(data) }
+    let children: Vec<wabinary.Node> = [child]
+    let node = wabinary.Node {
+        tag: "notification",
+        attrs: [wabinary.Attr { key: "type", value: "history_sync" }],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail syn_err_codec(e) }
+}
+
+/// Parse a WABinary history-sync notification envelope back to the typed proto.
+pub fn decode_history_notification_wire(bytes: [u8]) -> waproto.HistorySyncNotification fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail syn_err_codec(e) }
+    if node.tag != "notification" || h_attr(node, "type") != "history_sync" {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag == "payload" {
+                    match child.content {
+                        wabinary.NodeContent.Bytes(b) => {
+                            return try { waproto.decode_history_sync_notification(b)? } catch { e => fail syn_err_proto(e) }
+                        }
+                        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+                    }
+                }
+            }
+            fail ClientError { kind: ClientErrorKind.Protocol }
+        }
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+}
