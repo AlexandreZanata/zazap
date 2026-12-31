@@ -1,0 +1,11 @@
+/// Persistent SQLite store (bsqlite, pure Blood) for auth, prekeys, sessions, messages and
+/// outbox. Owns the platform file boundary and applies 0600 permissions + schema migrations.
+Package {
+    name: "wastore"
+    version: "0.1.0"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Env, .Process, .Scheduler]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+}

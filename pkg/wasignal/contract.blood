@@ -1,0 +1,101 @@
+/// Logical session lifecycle contract for wasignal (classic X3DH + Double Ratchet).
+namespace wasignal
+
+@derive(Copy, Eq, Show)
+pub enum SignalPhase {
+    Empty,
+    PrekeyPending,
+    Established,
+    RatchetAdvanced,
+    Corrupted,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SignalEvent {
+    PrekeyBundle,
+    OutgoingPrekey,
+    IncomingPrekey,
+    RatchetMessage,
+    SkippedMessage,
+    RatchetStep,
+    Tamper,
+    Corrupt,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SignalTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_signal_phases() -> Vec<SignalPhase> {
+    let out: Vec<SignalPhase> = []
+    out.push(SignalPhase.Empty)
+    out.push(SignalPhase.PrekeyPending)
+    out.push(SignalPhase.Established)
+    out.push(SignalPhase.RatchetAdvanced)
+    out.push(SignalPhase.Corrupted)
+    out
+}
+
+pub fn all_signal_events() -> Vec<SignalEvent> {
+    let out: Vec<SignalEvent> = []
+    out.push(SignalEvent.PrekeyBundle)
+    out.push(SignalEvent.OutgoingPrekey)
+    out.push(SignalEvent.IncomingPrekey)
+    out.push(SignalEvent.RatchetMessage)
+    out.push(SignalEvent.SkippedMessage)
+    out.push(SignalEvent.RatchetStep)
+    out.push(SignalEvent.Tamper)
+    out.push(SignalEvent.Corrupt)
+    out.push(SignalEvent.Reset)
+    out
+}
+
+pub fn signal_phase_step(phase: SignalPhase, event: SignalEvent) -> Result<SignalPhase, SignalTransitionError> {
+    match phase {
+        SignalPhase.Empty => match event {
+            SignalEvent.PrekeyBundle => .Ok(SignalPhase.PrekeyPending),
+            SignalEvent.IncomingPrekey => .Ok(SignalPhase.Established),
+            SignalEvent.Corrupt => .Ok(SignalPhase.Corrupted),
+            _ => .Err(SignalTransitionError.InvalidTransition),
+        },
+        SignalPhase.PrekeyPending => match event {
+            SignalEvent.OutgoingPrekey => .Ok(SignalPhase.PrekeyPending),
+            SignalEvent.IncomingPrekey => .Ok(SignalPhase.Established),
+            SignalEvent.Tamper => .Ok(SignalPhase.PrekeyPending),
+            SignalEvent.Corrupt => .Ok(SignalPhase.Corrupted),
+            _ => .Err(SignalTransitionError.InvalidTransition),
+        },
+        SignalPhase.Established => match event {
+            SignalEvent.RatchetMessage => .Ok(SignalPhase.Established),
+            SignalEvent.SkippedMessage => .Ok(SignalPhase.Established),
+            SignalEvent.RatchetStep => .Ok(SignalPhase.RatchetAdvanced),
+            SignalEvent.Tamper => .Ok(SignalPhase.Established),
+            SignalEvent.Corrupt => .Ok(SignalPhase.Corrupted),
+            _ => .Err(SignalTransitionError.InvalidTransition),
+        },
+        SignalPhase.RatchetAdvanced => match event {
+            SignalEvent.RatchetMessage => .Ok(SignalPhase.RatchetAdvanced),
+            SignalEvent.SkippedMessage => .Ok(SignalPhase.RatchetAdvanced),
+            SignalEvent.RatchetStep => .Ok(SignalPhase.RatchetAdvanced),
+            SignalEvent.Tamper => .Ok(SignalPhase.RatchetAdvanced),
+            SignalEvent.Corrupt => .Ok(SignalPhase.Corrupted),
+            _ => .Err(SignalTransitionError.InvalidTransition),
+        },
+        SignalPhase.Corrupted => match event {
+            SignalEvent.Reset => .Ok(SignalPhase.Empty),
+            _ => .Err(SignalTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn signal_phase_label(p: SignalPhase) -> str {
+    match p {
+        SignalPhase.Empty => "empty",
+        SignalPhase.PrekeyPending => "prekey-pending",
+        SignalPhase.Established => "established",
+        SignalPhase.RatchetAdvanced => "ratchet-advanced",
+        SignalPhase.Corrupted => "corrupted",
+    }
+}

@@ -1,0 +1,159 @@
+/// SQLite store migrations, permissions, atomic rollback and CRUD tests (M4).
+namespace wastore
+
+priv fn rep(b: u8, n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _i in 0..n { out.push(b) }
+    out
+}
+
+priv fn vec_of(xs: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(xs)
+    out
+}
+
+priv fn sample_auth() -> AuthRecord {
+    AuthRecord {
+        jid: "5511999999999:12@s.whatsapp.net",
+        lid: "12345@lid",
+        registration_id: 4242u32,
+        identity_public: vec_of([1u8, 2u8, 3u8]),
+        identity_private: vec_of([4u8, 5u8, 6u8]),
+        noise_public: vec_of([7u8, 8u8]),
+        noise_private: vec_of([9u8, 10u8]),
+        adv_secret: rep(11u8, 32u64),
+        signed_pre_key_id: 7u32,
+        signed_pre_key_public: rep(12u8, 32u64),
+        signed_pre_key_private: rep(13u8, 32u64),
+        signed_pre_key_signature: rep(14u8, 64u64),
+        signed_pre_key_timestamp: 1_700_000_000i64,
+        platform: "linux",
+        push_name: "Teste",
+    }
+}
+
+test "store opens with 0600 file, migrates to v2, and round-trips auth/prekeys/sessions/messages/outbox" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_")?
+        defer std.r#test.TempDir.close(move td)?
+        let dir = std.path.join(td.path(), "data")
+        let path = std.path.join(dir, "zazap.db")
+        let mut_store = Store.open(path)?
+        defer Store.close(move mut_store)
+        assert Store.schema_version(mut mut_store)? == SCHEMA_VERSION
+        let st = try { std.sys.Fs.stat(path)? } catch { _ => { assert false; std.sys.Stat { kind: .File, len: 0u64, modified: std.time.Timestamp { ns: 0 }, inode: 0u64, mode: 0u16 } } }
+        if st.mode != 0u16 { assert (st.mode & 0o777u16) == 0o600u16 }
+
+        Store.save_auth(mut mut_store, sample_auth())?
+        match Store.load_auth(mut mut_store)? {
+            .Some(a) => {
+                assert a.jid == "5511999999999:12@s.whatsapp.net"
+                assert a.registration_id == 4242u32
+                assert a.adv_secret.len() == 32u64
+                assert a.signed_pre_key_signature.len() == 64u64
+            }
+            .None => assert false,
+        }
+
+        Store.put_prekey(mut mut_store, StoredPreKey { id: 1u32, public_key: rep(1u8, 32u64), private_key: rep(2u8, 32u64), uploaded: false })?
+        Store.put_prekey(mut mut_store, StoredPreKey { id: 2u32, public_key: rep(3u8, 32u64), private_key: rep(4u8, 32u64), uploaded: true })?
+        assert Store.prekey_count(mut mut_store)? == 2u64
+        match Store.load_prekey(mut mut_store, 2u32)? {
+            .Some(pk) => assert pk.uploaded,
+            .None => assert false,
+        }
+        assert Store.load_prekey(mut mut_store, 99u32)? is .None
+        assert Store.remove_prekey(mut mut_store, 1u32)?
+        assert Store.prekey_count(mut mut_store)? == 1u64
+
+        // Atomic registration rollback: invalid trailing prekey leaves auth and existing prekeys untouched.
+        let pre_list: Vec<StoredPreKey> = [
+            StoredPreKey { id: 50u32, public_key: rep(5u8, 32u64), private_key: rep(6u8, 32u64), uploaded: false },
+            StoredPreKey { id: 51u32, public_key: [], private_key: rep(7u8, 32u64), uploaded: false },
+        ]
+        let err_atomic = try { Store.register_auth_atomic(mut mut_store, sample_auth(), move pre_list)?; StoreErrorKind.InvalidInput } catch { e => e.kind }
+        assert err_atomic is StoreErrorKind.InvalidInput
+        assert Store.load_prekey(mut mut_store, 50u32)? is .None
+        assert Store.prekey_count(mut mut_store)? == 1u64
+        let ok_list: Vec<StoredPreKey> = [
+            StoredPreKey { id: 60u32, public_key: rep(8u8, 32u64), private_key: rep(9u8, 32u64), uploaded: false },
+        ]
+        Store.register_auth_atomic(mut mut_store, sample_auth(), move ok_list)?
+        assert Store.prekey_count(mut mut_store)? == 2u64
+        assert Store.load_prekey(mut mut_store, 60u32)? is .Some(_)
+
+        Store.put_session(mut mut_store, "bob@s.whatsapp.net", [1u8, 2u8, 3u8, 250u8])?
+        match Store.load_session(mut mut_store, "bob@s.whatsapp.net")? {
+            .Some(blob) => assert blob.len() == 4u64 && blob[3] == 250u8,
+            .None => assert false,
+        }
+        assert Store.delete_session(mut mut_store, "bob@s.whatsapp.net")?
+        assert Store.load_session(mut mut_store, "bob@s.whatsapp.net")? is .None
+
+        let id1 = Store.insert_message(mut mut_store, "chat", "ana", false, 100i64, "text", [104u8, 105u8], "received")?
+        let id2 = Store.insert_message(mut mut_store, "chat", "me", true, 200i64, "text", [111u8, 107u8], "sent")?
+        assert id2 > id1
+        let msgs = Store.load_messages(mut mut_store, "chat")?
+        assert msgs.len() == 2u64
+        assert msgs[0u64].id == id1 && msgs[0u64].from_me == false && msgs[0u64].body[0] == 104u8
+        assert Store.update_message_status(mut mut_store, id2, "delivered")?
+        let msgs2 = Store.load_messages(mut mut_store, "chat")?
+        assert msgs2[1u64].status == "delivered"
+
+        let out_id = Store.enqueue_outbox(mut mut_store, "chat", [1u8, 2u8], 300i64)?
+        match Store.next_outbox(mut mut_store)? {
+            .Some(item) => { assert item.id == out_id && item.payload.len() == 2u64 && item.attempts == 0u32 }
+            .None => assert false,
+        }
+        assert Store.delete_outbox(mut mut_store, out_id)?
+        assert Store.next_outbox(mut mut_store)? is .None
+
+        Store.clear_auth(mut mut_store)?
+        assert Store.load_auth(mut mut_store)? is .None
+    }
+}
+
+test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_mig_")?
+        defer std.r#test.TempDir.close(move td)?
+
+        // Build a v1 database with an existing auth row, then let Store.open migrate it to v2.
+        let v1_path = std.path.join(td.path(), "v1.db")
+        let db = bsqlite.Database.open_writer(v1_path, "")?
+        let setup_ok = try {
+            let _ = bsqlite.Database.exec(mut db, "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta(key, value) VALUES('schema_version', '1'); CREATE TABLE auth(jid TEXT PRIMARY KEY, lid TEXT NOT NULL, registration_id INTEGER NOT NULL, identity_public BLOB NOT NULL, identity_private BLOB NOT NULL, noise_public BLOB NOT NULL, noise_private BLOB NOT NULL, adv_secret BLOB NOT NULL, signed_pre_key_id INTEGER NOT NULL, signed_pre_key_public BLOB NOT NULL, signed_pre_key_private BLOB NOT NULL, signed_pre_key_signature BLOB NOT NULL, signed_pre_key_timestamp INTEGER NOT NULL, platform TEXT NOT NULL, push_name TEXT NOT NULL); CREATE TABLE prekeys(id INTEGER PRIMARY KEY, public_key BLOB NOT NULL, private_key BLOB NOT NULL, uploaded INTEGER NOT NULL DEFAULT 0); CREATE TABLE sessions(address TEXT PRIMARY KEY, session_blob BLOB NOT NULL, updated_at INTEGER NOT NULL); CREATE TABLE messages(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, sender TEXT NOT NULL, from_me INTEGER NOT NULL, timestamp INTEGER NOT NULL, kind TEXT NOT NULL, body BLOB NOT NULL, status TEXT NOT NULL); CREATE TABLE outbox(id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, payload BLOB NOT NULL, created_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);")?
+            true
+        } catch {
+            e => { let _ = e; false }
+        }
+        bsqlite.Database.close(move db)
+        assert setup_ok
+        let mut_v1 = Store.open(v1_path)?
+        defer Store.close(move mut_v1)
+        assert Store.schema_version(mut mut_v1)? == 2u32
+        Store.save_auth(mut mut_v1, sample_auth())?
+        assert Store.load_auth(mut mut_v1)? is .Some(_)
+
+        // Future schema is refused.
+        let newer_path = std.path.join(td.path(), "newer.db")
+        let db2 = bsqlite.Database.open_writer(newer_path, "")?
+        let setup2 = try {
+            let _ = bsqlite.Database.exec(mut db2, "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO meta(key, value) VALUES('schema_version', '99');")?
+            true
+        } catch {
+            e => { let _ = e; false }
+        }
+        bsqlite.Database.close(move db2)
+        assert setup2
+        let err_new = try { let s = Store.open(newer_path)?; Store.close(move s); StoreErrorKind.InvalidInput } catch { e => e.kind }
+        assert err_new is StoreErrorKind.UnsupportedSchema
+
+        // Corrupt file fails closed.
+        let corrupt_path = std.path.join(td.path(), "corrupt.db")
+        try { std.sys.Fs.write(corrupt_path, rep(0u8, 128u64))? } catch { _ => assert false }
+        let err_corrupt = try { let s = Store.open(corrupt_path)?; Store.close(move s); StoreErrorKind.InvalidInput } catch { e => e.kind }
+        assert err_corrupt is StoreErrorKind.Corrupt
+    }
+}

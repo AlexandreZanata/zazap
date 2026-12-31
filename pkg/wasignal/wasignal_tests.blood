@@ -1,0 +1,212 @@
+/// Deterministic M4 vectors and Double Ratchet/session contract tests.
+namespace wasignal
+
+priv fn unhex(s: str) -> Vec<u8> {
+    std.text.from_hex(s) ?? []
+}
+
+priv fn fixed32_hex(s: str) -> [u8; 32] {
+    let v = unhex(s)
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+priv fn fixed64_hex(s: str) -> [u8; 64] {
+    let v = unhex(s)
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 { out[i] = v[i] }
+    out
+}
+
+priv fn fill32(b: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = b }
+    out
+}
+
+priv fn fixed16_hex(s: str) -> [u8; 16] {
+    let v = unhex(s)
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = v[i] }
+    out
+}
+
+test "Signal chain KDF matches libsignal test vector" {
+    let seed = fixed32_hex("8ab72d6f4cc5ac0d387eaf463378ddb28edd07385b1cb01250c715982e7ad48f")
+    let mk = chain_message_keys(seed, 0u32)?
+    assert mk.cipher_key == fixed32_hex("bf51e9d75e0e31031051f82a2491ffc084fa298b7793bd9db620056febf45217")
+    assert mk.mac_key == fixed32_hex("c6c77d6a73a354337a56435e34607dfe48e3ace14e77314dc6abc172e7a7030b")
+    assert mk.iv == fixed16_hex("afa8207986b692a116d4b40bbff72d6c")
+    assert mk.counter == 0u32
+    assert chain_next(seed) == fixed32_hex("28e8f8fee54b801eef7c5cfb2f17f32c7b334485bbb70fac6ec10342a246d15d")
+}
+
+test "X3DH vector, signed prekey verification and prekey tamper rejection" {
+    let alice_id_priv = fill32(0x11u8)
+    let alice_base_priv = fill32(0x22u8)
+    let bob_id_priv = fill32(0x33u8)
+    let bob_sp_priv = fill32(0x44u8)
+    let bob_otp_priv = fill32(0x55u8)
+    let alice_id = keypair_from_private(alice_id_priv)
+    let bob_id = keypair_from_private(bob_id_priv)
+    let bob_sp_pub = std.crypto.x25519_public(bob_sp_priv)
+    let bob_otp_pub = std.crypto.x25519_public(bob_otp_priv)
+
+    let derived = x3dh_initiator_secret(alice_id.private, alice_base_priv, bob_id.public, bob_sp_pub, .Some(bob_otp_pub))?
+    assert derived.root_key == fixed32_hex("c0688cd89849deb793a513585c76c4a8db9e3b5f3052bd9b693f563fd457fbf5")
+    assert derived.chain_key == fixed32_hex("30a2c2233752170f88a99c8a4916ffa29a878b03cf3d59c6137fc3ac651a9973")
+    let recipient = x3dh_recipient_secret(bob_id.private, bob_sp_priv, .Some(bob_otp_priv), alice_id.public, std.crypto.x25519_public(alice_base_priv))?
+    assert recipient.root_key == derived.root_key && recipient.chain_key == derived.chain_key
+
+    let nonce = fixed64_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    let sp = create_signed_prekey(bob_id.private, bob_sp_priv, 7u32, 1_700_000_000u64, nonce)?
+    assert verify_signed_prekey(bob_id.public, sp)
+    let mut_sp = sp
+    mut_sp.signature[0] ^= 1u8
+    assert !verify_signed_prekey(bob_id.public, mut_sp)
+    let bundle = PreKeyBundle {
+        registration_id: 99u32,
+        identity_key: bob_id.public,
+        signed_pre_key_id: 7u32,
+        signed_pre_key_public: bob_sp_pub,
+        signed_pre_key_signature: sp.signature,
+        pre_key_id: .Some(3u32),
+        pre_key_public: .Some(bob_otp_pub),
+    }
+    assert verify_prekey_bundle(bundle)
+    let mut_bundle = bundle
+    mut_bundle.identity_key[0] ^= 1u8
+    assert !verify_prekey_bundle(mut_bundle)
+}
+
+priv fn fill64(b: u8) -> [u8; 64] {
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 { out[i] = b }
+    out
+}
+
+test "Double Ratchet session exchange, out-of-order delivery, tamper atomicity and persistence" {
+    let alice_id = keypair_from_private(fill32(0x11u8))
+    let bob_id = keypair_from_private(fill32(0x33u8))
+    let bob_sp_priv = fill32(0x44u8)
+    let bob_otp_priv = fill32(0x55u8)
+    let sp = create_signed_prekey(bob_id.private, bob_sp_priv, 7u32, 1u64, fill64(1u8))?
+    let otp = PreKeyRecord { id: 3u32, public_key: std.crypto.x25519_public(bob_otp_priv), private_key: bob_otp_priv }
+    let mut_alice = Session.initiator(alice_id, bob_id.public, sp.public_key, .Some(otp.public_key), fill32(0x22u8), fill32(0x66u8), 7u32, .Some(3u32), 101u32, 99u32)?
+    let m1 = Session.encrypt_prekey(mut mut_alice, b"first")?
+    let otp1 = PreKeyRecord { id: 3u32, public_key: otp.public_key, private_key: otp.private_key }
+    let (mut_bob, p1) = Session.accept(bob_id, sp, .Some(otp1), fill32(0x77u8), m1)?
+    assert p1 == b"first"
+
+    // Bob replies; Alice decrypts via a new ratchet key.
+    let r1 = Session.encrypt(mut mut_bob, b"reply one")?
+    let r2 = Session.encrypt(mut mut_bob, b"reply two")?
+    let r3 = Session.encrypt(mut mut_bob, b"reply three")?
+    // Out-of-order: third arrives first, skipping r1/r2; tampered r1 first leaves state intact.
+    assert Session.decrypt(mut mut_alice, r3)? == b"reply three"
+    let bad = r1.clone()
+    bad[bad.len() - 1u64] ^= 1u8
+    let err = try { let _ = Session.decrypt(mut mut_alice, bad)?; SignalErrorKind.InvalidState } catch { e => e.kind }
+    assert err is SignalErrorKind.BadMac
+    assert Session.decrypt(mut mut_alice, r1)? == b"reply one"
+    assert Session.decrypt(mut mut_alice, r2)? == b"reply two"
+    let dup = try { let _ = Session.decrypt(mut mut_alice, r1)?; SignalErrorKind.InvalidState } catch { e => e.kind }
+    assert dup is SignalErrorKind.DuplicateMessage
+
+    // New Alice ratchet step to Bob and serialize/deserialize round-trip.
+    let m2 = Session.encrypt(mut mut_alice, b"second ratchet")?
+    let blob_a = Session.serialize(mut_alice)
+    let restored_a = Session.deserialize(blob_a)?
+    assert restored_a.sender_chain_index == mut_alice.sender_chain_index
+    assert restored_a.remote_identity == mut_alice.remote_identity
+    assert Session.decrypt(mut mut_bob, m2)? == b"second ratchet"
+    let m3 = Session.encrypt(mut mut_bob, b"bob after ratchet")?
+    let restored = restored_a
+    assert Session.decrypt(mut restored, m3)? == b"bob after ratchet"
+    let blob_b = Session.serialize(mut_bob)
+    let restored_b = Session.deserialize(blob_b)?
+    let m4 = Session.encrypt(mut mut_alice, b"four")?
+    let rb = restored_b
+    assert Session.decrypt(mut rb, m4)? == b"four"
+
+    // Too many skipped keys is rejected before consuming state.
+    let fake = encode_signal(mut_alice.sender_ratchet_public, MAX_SKIP_KEYS + 2u32, 0u32, b"x", fill32(0u8), mut_alice.local_identity, mut_bob.local_identity)
+    let skip_err = try { let _ = Session.decrypt(mut mut_bob, fake)?; SignalErrorKind.InvalidState } catch { e => e.kind }
+    assert skip_err is SignalErrorKind.TooManySkipped
+    // Unknown prekey and signed-prekey ids fail closed.
+    let bad_sp_msg = encode_prekey(fill32(1u8), bob_id.public, m1, 99u32, .Some(3u32), 999u32)
+    let otp2 = PreKeyRecord { id: 3u32, public_key: otp.public_key, private_key: otp.private_key }
+    let err_sp = try { let _ = Session.accept(bob_id, sp, .Some(otp2), fill32(0x77u8), bad_sp_msg)?; SignalErrorKind.InvalidState } catch { e => e.kind }
+    assert err_sp is SignalErrorKind.UnknownSignedPreKey
+    let unknown_pk_msg = encode_prekey(fill32(1u8), bob_id.public, m1, 99u32, .Some(99u32), 7u32)
+    let otp3 = PreKeyRecord { id: 3u32, public_key: otp.public_key, private_key: otp.private_key }
+    let err_pk = try { let _ = Session.accept(bob_id, sp, .Some(otp3), fill32(0x77u8), unknown_pk_msg)?; SignalErrorKind.InvalidState } catch { e => e.kind }
+    assert err_pk is SignalErrorKind.UnknownPreKey
+    let bad_key = try { let _ = Session.deserialize(unhex("5a01"))?; SignalErrorKind.InvalidState } catch { e => e.kind }
+    assert bad_key is SignalErrorKind.InvalidMessage
+}
+
+priv fn expected_signal_phase(p: SignalPhase, e: SignalEvent) -> Option<SignalPhase> {
+    match p {
+        SignalPhase.Empty => match e {
+            SignalEvent.PrekeyBundle => .Some(SignalPhase.PrekeyPending),
+            SignalEvent.IncomingPrekey => .Some(SignalPhase.Established),
+            SignalEvent.Corrupt => .Some(SignalPhase.Corrupted),
+            _ => .None,
+        },
+        SignalPhase.PrekeyPending => match e {
+            SignalEvent.OutgoingPrekey => .Some(SignalPhase.PrekeyPending),
+            SignalEvent.IncomingPrekey => .Some(SignalPhase.Established),
+            SignalEvent.Tamper => .Some(SignalPhase.PrekeyPending),
+            SignalEvent.Corrupt => .Some(SignalPhase.Corrupted),
+            _ => .None,
+        },
+        SignalPhase.Established => match e {
+            SignalEvent.RatchetMessage => .Some(SignalPhase.Established),
+            SignalEvent.SkippedMessage => .Some(SignalPhase.Established),
+            SignalEvent.RatchetStep => .Some(SignalPhase.RatchetAdvanced),
+            SignalEvent.Tamper => .Some(SignalPhase.Established),
+            SignalEvent.Corrupt => .Some(SignalPhase.Corrupted),
+            _ => .None,
+        },
+        SignalPhase.RatchetAdvanced => match e {
+            SignalEvent.RatchetMessage => .Some(SignalPhase.RatchetAdvanced),
+            SignalEvent.SkippedMessage => .Some(SignalPhase.RatchetAdvanced),
+            SignalEvent.RatchetStep => .Some(SignalPhase.RatchetAdvanced),
+            SignalEvent.Tamper => .Some(SignalPhase.RatchetAdvanced),
+            SignalEvent.Corrupt => .Some(SignalPhase.Corrupted),
+            _ => .None,
+        },
+        SignalPhase.Corrupted => match e {
+            SignalEvent.Reset => .Some(SignalPhase.Empty),
+            _ => .None,
+        },
+    }
+}
+
+test "Signal session contract covers all 45 phase-event pairs against oracle" {
+    let phases = all_signal_phases()
+    let events = all_signal_events()
+    assert phases.len() == 5u64 && events.len() == 9u64
+    let valid = 0u64
+    let invalid = 0u64
+    for p in phases {
+        for e in events {
+            let want = expected_signal_phase(p, e)
+            match signal_phase_step(p, e) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; invalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; valid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 45u64
+    assert valid == 18u64 && invalid == 27u64
+    assert signal_phase_step(SignalPhase.Corrupted, SignalEvent.Reset) is .Ok(SignalPhase.Empty)
+}
