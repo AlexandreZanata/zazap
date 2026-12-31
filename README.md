@@ -14,6 +14,7 @@
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
 - Beta version policy: [docs/VERSIONING.md](docs/VERSIONING.md) · [docs/BETA.md](docs/BETA.md)
 - Performance gaps/optimizations: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
+- Post-M5 delivery queue: [docs/ROADMAP.md](docs/ROADMAP.md)
 - Dependabol (Blood official resource watcher): [docs/DEPENDABOL.md](docs/DEPENDABOL.md)
 - Zazap UI design references, tokens and captures: [docs/design/zazap/README.md](docs/design/zazap/README.md)
 - License: [MIT](LICENSE)
