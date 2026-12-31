@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **M6 — 1:1 text send/receive, receipts, outbox retry and CLI `send`/`watch` implemented; beta 0.1 (`0.1.003-12-31-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
+> Status: **M6 — 1:1 text send/receive, receipts, outbox retry and CLI `send`/`watch` implemented; beta 0.1 (`0.1.004-12-31-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -14,7 +14,7 @@
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
 - Beta version policy: [docs/VERSIONING.md](docs/VERSIONING.md) · [docs/BETA.md](docs/BETA.md)
 - Performance gaps/optimizations: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
-- Post-M5 delivery queue: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Post-M6 delivery queue: [docs/ROADMAP.md](docs/ROADMAP.md)
 - Dependabol (Blood official resource watcher): [docs/DEPENDABOL.md](docs/DEPENDABOL.md)
 - Zazap UI design references, tokens and captures: [docs/design/zazap/README.md](docs/design/zazap/README.md)
 - License: [MIT](LICENSE)
