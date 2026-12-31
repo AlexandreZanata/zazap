@@ -43,7 +43,8 @@ test "store opens with 0600 file, migrates to v2, and round-trips auth/prekeys/s
         defer Store.close(move mut_store)
         assert Store.schema_version(mut mut_store)? == SCHEMA_VERSION
         let st = try { std.sys.Fs.stat(path)? } catch { _ => { assert false; std.sys.Stat { kind: .File, len: 0u64, modified: std.time.Timestamp { ns: 0 }, inode: 0u64, mode: 0u16 } } }
-        if st.mode != 0u16 { assert (st.mode & 0o777u16) == 0o600u16 }
+        let is_windows = match std.sys.Env.var("OS") { .Some(v) => v.contains("Windows"), .None => false }
+        if !is_windows && st.mode != 0u16 { assert (st.mode & 0o777u16) == 0o600u16 }
 
         Store.save_auth(mut mut_store, sample_auth())?
         match Store.load_auth(mut mut_store)? {

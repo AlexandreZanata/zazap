@@ -110,6 +110,34 @@ test "credentials, QR URL and pair code are deterministic and verified" {
     assert pair_code(seed_b(), "REF1") != code
 }
 
+priv fn verify_persisted_db(db: str) needs { std.sys.Fs } fails { ClientError } {
+    let store = try {
+        wastore.Store.open(db)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+    defer wastore.Store.close(move store)
+    let auth = try {
+        wastore.Store.load_auth(mut store)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+    match auth {
+        .Some(rec) => {
+            assert rec.identity_private.len() == 32u64
+            assert rec.noise_private.len() == 32u64
+            assert rec.signed_pre_key_signature.len() == 64u64
+        }
+        .None => assert false,
+    }
+    let count = try {
+        wastore.Store.prekey_count(mut store)?
+    } catch {
+        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
+    }
+    assert count == 1u64
+}
+
 test "mock QR pairing performs Noise+WABinary exchange, persists atomically and logout wipes secrets" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_pair_qr_")?
@@ -128,19 +156,7 @@ test "mock QR pairing performs Noise+WABinary exchange, persists atomically and 
             }
             .None => assert false,
         }
-        let store = wastore.Store.open(db)?
-        defer wastore.Store.close(move store)
-        assert wastore.Store.load_auth(mut store)? is .Some(_)
-        assert wastore.Store.prekey_count(mut store)? == 1u64
-        let a = wastore.Store.load_auth(mut store)?
-        match a {
-            .Some(rec) => {
-                assert rec.identity_private.len() == 32u64
-                assert rec.noise_private.len() == 32u64
-                assert rec.signed_pre_key_signature.len() == 64u64
-            }
-            .None => assert false,
-        }
+        verify_persisted_db(db)?
         assert logout_account(db)?
         match link_status(db)? {
             .None => {}
