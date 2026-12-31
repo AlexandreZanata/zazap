@@ -1033,3 +1033,596 @@ pub fn decode_signed_pre_key_record_structure(data: [u8]) -> SignedPreKeyRecordS
     }
     out
 }
+
+// ---------------------------------------------------------------------------
+// Group sender-key distribution (M7)
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct SenderKeyDistributionMessage {
+    pub group_id: Option<str>,
+    pub axolotl_sender_key_distribution_message: Option<Vec<u8>>,
+}
+
+pub fn default_sender_key_distribution_message() -> SenderKeyDistributionMessage {
+    SenderKeyDistributionMessage {
+        group_id: .None,
+        axolotl_sender_key_distribution_message: .None,
+    }
+}
+
+pub fn encode_sender_key_distribution_message(m: SenderKeyDistributionMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.group_id {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match m.axolotl_sender_key_distribution_message {
+        .Some(v) => write_bytes_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+pub fn decode_sender_key_distribution_message(data: [u8]) -> SenderKeyDistributionMessage fails { WireError } {
+    let out = default_sender_key_distribution_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.group_id = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.axolotl_sender_key_distribution_message = .Some(read_bytes_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// History sync notification (M7)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub enum HistorySyncType {
+    InitialBootstrap,
+    InitialStatusV3,
+    Full,
+    Recent,
+    PushName,
+    NonBlockingData,
+    OnDemand,
+}
+
+pub fn history_sync_type_code(t: HistorySyncType) -> u64 {
+    match t {
+        HistorySyncType.InitialBootstrap => 0u64,
+        HistorySyncType.InitialStatusV3 => 1u64,
+        HistorySyncType.Full => 2u64,
+        HistorySyncType.Recent => 3u64,
+        HistorySyncType.PushName => 4u64,
+        HistorySyncType.NonBlockingData => 5u64,
+        HistorySyncType.OnDemand => 6u64,
+    }
+}
+
+pub fn history_sync_type_from_code(v: u64) -> HistorySyncType fails { WireError } {
+    if v == 0u64 { return HistorySyncType.InitialBootstrap }
+    if v == 1u64 { return HistorySyncType.InitialStatusV3 }
+    if v == 2u64 { return HistorySyncType.Full }
+    if v == 3u64 { return HistorySyncType.Recent }
+    if v == 4u64 { return HistorySyncType.PushName }
+    if v == 5u64 { return HistorySyncType.NonBlockingData }
+    if v == 6u64 { return HistorySyncType.OnDemand }
+    fail WireError { kind: WireErrorKind.InvalidEnum }
+}
+
+@derive(Eq, Show)
+pub struct HistorySyncNotification {
+    pub file_sha256: Option<Vec<u8>>,
+    pub file_length: Option<u64>,
+    pub media_key: Option<Vec<u8>>,
+    pub direct_path: Option<str>,
+    pub sync_type: Option<HistorySyncType>,
+    pub chunk_order: Option<u32>,
+    pub original_message_id: Option<str>,
+}
+
+pub fn default_history_sync_notification() -> HistorySyncNotification {
+    HistorySyncNotification {
+        file_sha256: .None,
+        file_length: .None,
+        media_key: .None,
+        direct_path: .None,
+        sync_type: .None,
+        chunk_order: .None,
+        original_message_id: .None,
+    }
+}
+
+pub fn encode_history_sync_notification(m: HistorySyncNotification) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.file_sha256 {
+        .Some(v) => write_bytes_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match m.file_length {
+        .Some(v) => write_varint_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match m.media_key {
+        .Some(v) => write_bytes_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match m.direct_path {
+        .Some(v) => write_string_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    match m.sync_type {
+        .Some(v) => write_varint_field(mut out, 5u64, history_sync_type_code(v))?,
+        .None => {}
+    }
+    match m.chunk_order {
+        .Some(v) => write_varint_field(mut out, 6u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.original_message_id {
+        .Some(v) => write_string_field(mut out, 7u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+pub fn decode_history_sync_notification(data: [u8]) -> HistorySyncNotification fails { WireError } {
+    let out = default_history_sync_notification()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.file_sha256 = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 0u8)?
+            out.file_length = .Some(read_varint(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.media_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.direct_path = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 0u8)?
+            out.sync_type = .Some(history_sync_type_from_code(read_varint(data, mut pos)?)?)
+        } else if k.field == 6u64 {
+            expect_wire(k.wire, 0u8)?
+            out.chunk_order = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 7u64 {
+            expect_wire(k.wire, 2u8)?
+            out.original_message_id = .Some(read_string_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// App-state sync action subset (M7): archive, mute, pin, star, read, contact, label
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+pub struct ArchiveChatAction {
+    pub archived: Option<bool>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct MuteAction {
+    pub muted: Option<bool>,
+    pub mute_end_timestamp: Option<u64>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct PinAction {
+    pub pinned: Option<bool>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct StarAction {
+    pub starred: Option<bool>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct MarkChatAsReadAction {
+    pub read: Option<bool>,
+}
+
+@derive(Eq, Show)
+pub struct ContactAction {
+    pub full_name: Option<str>,
+    pub first_name: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct LabelEditAction {
+    pub name: Option<str>,
+    pub color: Option<u32>,
+    pub deleted: Option<bool>,
+}
+
+@derive(Eq, Show)
+pub struct SyncActionValue {
+    pub timestamp: Option<u64>,
+    pub star_action: Option<StarAction>,
+    pub contact_action: Option<ContactAction>,
+    pub mute_action: Option<MuteAction>,
+    pub pin_action: Option<PinAction>,
+    pub label_edit_action: Option<LabelEditAction>,
+    pub archive_chat_action: Option<ArchiveChatAction>,
+    pub mark_chat_as_read_action: Option<MarkChatAsReadAction>,
+}
+
+pub fn default_sync_action_value() -> SyncActionValue {
+    SyncActionValue {
+        timestamp: .None,
+        star_action: .None,
+        contact_action: .None,
+        mute_action: .None,
+        pin_action: .None,
+        label_edit_action: .None,
+        archive_chat_action: .None,
+        mark_chat_as_read_action: .None,
+    }
+}
+
+@derive(Eq, Show)
+pub struct SyncActionData {
+    pub index: Option<str>,
+    pub value: Option<SyncActionValue>,
+    pub padding: Option<Vec<u8>>,
+    pub version: Option<u32>,
+}
+
+pub fn default_sync_action_data() -> SyncActionData {
+    SyncActionData { index: .None, value: .None, padding: .None, version: .None }
+}
+
+priv fn encode_archive_chat_action(a: ArchiveChatAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.archived {
+        .Some(v) => write_bool_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_archive_chat_action(data: [u8]) -> ArchiveChatAction fails { WireError } {
+    let out = ArchiveChatAction { archived: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.archived = .Some(read_bool_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_mute_action(a: MuteAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.muted {
+        .Some(v) => write_bool_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match a.mute_end_timestamp {
+        .Some(v) => write_varint_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_mute_action(data: [u8]) -> MuteAction fails { WireError } {
+    let out = MuteAction { muted: .None, mute_end_timestamp: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.muted = .Some(read_bool_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 0u8)?
+            out.mute_end_timestamp = .Some(read_varint(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_pin_action(a: PinAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.pinned {
+        .Some(v) => write_bool_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_pin_action(data: [u8]) -> PinAction fails { WireError } {
+    let out = PinAction { pinned: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.pinned = .Some(read_bool_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_star_action(a: StarAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.starred {
+        .Some(v) => write_bool_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_star_action(data: [u8]) -> StarAction fails { WireError } {
+    let out = StarAction { starred: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.starred = .Some(read_bool_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_mark_chat_read_action(a: MarkChatAsReadAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.read {
+        .Some(v) => write_bool_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_mark_chat_read_action(data: [u8]) -> MarkChatAsReadAction fails { WireError } {
+    let out = MarkChatAsReadAction { read: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.read = .Some(read_bool_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_contact_action(a: ContactAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.full_name {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match a.first_name {
+        .Some(v) => write_string_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_contact_action(data: [u8]) -> ContactAction fails { WireError } {
+    let out = ContactAction { full_name: .None, first_name: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.full_name = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.first_name = .Some(read_string_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_label_edit_action(a: LabelEditAction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match a.name {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match a.color {
+        .Some(v) => write_fixed32_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match a.deleted {
+        .Some(v) => write_bool_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_label_edit_action(data: [u8]) -> LabelEditAction fails { WireError } {
+    let out = LabelEditAction { name: .None, color: .None, deleted: .None }
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.name = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 5u8)?
+            out.color = .Some(read_fixed32(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 0u8)?
+            out.deleted = .Some(read_bool_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+pub fn encode_sync_action_value(v: SyncActionValue) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match v.timestamp {
+        .Some(x) => write_varint_field(mut out, 1u64, x)?,
+        .None => {}
+    }
+    match v.star_action {
+        .Some(x) => {
+            let b = encode_star_action(x)?
+            write_bytes_field(mut out, 2u64, b)?
+        }
+        .None => {}
+    }
+    match v.contact_action {
+        .Some(x) => {
+            let b = encode_contact_action(x)?
+            write_bytes_field(mut out, 3u64, b)?
+        }
+        .None => {}
+    }
+    match v.mute_action {
+        .Some(x) => {
+            let b = encode_mute_action(x)?
+            write_bytes_field(mut out, 4u64, b)?
+        }
+        .None => {}
+    }
+    match v.pin_action {
+        .Some(x) => {
+            let b = encode_pin_action(x)?
+            write_bytes_field(mut out, 5u64, b)?
+        }
+        .None => {}
+    }
+    match v.label_edit_action {
+        .Some(x) => {
+            let b = encode_label_edit_action(x)?
+            write_bytes_field(mut out, 12u64, b)?
+        }
+        .None => {}
+    }
+    match v.archive_chat_action {
+        .Some(x) => {
+            let b = encode_archive_chat_action(x)?
+            write_bytes_field(mut out, 15u64, b)?
+        }
+        .None => {}
+    }
+    match v.mark_chat_as_read_action {
+        .Some(x) => {
+            let b = encode_mark_chat_read_action(x)?
+            write_bytes_field(mut out, 18u64, b)?
+        }
+        .None => {}
+    }
+    out
+}
+
+pub fn decode_sync_action_value(data: [u8]) -> SyncActionValue fails { WireError } {
+    let out = default_sync_action_value()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.timestamp = .Some(read_varint(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.star_action = .Some(decode_star_action(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.contact_action = .Some(decode_contact_action(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.mute_action = .Some(decode_mute_action(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 2u8)?
+            out.pin_action = .Some(decode_pin_action(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 12u64 {
+            expect_wire(k.wire, 2u8)?
+            out.label_edit_action = .Some(decode_label_edit_action(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 15u64 {
+            expect_wire(k.wire, 2u8)?
+            out.archive_chat_action = .Some(decode_archive_chat_action(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 18u64 {
+            expect_wire(k.wire, 2u8)?
+            out.mark_chat_as_read_action = .Some(decode_mark_chat_read_action(read_bytes_value(data, mut pos)?)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+pub fn encode_sync_action_data(d: SyncActionData) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match d.index {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match d.value {
+        .Some(v) => {
+            let b = encode_sync_action_value(v)?
+            write_bytes_field(mut out, 2u64, b)?
+        }
+        .None => {}
+    }
+    match d.padding {
+        .Some(v) => write_bytes_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match d.version {
+        .Some(v) => write_varint_field(mut out, 4u64, v.to_u64())?,
+        .None => {}
+    }
+    out
+}
+
+pub fn decode_sync_action_data(data: [u8]) -> SyncActionData fails { WireError } {
+    let out = default_sync_action_data()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.index = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.value = .Some(decode_sync_action_value(read_bytes_value(data, mut pos)?)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.padding = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 0u8)?
+            out.version = .Some(read_varint(data, mut pos)?.to_u32())
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}

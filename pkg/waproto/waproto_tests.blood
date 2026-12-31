@@ -424,3 +424,63 @@ test "malformed input contract covers all 8 WireErrorKind variants" {
         assert present
     }
 }
+
+test "M7 sender key distribution message round-trip and malformed input" {
+    let m = default_sender_key_distribution_message()
+    m.group_id = .Some("120363000000000001@g.us")
+    m.axolotl_sender_key_distribution_message = .Some(bytes(b"\x01\x02\x03"))
+    let enc = encode_sender_key_distribution_message(m)?
+    assert decode_sender_key_distribution_message(enc)? == m
+    let empty = default_sender_key_distribution_message()
+    assert encode_sender_key_distribution_message(empty)?.is_empty()
+    assert decode_sender_key_distribution_message(bytes(b""))? == empty
+    let bad = message_error(bytes(b"\x0a\x02\xff\xfe"))
+    assert bad is .Some(WireErrorKind.InvalidUtf8)
+}
+
+test "M7 history sync notification round-trip, enum codes and malformed enum" {
+    assert history_sync_type_code(HistorySyncType.InitialBootstrap) == 0u64
+    assert history_sync_type_code(HistorySyncType.Full) == 2u64
+    assert history_sync_type_code(HistorySyncType.OnDemand) == 6u64
+    let n = default_history_sync_notification()
+    n.file_sha256 = .Some(bytes(b"\xaa\xbb"))
+    n.file_length = .Some(4096u64)
+    n.media_key = .Some(bytes(b"\xcc\xdd"))
+    n.direct_path = .Some("/v1/history")
+    n.sync_type = .Some(HistorySyncType.Recent)
+    n.chunk_order = .Some(3u32)
+    n.original_message_id = .Some("MSG-1")
+    let enc = encode_history_sync_notification(n)?
+    let dec = decode_history_sync_notification(enc)?
+    assert dec.file_length is .Some(_)
+    assert dec.chunk_order is .Some(_)
+    assert dec.sync_type is .Some(_)
+    assert dec == n
+    let bad_kind = try { let _ = decode_history_sync_notification(bytes(b"\x28\x07"))?; WireErrorKind.InvalidEnum } catch { e => e.kind }
+    assert bad_kind is WireErrorKind.InvalidEnum
+}
+
+test "M7 app-state SyncActionData round-trip with archive/mute/pin/star/read/contact/label" {
+    let v = default_sync_action_value()
+    v.timestamp = .Some(1_700_000_000u64)
+    v.archive_chat_action = .Some(ArchiveChatAction { archived: .Some(true) })
+    v.mute_action = .Some(MuteAction { muted: .Some(true), mute_end_timestamp: .Some(1_700_086_400u64) })
+    v.pin_action = .Some(PinAction { pinned: .Some(true) })
+    v.star_action = .Some(StarAction { starred: .Some(true) })
+    v.mark_chat_as_read_action = .Some(MarkChatAsReadAction { read: .Some(false) })
+    v.contact_action = .Some(ContactAction { full_name: .Some("Alice"), first_name: .Some("A") })
+    v.label_edit_action = .Some(LabelEditAction { name: .Some("VIP"), color: .Some(0x11223344u32), deleted: .Some(false) })
+    let d = default_sync_action_data()
+    d.index = .Some("chat:5511@s.whatsapp.net")
+    d.value = .Some(v)
+    d.padding = .Some(bytes(b"\x00\x01"))
+    d.version = .Some(7u32)
+    let enc = encode_sync_action_data(d)?
+    let dec = decode_sync_action_data(enc)?
+    assert dec.index is .Some(_)
+    assert dec.version is .Some(_)
+    assert dec == d
+    let empty = default_sync_action_data()
+    assert encode_sync_action_data(empty)?.is_empty()
+    assert decode_sync_action_data(bytes(b""))? == empty
+}

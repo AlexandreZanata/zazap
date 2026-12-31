@@ -1,7 +1,7 @@
 /// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.1.004-12-31-2026"
+pub const VERSION: str = "0.1.005-12-31-2026"
 
 priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -36,6 +36,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  send --to JID --text TEXT  encrypt one 1:1 text into the outbox")
     let _ = say("  watch --wire-file PATH  dispatch one inbound wire frame (message or receipt)")
     let _ = say("  bench --dir PATH [--iterations N]  run deterministic mock message benchmark")
+    let _ = say("  bench-group --dir PATH [--iterations N]  run deterministic mock group roundtrip benchmark")
     let _ = say("  status                  show persisted link status")
     let _ = say("  logout                  wipe persisted credentials and sessions")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
@@ -193,6 +194,53 @@ priv fn cmd_bench(dir: str, iterations: u32) -> u8 needs { std.sys.Clock, std.sy
     0u8
 }
 
+priv fn cmd_bench_group(dir: str, iterations: u32) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if dir.is_empty() {
+        let _ = say("bench-group: --dir PATH is required")
+        return 2u8
+    }
+    let alice_db = std.path.join(dir, "alice.db")
+    let bob_db = std.path.join(dir, "bob.db")
+    let gid = "120363000000000077@g.us"
+    let alice = "5511999999999:12@s.whatsapp.net"
+    let bob = "5511888888888:9@s.whatsapp.net"
+    let ts = 1_700_000_000i64
+    let a_members: Vec<str> = [bob.clone()]
+    let b_members: Vec<str> = [alice.clone()]
+    let _ = try {
+        waclient.create_group(alice_db, waclient.CreateGroupSpec { group_jid: gid.clone(), subject: "Bench Group", creator_jid: alice.clone(), member_jids: a_members, timestamp: ts })?
+        waclient.create_group(bob_db, waclient.CreateGroupSpec { group_jid: gid.clone(), subject: "Bench Group", creator_jid: bob.clone(), member_jids: b_members, timestamp: ts })?
+        true
+    } catch { e => { let _ = say("bench-group: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let dist = try {
+        waclient.create_group_sender_key(alice_db, gid, alice, 1u32, fixed32(0x44u8), ts)?
+    } catch { e => { let _ = say("bench-group: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let _ = try { waclient.receive_group_wire(bob_db, dist.wire_bytes, ts)? } catch { e => { let _ = say("bench-group: setup failed (${client_error_name(e.kind)})"); return 1u8 } }
+    let start_ns = std.perf.now_ns()
+    let i = 0u32
+    while i < iterations {
+        let t = 1_700_000_100i64 + i.to_i64()
+        let text = "group-${i}"
+        let sent = try {
+            waclient.send_group_text(alice_db, waclient.GroupSendSpec { group_jid: gid.clone(), sender_jid: alice.clone(), text, timestamp: t })?
+        } catch { e => { let _ = say("bench-group: send failed (${client_error_name(e.kind)})"); return 1u8 } }
+        let got = try {
+            waclient.receive_group_wire(bob_db, sent.wire_bytes, t)?
+        } catch { e => { let _ = say("bench-group: recv failed (${client_error_name(e.kind)})"); return 1u8 } }
+        match got {
+            waclient.GroupInboundEvent.Message(m) => { let _ = m }
+            _ => { let _ = say("bench-group: unexpected event"); return 1u8 }
+        }
+        i += 1u32
+    }
+    let elapsed_ns = std.perf.now_ns() - start_ns
+    let elapsed_ms = elapsed_ns.to_f64() / 1_000_000.0
+    let avg_ms = elapsed_ms / std.num.max<f64>(1.0, iterations.to_f64())
+    let rss = std.perf.rss_bytes() ?? 0u64
+    let _ = say("{\"kind\":\"zazap_m7_group_roundtrip\",\"iterations\":${iterations},\"elapsed_ms\":${elapsed_ms},\"avg_ms\":${avg_ms},\"rss_mib\":${rss.to_f64() / 1_048_576.0}}")
+    0u8
+}
+
 priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let status = try {
         waclient.link_status(db_path)?
@@ -287,13 +335,14 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         return 0u8
     }
     if cmd == "" || cmd == "version" {
-        let _ = say("zazap ${VERSION} (beta 0.1; M6: messaging + receipts)")
+        let _ = say("zazap ${VERSION} (beta 0.1; M7: groups + sync)")
         return 0u8
     }
     if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
     if cmd == "send" { return cmd_send(db_path, to, text) }
     if cmd == "watch" { return cmd_watch(db_path, wire_file) }
     if cmd == "bench" { return cmd_bench(bench_dir, iterations) }
+    if cmd == "bench-group" { return cmd_bench_group(bench_dir, iterations) }
     if cmd == "status" { return cmd_status(db_path) }
     if cmd == "logout" { return cmd_logout(db_path) }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")

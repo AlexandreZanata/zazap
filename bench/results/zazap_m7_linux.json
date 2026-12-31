@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "kind": "zazap_m7_group_roundtrip",
+  "captured_at_utc": "2026-12-31T11:32:57Z",
+  "environment": {
+    "platform": "Linux-7.3.9-76070309-generic-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "python": "3.12.2",
+    "binary_sha256": "36d58ca255df0b4f8c4e447cc2e978a620d9be0c426d94d797735bcf28dade82",
+    "binary_bytes": 5711680
+  },
+  "protocol": {
+    "iterations_per_run": 50,
+    "workload": "send_group_text SenderKey group message + receive_group_wire over real SQLite stores in temp dir; no network",
+    "runs": 3
+  },
+  "runs": [
+    {
+      "kind": "zazap_m7_group_roundtrip",
+      "iterations": 50,
+      "elapsed_ms": 4985.439678,
+      "avg_ms": 99.70879355999999,
+      "rss_mib": 8.3515625,
+      "run": 1
+    },
+    {
+      "kind": "zazap_m7_group_roundtrip",
+      "iterations": 50,
+      "elapsed_ms": 6898.122488,
+      "avg_ms": 137.96244976,
+      "rss_mib": 8.3125,
+      "run": 2
+    },
+    {
+      "kind": "zazap_m7_group_roundtrip",
+      "iterations": 50,
+      "elapsed_ms": 7606.674381,
+      "avg_ms": 152.13348761999998,
+      "rss_mib": 8.33984375,
+      "run": 3
+    }
+  ],
+  "summary": {
+    "elapsed_ms": {
+      "median": 6898.1225,
+      "range": [
+        4985.4397,
+        7606.6744
+      ]
+    },
+    "avg_ms": {
+      "median": 137.9624,
+      "range": [
+        99.7088,
+        152.1335
+      ]
+    },
+    "rss_mib": {
+      "median": 8.3398,
+      "range": [
+        8.3125,
+        8.3516
+      ]
+    }
+  }
+}

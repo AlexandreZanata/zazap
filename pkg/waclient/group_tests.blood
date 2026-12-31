@@ -1,0 +1,282 @@
+/// M7 group tests: group lifecycle contract, metadata wire node, role/membership operations,
+/// sender-key distribution and group messaging over SQLite stores.
+namespace waclient
+
+priv fn test_seed(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v }
+    out
+}
+
+priv fn expected_group_phase(s: GroupPhase, e: GroupEvent) -> Option<GroupPhase> {
+    match s {
+        GroupPhase.Absent => match e {
+            GroupEvent.Create => .Some(GroupPhase.Active),
+            _ => .None,
+        },
+        GroupPhase.Active => match e {
+            GroupEvent.EditMetadata => .Some(GroupPhase.Active),
+            GroupEvent.SetAnnounce => .Some(GroupPhase.AnnounceOnly),
+            GroupEvent.AddMember | GroupEvent.RemoveMember => .Some(GroupPhase.Active),
+            GroupEvent.Leave => .Some(GroupPhase.Left),
+            GroupEvent.Delete => .Some(GroupPhase.Deleted),
+            _ => .None,
+        },
+        GroupPhase.AnnounceOnly => match e {
+            GroupEvent.EditMetadata => .Some(GroupPhase.AnnounceOnly),
+            GroupEvent.ClearAnnounce => .Some(GroupPhase.Active),
+            GroupEvent.AddMember | GroupEvent.RemoveMember => .Some(GroupPhase.AnnounceOnly),
+            GroupEvent.Leave => .Some(GroupPhase.Left),
+            GroupEvent.Delete => .Some(GroupPhase.Deleted),
+            _ => .None,
+        },
+        GroupPhase.Left => match e {
+            GroupEvent.Reset => .Some(GroupPhase.Absent),
+            _ => .None,
+        },
+        GroupPhase.Deleted => match e {
+            GroupEvent.Reset => .Some(GroupPhase.Absent),
+            _ => .None,
+        },
+    }
+}
+
+test "group contract covers all 45 phase-event pairs against oracle" {
+    let phases = all_group_phases()
+    let events = all_group_events()
+    assert phases.len() == 5u64 && events.len() == 9u64
+    let valid = 0u64
+    let invalid = 0u64
+    for st in phases {
+        for ev in events {
+            let want = expected_group_phase(st, ev)
+            match group_phase_step(st, ev) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; valid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; invalid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 45u64
+    assert valid == 15u64 && invalid == 30u64
+    assert group_phase_label(GroupPhase.AnnounceOnly) == "announce-only"
+    assert group_phase_step(GroupPhase.Left, GroupEvent.Reset) is .Ok(GroupPhase.Absent)
+}
+
+priv fn sample_member(jid: str, role: str) -> GroupMember {
+    GroupMember { jid: jid.clone(), role: role.clone() }
+}
+
+priv fn sample_group() -> GroupMetadata {
+    let members: Vec<GroupMember> = [
+        sample_member("alice@s.whatsapp.net", "superadmin"),
+        sample_member("bob@s.whatsapp.net", "admin"),
+        sample_member("carol@s.whatsapp.net", "member"),
+    ]
+    GroupMetadata {
+        jid: "120363000000000001@g.us",
+        subject: "Grupo Teste",
+        description: "descrição",
+        announce: false,
+        locked: false,
+        members,
+        updated_at: 1_700_000_000i64,
+    }
+}
+
+test "group metadata WABinary round-trip and validation rejects malformed metadata" {
+    let meta = sample_group()
+    assert validate_group_metadata(meta)
+    let bytes = encode_group_node(meta)?
+    let dec = decode_group_node(bytes)?
+    assert dec.jid == "120363000000000001@g.us" && dec.subject == "Grupo Teste" && dec.description == "descrição"
+    assert !dec.announce && !dec.locked && dec.updated_at == 1_700_000_000i64
+    assert dec.members.len() == 3u64 && dec.members[1u64].jid == "bob@s.whatsapp.net" && dec.members[1u64].role == "admin"
+
+    let bad_jid = GroupMetadata { jid: "not-a-group", subject: "x", description: "", announce: false, locked: false, members: [sample_member("alice@s.whatsapp.net", "superadmin")], updated_at: 0i64 }
+    assert !validate_group_metadata(bad_jid)
+    let bad_subject = GroupMetadata { jid: "1@g.us", subject: "", description: "", announce: false, locked: false, members: [sample_member("alice@s.whatsapp.net", "superadmin")], updated_at: 0i64 }
+    assert !validate_group_metadata(bad_subject)
+    let no_super: Vec<GroupMember> = [sample_member("alice@s.whatsapp.net", "admin"), sample_member("bob@s.whatsapp.net", "member")]
+    assert !validate_group_metadata(GroupMetadata { jid: "1@g.us", subject: "x", description: "", announce: false, locked: false, members: no_super, updated_at: 0i64 })
+    let two_super: Vec<GroupMember> = [sample_member("alice@s.whatsapp.net", "superadmin"), sample_member("bob@s.whatsapp.net", "superadmin")]
+    assert !validate_group_metadata(GroupMetadata { jid: "1@g.us", subject: "x", description: "", announce: false, locked: false, members: two_super, updated_at: 0i64 })
+    let dup: Vec<GroupMember> = [sample_member("alice@s.whatsapp.net", "superadmin"), sample_member("alice@s.whatsapp.net", "member")]
+    assert !validate_group_metadata(GroupMetadata { jid: "1@g.us", subject: "x", description: "", announce: false, locked: false, members: dup, updated_at: 0i64 })
+    let invalid_role: Vec<GroupMember> = [sample_member("alice@s.whatsapp.net", "owner")]
+    assert !validate_group_metadata(GroupMetadata { jid: "1@g.us", subject: "x", description: "", announce: false, locked: false, members: invalid_role, updated_at: 0i64 })
+    let enc_err = try { encode_group_node(bad_jid)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+    assert enc_err is ClientErrorKind.InvalidInput
+    let dec_err = try { decode_group_node([1u8, 2u8])?; ClientErrorKind.InvalidState } catch { e => e.kind }
+    assert dec_err is ClientErrorKind.Protocol
+}
+
+test "group CRUD enforces roles, announce mode, leave transfer and delete" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_group_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "group.db")
+        let gid = "120363000000000001@g.us"
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+        let carol = "carol@s.whatsapp.net"
+        let dave = "dave@s.whatsapp.net"
+        let members: Vec<str> = [bob.clone(), carol.clone()]
+        let created = create_group(db, CreateGroupSpec { group_jid: gid.clone(), subject: "Time", creator_jid: alice.clone(), member_jids: members, timestamp: 100i64 })?
+        assert created.members.len() == 3u64 && created.members[0u64].role == "superadmin"
+        assert (load_group_metadata(db, gid)?) is .Some(_)
+        assert list_group_metadata(db)?.len() == 1u64
+        // Non-admin cannot mutate.
+        let err_add = try { let _ = add_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: bob.clone(), member_jid: dave.clone(), timestamp: 101i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_add is ClientErrorKind.InvalidState
+        let added = add_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: alice.clone(), member_jid: dave.clone(), timestamp: 102i64 })?
+        assert added.members.len() == 4u64
+        let dup_member = try { let _ = add_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: alice.clone(), member_jid: dave.clone(), timestamp: 103i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert dup_member is ClientErrorKind.InvalidState
+        // Promote Bob, then Bob can remove Carol but cannot remove superadmin/modify admins.
+        let promoted = set_group_member_role(db, GroupRoleChange { group_jid: gid.clone(), actor_jid: alice.clone(), target_jid: bob.clone(), role: "admin", timestamp: 104i64 })?
+        assert promoted.members[1u64].role == "admin"
+        let removed = remove_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: bob.clone(), member_jid: carol.clone(), timestamp: 105i64 })?
+        assert removed.members.len() == 3u64
+        let err_super = try { let _ = remove_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: bob.clone(), member_jid: alice.clone(), timestamp: 106i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_super is ClientErrorKind.InvalidState
+        let err_admin = try { let _ = remove_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: alice.clone(), member_jid: alice.clone(), timestamp: 106i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_admin is ClientErrorKind.InvalidState
+        let err_target = try { let _ = remove_group_member(db, GroupMemberChange { group_jid: gid.clone(), actor_jid: alice.clone(), member_jid: "missing@s.whatsapp.net", timestamp: 106i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_target is ClientErrorKind.NotFound
+        let err_role = try { let _ = set_group_member_role(db, GroupRoleChange { group_jid: gid.clone(), actor_jid: alice.clone(), target_jid: bob.clone(), role: "superadmin", timestamp: 107i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_role is ClientErrorKind.InvalidInput
+        let edited = edit_group_metadata(db, EditGroupSpec { group_jid: gid.clone(), actor_jid: alice.clone(), subject: "Time Novo", description: "desc", timestamp: 108i64 })?
+        assert edited.subject == "Time Novo" && edited.description == "desc"
+        let announced = set_group_announce(db, gid, alice, true, 109i64)?
+        assert announced.announce
+        let cleared = set_group_announce(db, gid, alice, false, 110i64)?
+        assert !cleared.announce
+        // Remove dave, promote nobody: superadmin leaves -> ownership transfers.
+        let _ = set_group_member_role(db, GroupRoleChange { group_jid: gid.clone(), actor_jid: alice.clone(), target_jid: bob.clone(), role: "member", timestamp: 111i64 })?
+        let leave_res = leave_group(db, gid, alice, 112i64)?
+        assert !leave_res.deleted && leave_res.remaining == 2u64
+        let after = match load_group_metadata(db, gid)? { .Some(m) => m, .None => { assert false; sample_group() } }
+        assert after.members.len() == 2u64
+        let has_super = after.members[0u64].role == "superadmin" || after.members[1u64].role == "superadmin"
+        assert has_super
+        // The new superadmin can delete; old member cannot.
+        let new_super = if after.members[0u64].role == "superadmin" { after.members[0u64].jid.clone() } else { after.members[1u64].jid.clone() }
+        let err_del = try { delete_group(db, gid, dave)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_del is ClientErrorKind.InvalidState
+        assert delete_group(db, gid, new_super)?
+        assert (load_group_metadata(db, gid)?) is .None
+        // Last member leaving deletes group.
+        let mut_solo: Vec<str> = []
+        let _ = create_group(db, CreateGroupSpec { group_jid: gid.clone(), subject: "Solo", creator_jid: alice.clone(), member_jids: mut_solo, timestamp: 200i64 })?
+        let solo_leave = leave_group(db, gid, alice, 201i64)?
+        assert solo_leave.deleted && solo_leave.remaining == 0u64
+        assert (load_group_metadata(db, gid)?) is .None
+    }
+}
+
+priv fn setup_group_account(db: str, self_jid: str, others: Vec<str>, timestamp: i64) -> () needs { std.sys.Fs } fails { ClientError } {
+    let gid = "120363000000000009@g.us"
+    let _ = create_group(db, CreateGroupSpec { group_jid: gid, subject: "Chat", creator_jid: "${self_jid}", member_jids: others.clone(), timestamp })?
+}
+
+test "group sender keys distribute and encrypt/decrypt; tamper and replay are atomic" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_group_msg_")?
+        defer std.r#test.TempDir.close(move td)?
+        let alice_db = std.path.join(td.path(), "alice.db")
+        let bob_db = std.path.join(td.path(), "bob.db")
+        let carol_db = std.path.join(td.path(), "carol.db")
+        let gid = "120363000000000009@g.us"
+        let alice = "alice@s.whatsapp.net"
+        let bob = "bob@s.whatsapp.net"
+        let carol = "carol@s.whatsapp.net"
+        let ts = 1_700_001_000i64
+        let a_others: Vec<str> = [bob.clone(), carol.clone()]
+        let b_others: Vec<str> = [alice.clone(), carol.clone()]
+        let c_others: Vec<str> = [alice.clone(), bob.clone()]
+        setup_group_account(alice_db, alice, a_others, ts)?
+        setup_group_account(bob_db, bob, b_others, ts)?
+        setup_group_account(carol_db, carol, c_others, ts)?
+
+        let dist_seed = test_seed(0x11u8)
+        let dist = create_group_sender_key(alice_db, gid, alice, 5u32, dist_seed, ts)?
+        assert dist.key_id == 5u32 && dist.iteration == 0u32
+        match receive_group_wire(bob_db, dist.wire_bytes.clone(), ts)? {
+            GroupInboundEvent.Distribution(d) => assert d.group_jid == gid && d.sender_jid == alice && d.key_id == 5u32 && d.iteration == 0u32,
+            _ => assert false,
+        }
+        match receive_group_wire(carol_db, dist.wire_bytes.clone(), ts)? {
+            GroupInboundEvent.Distribution(d) => assert d.key_id == 5u32,
+            _ => assert false,
+        }
+        let sent = send_group_text(alice_db, GroupSendSpec { group_jid: gid.clone(), sender_jid: alice.clone(), text: "olá grupo", timestamp: ts + 1i64 })?
+        assert sent.kind == "skmsg" && sent.text == "olá grupo"
+        match receive_group_wire(bob_db, sent.wire_bytes.clone(), ts + 1i64)? {
+            GroupInboundEvent.Message(m) => {
+                assert m.text == "olá grupo" && m.from == alice && m.group_jid == gid && m.wire_id == sent.wire_id
+            }
+            _ => assert false,
+        }
+        match receive_group_wire(carol_db, sent.wire_bytes.clone(), ts + 1i64)? {
+            GroupInboundEvent.Message(m) => assert m.text == "olá grupo" && m.from == alice,
+            _ => assert false,
+        }
+        // Stored message on Bob's DB.
+        let bstore = wastore.Store.open(bob_db)?
+        defer wastore.Store.close(move bstore)
+        assert wastore.Store.load_messages(mut bstore, gid)?.len() == 1u64
+        assert wastore.Store.next_outbox(mut bstore)? is .None
+
+        let sent2 = send_group_text(alice_db, GroupSendSpec { group_jid: gid.clone(), sender_jid: alice.clone(), text: "segunda", timestamp: ts + 2i64 })?
+        // Tampered ciphertext fails closed and does not consume receiver state.
+        let mut_bad = sent2.wire_bytes.clone()
+        mut_bad[mut_bad.len() - 1u64] ^= 1u8
+        let err_bad = try { let _ = receive_group_wire(bob_db, mut_bad, ts + 2i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_bad is ClientErrorKind.Crypto
+        match receive_group_wire(bob_db, sent2.wire_bytes.clone(), ts + 2i64)? {
+            GroupInboundEvent.Message(m) => assert m.text == "segunda",
+            _ => assert false,
+        }
+        // Replay duplicate is rejected as crypto/duplicate, not stored twice.
+        let err_dup = try { let _ = receive_group_wire(bob_db, sent2.wire_bytes.clone(), ts + 2i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_dup is ClientErrorKind.Crypto
+        let bstore2 = wastore.Store.open(bob_db)?
+        defer wastore.Store.close(move bstore2)
+        assert wastore.Store.load_messages(mut bstore2, gid)?.len() == 2u64
+
+        // Member without a distribution cannot decrypt.
+        let dave_db = std.path.join(td.path(), "dave.db")
+        let dave = "dave@s.whatsapp.net"
+        let d_others: Vec<str> = [alice.clone(), bob.clone(), carol.clone()]
+        setup_group_account(dave_db, dave, d_others, ts)?
+        let sent3 = send_group_text(alice_db, GroupSendSpec { group_jid: gid.clone(), sender_jid: alice.clone(), text: "terceira", timestamp: ts + 3i64 })?
+        let err_nokey = try { let _ = receive_group_wire(dave_db, sent3.wire_bytes.clone(), ts + 3i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_nokey is ClientErrorKind.NotFound
+
+        // Announce-only: member Carol cannot send (checked in Alice's sender-side store where Carol is member).
+        let _ = set_group_announce(alice_db, gid, alice, true, ts + 4i64)?
+        let c_seed = test_seed(0x22u8)
+        let _ = create_group_sender_key(alice_db, gid, carol, 6u32, c_seed, ts + 4i64)?
+        let err_ann = try { let _ = send_group_text(alice_db, GroupSendSpec { group_jid: gid.clone(), sender_jid: carol.clone(), text: "bloqueada", timestamp: ts + 5i64 })?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_ann is ClientErrorKind.InvalidState
+        // Superadmin Alice can still send while announce-only is enabled.
+        let sent4 = send_group_text(alice_db, GroupSendSpec { group_jid: gid.clone(), sender_jid: alice.clone(), text: "admin", timestamp: ts + 5i64 })?
+        match receive_group_wire(bob_db, sent4.wire_bytes, ts + 5i64)? {
+            GroupInboundEvent.Message(m) => assert m.text == "admin",
+            _ => assert false,
+        }
+        // Non-member sender frame rejected even if group exists.
+        let bob_only_db = std.path.join(td.path(), "bob_only.db")
+        let only_others: Vec<str> = [carol.clone()]
+        setup_group_account(bob_only_db, bob, only_others, ts)?
+        let sent5 = send_group_text(alice_db, GroupSendSpec { group_jid: gid.clone(), sender_jid: alice.clone(), text: "outsider", timestamp: ts + 6i64 })?
+        let err_nonmember = try { let _ = receive_group_wire(bob_only_db, sent5.wire_bytes, ts + 6i64)?; ClientErrorKind.InvalidState } catch { e => e.kind }
+        assert err_nonmember is ClientErrorKind.InvalidState
+    }
+}

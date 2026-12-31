@@ -1,0 +1,425 @@
+/// Signal group sender keys (M7): per-sender symmetric chain, AES-256-CBC/HMAC message
+/// encryption with XEdDSA authentication, bounded skipped-key window and serialization.
+namespace wasignal
+
+@derive(Eq, Show)
+pub struct SenderKeyDistribution {
+    pub key_id: u32,
+    pub iteration: u32,
+    pub chain_key: [u8; 32],
+    pub signing_public: [u8; 32],
+}
+
+pub struct SenderKeyState {
+    pub key_id: u32,
+    pub iteration: u32,
+    pub chain_key: [u8; 32],
+    pub signing_private: [u8; 32],
+    pub signing_public: [u8; 32],
+}
+
+pub struct SenderKeySkipped {
+    pub iteration: u32,
+    pub cipher_key: [u8; 32],
+    pub mac_key: [u8; 32],
+    pub iv: [u8; 16],
+}
+
+pub struct SenderKeyReceiver {
+    pub key_id: u32,
+    pub iteration: u32,
+    pub chain_key: [u8; 32],
+    pub signing_public: [u8; 32],
+    pub skipped: Vec<SenderKeySkipped>,
+}
+
+pub struct ParsedSenderKeyMessage {
+    pub key_id: u32,
+    pub iteration: u32,
+    pub ciphertext: Vec<u8>,
+    pub signature: [u8; 64],
+    pub signed_body: Vec<u8>,
+}
+
+fn sk_put_u32(mut out: Vec<u8>, v: u32) {
+    out.push((v / 16_777_216u32 % 256u32).to_u8())
+    out.push((v / 65_536u32 % 256u32).to_u8())
+    out.push((v / 256u32 % 256u32).to_u8())
+    out.push((v % 256u32).to_u8())
+}
+
+fn sk_put_arr32(mut out: Vec<u8>, a: [u8; 32]) {
+    for b in a { out.push(b) }
+}
+
+fn sk_put_arr16(mut out: Vec<u8>, a: [u8; 16]) {
+    for b in a { out.push(b) }
+}
+
+fn sk_get_u8(data: [u8], mut pos: u64) -> u8 fails { SignalError } {
+    if pos >= data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let b = data[pos]
+    pos += 1u64
+    b
+}
+
+fn sk_get_u32(data: [u8], mut pos: u64) -> u32 fails { SignalError } {
+    if pos + 4u64 > data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let v = data[pos].to_u32() * 16_777_216u32
+        + data[pos + 1u64].to_u32() * 65_536u32
+        + data[pos + 2u64].to_u32() * 256u32
+        + data[pos + 3u64].to_u32()
+    pos += 4u64
+    v
+}
+
+fn sk_get_arr32(data: [u8], mut pos: u64) -> [u8; 32] fails { SignalError } {
+    if pos + 32u64 > data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = data[pos + i] }
+    pos += 32u64
+    out
+}
+
+fn sk_get_arr16(data: [u8], mut pos: u64) -> [u8; 16] fails { SignalError } {
+    if pos + 16u64 > data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = data[pos + i] }
+    pos += 16u64
+    out
+}
+
+fn sk_chain_next(ck: [u8; 32]) -> [u8; 32] {
+    std.crypto.hmac_sha256(ck, [0x02u8])
+}
+
+fn sk_message_keys(ck: [u8; 32], iteration: u32) -> MessageKeys fails { SignalError } {
+    let seed = std.crypto.hmac_sha256(ck, [0x01u8])
+    let okm = try {
+        wacrypto.hkdf_sha256([], seed, b"WhisperGroup", 80u64)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail SignalError { kind: SignalErrorKind.InvalidState } }
+    }
+    MessageKeys {
+        cipher_key: copy32(okm[0..32]),
+        mac_key: copy32(okm[32..64]),
+        iv: copy16(okm[64..80]),
+        counter: iteration,
+    }
+}
+
+fn sk_aad(key_id: u32, iteration: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(b"zazap-sender-key-v1")
+    sk_put_u32(mut out, key_id)
+    sk_put_u32(mut out, iteration)
+    out
+}
+
+fn sk_push_varint(mut out: Vec<u8>, value: u64) {
+    let v = value
+    while v >= 128u64 {
+        out.push(((v % 128u64) + 128u64).to_u8())
+        v = v / 128u64
+    }
+    out.push(v.to_u8())
+}
+
+fn sk_read_varint(data: [u8], mut pos: u64) -> u64 fails { SignalError } {
+    let result = 0u64
+    let mul = 1u64
+    let count = 0u64
+    while pos < data.len() && count < 10u64 {
+        let b = data[pos]
+        pos += 1u64
+        result += (b % 128u8).to_u64() * mul
+        if b < 128u8 { return result }
+        mul *= 128u64
+        count += 1u64
+    }
+    fail SignalError { kind: SignalErrorKind.InvalidMessage }
+}
+
+fn sk_push_bytes_field(mut out: Vec<u8>, field: u64, data: [u8]) {
+    sk_push_varint(mut out, field * 8u64 + 2u64)
+    sk_push_varint(mut out, data.len())
+    out.push_bytes(data)
+}
+
+/// Create a sender key state from a 32-byte per-sender seed.
+pub fn SenderKeyState.create(key_id: u32, seed: [u8; 32]) -> SenderKeyState {
+    let chain_key = std.crypto.hmac_sha256(seed, b"ZazapSenderChainKey")
+    let signing_private = std.crypto.hmac_sha256(seed, b"ZazapSenderSigningKey")
+    let signing_public = std.crypto.x25519_public(signing_private)
+    SenderKeyState { key_id, iteration: 0u32, chain_key, signing_private, signing_public }
+}
+
+pub fn SenderKeyState.distribution(s: SenderKeyState) -> SenderKeyDistribution {
+    SenderKeyDistribution {
+        key_id: s.key_id,
+        iteration: s.iteration,
+        chain_key: s.chain_key,
+        signing_public: s.signing_public,
+    }
+}
+
+pub fn SenderKeyReceiver.from_distribution(d: SenderKeyDistribution) -> SenderKeyReceiver {
+    SenderKeyReceiver {
+        key_id: d.key_id,
+        iteration: d.iteration,
+        chain_key: d.chain_key,
+        signing_public: d.signing_public,
+        skipped: [],
+    }
+}
+
+/// Encrypt one group plaintext, advancing the sender chain only after encryption succeeds.
+pub fn SenderKeyState.encrypt(mut s: SenderKeyState, plaintext: [u8]) -> Vec<u8> fails { SignalError } {
+    let iteration = s.iteration
+    let keys = sk_message_keys(s.chain_key, iteration)?
+    let aad = sk_aad(s.key_id, iteration)
+    let sealed = try {
+        wacrypto.encrypt_then_mac(keys.cipher_key, keys.mac_key, keys.iv, aad, plaintext)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail SignalError { kind: SignalErrorKind.InvalidState } }
+    }
+    let body: Vec<u8> = []
+    body.push(0x53u8)
+    sk_push_varint(mut body, 1u64 * 8u64)
+    sk_push_varint(mut body, s.key_id.to_u64())
+    sk_push_varint(mut body, 2u64 * 8u64)
+    sk_push_varint(mut body, iteration.to_u64())
+    sk_push_bytes_field(mut body, 3u64, sealed)
+    let nonce = std.crypto.sha512(body)
+    let signature = try {
+        wacrypto.xeddsa_sign(s.signing_private, body, nonce)?
+    } catch {
+        wacrypto.CryptoError { .. } => { fail SignalError { kind: SignalErrorKind.InvalidState } }
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(body)
+    for b in signature { out.push(b) }
+    s.chain_key = sk_chain_next(s.chain_key)
+    s.iteration = iteration + 1u32
+    out
+}
+
+pub fn parse_sender_key_message(data: [u8]) -> ParsedSenderKeyMessage fails { SignalError } {
+    if data.len() < 1u64 + 64u64 + 3u64 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    if data[0] != 0x53u8 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let body_len = data.len() - 64u64
+    let signed_body: Vec<u8> = []
+    signed_body.push_bytes(data[0..body_len])
+    let signature: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 { signature[i] = data[body_len + i] }
+    let pos = 1u64
+    let key_id_found = false
+    let iteration_found = false
+    let cipher_found = false
+    let key_id = 0u32
+    let iteration = 0u32
+    let ciphertext: Vec<u8> = []
+    while pos < body_len {
+        let tag = sk_read_varint(data, mut pos)?
+        let field = tag >> 3u64
+        let wire = tag & 7u64
+        if field == 1u64 && wire == 0u64 {
+            let v = sk_read_varint(data, mut pos)?
+            if v > 0xFFFF_FFFFu64 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+            key_id = v.to_u32()
+            key_id_found = true
+        } else if field == 2u64 && wire == 0u64 {
+            let v = sk_read_varint(data, mut pos)?
+            if v > 0xFFFF_FFFFu64 { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+            iteration = v.to_u32()
+            iteration_found = true
+        } else if field == 3u64 && wire == 2u64 {
+            let len = sk_read_varint(data, mut pos)?
+            if len > body_len - pos { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+            ciphertext.push_bytes(data[pos..pos + len])
+            pos += len
+            cipher_found = true
+        } else {
+            fail SignalError { kind: SignalErrorKind.InvalidMessage }
+        }
+    }
+    if pos != body_len || !key_id_found || !iteration_found || !cipher_found {
+        fail SignalError { kind: SignalErrorKind.InvalidMessage }
+    }
+    ParsedSenderKeyMessage { key_id, iteration, ciphertext, signature, signed_body }
+}
+
+fn sk_decrypt_with(cipher_key: [u8; 32], mac_key: [u8; 32], iv: [u8; 16], key_id: u32, iteration: u32, ciphertext: [u8]) -> Vec<u8> fails { SignalError } {
+    let aad = sk_aad(key_id, iteration)
+    try {
+        wacrypto.decrypt_then_mac(cipher_key, mac_key, iv, aad, ciphertext)?
+    } catch {
+        wacrypto.CryptoError { kind } => {
+            fail SignalError { kind: if kind is wacrypto.CryptoErrorKind.TagMismatch { SignalErrorKind.BadMac } else { SignalErrorKind.InvalidPadding } }
+        }
+    }
+}
+
+/// Decrypt one sender-key message. Signature, key id, duplicate, window and MAC failures
+/// leave the receiver chain and skipped cache byte-for-byte unchanged.
+pub fn SenderKeyReceiver.decrypt(mut r: SenderKeyReceiver, data: [u8]) -> Vec<u8> fails { SignalError } {
+    let parsed = parse_sender_key_message(data)?
+    if parsed.key_id != r.key_id { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    if !wacrypto.xeddsa_verify(r.signing_public, parsed.signed_body, parsed.signature) {
+        fail SignalError { kind: SignalErrorKind.InvalidSignature }
+    }
+    if parsed.iteration < r.iteration {
+        let found = false
+        let found_ix = 0u64
+        for i in 0..r.skipped.len() {
+            if r.skipped[i].iteration == parsed.iteration {
+                found = true
+                found_ix = i
+                break
+            }
+        }
+        if !found { fail SignalError { kind: SignalErrorKind.DuplicateMessage } }
+        let ckey = r.skipped[found_ix].cipher_key
+        let mkey = r.skipped[found_ix].mac_key
+        let iv = r.skipped[found_ix].iv
+        let pt = sk_decrypt_with(ckey, mkey, iv, r.key_id, parsed.iteration, parsed.ciphertext)?
+        let rest: Vec<SenderKeySkipped> = []
+        for i in 0..r.skipped.len() {
+            if i != found_ix {
+                rest.push(SenderKeySkipped {
+                    iteration: r.skipped[i].iteration,
+                    cipher_key: r.skipped[i].cipher_key,
+                    mac_key: r.skipped[i].mac_key,
+                    iv: r.skipped[i].iv,
+                })
+            }
+        }
+        r.skipped = rest
+        return pt
+    }
+    let chain = r.chain_key
+    let start = r.iteration
+    let keys = sk_message_keys(chain, start)?
+    if parsed.iteration == start {
+        let pt = sk_decrypt_with(keys.cipher_key, keys.mac_key, keys.iv, r.key_id, start, parsed.ciphertext)?
+        r.chain_key = sk_chain_next(chain)
+        r.iteration = start + 1u32
+        return pt
+    }
+    let gap = parsed.iteration - start
+    if gap > MAX_SKIP_KEYS { fail SignalError { kind: SignalErrorKind.TooManySkipped } }
+    let fresh: Vec<SenderKeySkipped> = []
+    let cur_chain = chain
+    let cur_iter = start
+    while cur_iter < parsed.iteration {
+        let k = sk_message_keys(cur_chain, cur_iter)?
+        fresh.push(SenderKeySkipped { iteration: cur_iter, cipher_key: k.cipher_key, mac_key: k.mac_key, iv: k.iv })
+        cur_chain = sk_chain_next(cur_chain)
+        cur_iter += 1u32
+    }
+    let target = sk_message_keys(cur_chain, parsed.iteration)?
+    let pt = sk_decrypt_with(target.cipher_key, target.mac_key, target.iv, r.key_id, parsed.iteration, parsed.ciphertext)?
+    for sk in fresh {
+        r.skipped.push(move sk)
+    }
+    r.chain_key = sk_chain_next(cur_chain)
+    r.iteration = parsed.iteration + 1u32
+    pt
+}
+
+pub fn SenderKeyDistribution.serialize(d: SenderKeyDistribution) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x53u8)
+    out.push(1u8)
+    sk_put_u32(mut out, d.key_id)
+    sk_put_u32(mut out, d.iteration)
+    sk_put_arr32(mut out, d.chain_key)
+    sk_put_arr32(mut out, d.signing_public)
+    out
+}
+
+pub fn SenderKeyDistribution.deserialize(data: [u8]) -> SenderKeyDistribution fails { SignalError } {
+    let pos = 0u64
+    if sk_get_u8(data, mut pos)? != 0x53u8 || sk_get_u8(data, mut pos)? != 1u8 {
+        fail SignalError { kind: SignalErrorKind.InvalidMessage }
+    }
+    let key_id = sk_get_u32(data, mut pos)?
+    let iteration = sk_get_u32(data, mut pos)?
+    let chain_key = sk_get_arr32(data, mut pos)?
+    let signing_public = sk_get_arr32(data, mut pos)?
+    if pos != data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    SenderKeyDistribution { key_id, iteration, chain_key, signing_public }
+}
+
+pub fn SenderKeyState.serialize(s: SenderKeyState) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x53u8)
+    out.push(2u8)
+    sk_put_u32(mut out, s.key_id)
+    sk_put_u32(mut out, s.iteration)
+    sk_put_arr32(mut out, s.chain_key)
+    sk_put_arr32(mut out, s.signing_private)
+    sk_put_arr32(mut out, s.signing_public)
+    out
+}
+
+pub fn SenderKeyState.deserialize(data: [u8]) -> SenderKeyState fails { SignalError } {
+    let pos = 0u64
+    if sk_get_u8(data, mut pos)? != 0x53u8 || sk_get_u8(data, mut pos)? != 2u8 {
+        fail SignalError { kind: SignalErrorKind.InvalidMessage }
+    }
+    let key_id = sk_get_u32(data, mut pos)?
+    let iteration = sk_get_u32(data, mut pos)?
+    let chain_key = sk_get_arr32(data, mut pos)?
+    let signing_private = sk_get_arr32(data, mut pos)?
+    let signing_public = sk_get_arr32(data, mut pos)?
+    if pos != data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    if std.crypto.x25519_public(signing_private) != signing_public {
+        fail SignalError { kind: SignalErrorKind.InvalidKey }
+    }
+    SenderKeyState { key_id, iteration, chain_key, signing_private, signing_public }
+}
+
+pub fn SenderKeyReceiver.serialize(r: SenderKeyReceiver) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0x53u8)
+    out.push(3u8)
+    sk_put_u32(mut out, r.key_id)
+    sk_put_u32(mut out, r.iteration)
+    sk_put_arr32(mut out, r.chain_key)
+    sk_put_arr32(mut out, r.signing_public)
+    sk_put_u32(mut out, r.skipped.len().to_u32())
+    for i in 0..r.skipped.len() {
+        let sk = r.skipped[i]
+        sk_put_u32(mut out, sk.iteration)
+        sk_put_arr32(mut out, sk.cipher_key)
+        sk_put_arr32(mut out, sk.mac_key)
+        sk_put_arr16(mut out, sk.iv)
+    }
+    out
+}
+
+pub fn SenderKeyReceiver.deserialize(data: [u8]) -> SenderKeyReceiver fails { SignalError } {
+    let pos = 0u64
+    if sk_get_u8(data, mut pos)? != 0x53u8 || sk_get_u8(data, mut pos)? != 3u8 {
+        fail SignalError { kind: SignalErrorKind.InvalidMessage }
+    }
+    let key_id = sk_get_u32(data, mut pos)?
+    let iteration = sk_get_u32(data, mut pos)?
+    let chain_key = sk_get_arr32(data, mut pos)?
+    let signing_public = sk_get_arr32(data, mut pos)?
+    let skipped_count = sk_get_u32(data, mut pos)?
+    if skipped_count > MAX_SKIP_KEYS { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    let skipped: Vec<SenderKeySkipped> = []
+    let i = 0u32
+    while i < skipped_count {
+        let sk_iteration = sk_get_u32(data, mut pos)?
+        let cipher_key = sk_get_arr32(data, mut pos)?
+        let mac_key = sk_get_arr32(data, mut pos)?
+        let iv = sk_get_arr16(data, mut pos)?
+        skipped.push(SenderKeySkipped { iteration: sk_iteration, cipher_key, mac_key, iv })
+        i += 1u32
+    }
+    if pos != data.len() { fail SignalError { kind: SignalErrorKind.InvalidMessage } }
+    SenderKeyReceiver { key_id, iteration, chain_key, signing_public, skipped }
+}

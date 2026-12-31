@@ -1,0 +1,740 @@
+/// M7 groups: metadata model, WABinary group node mapping, role-checked membership
+/// operations, sender-key distribution and group text send/receive over wastore.
+namespace waclient
+
+pub const MAX_GROUP_MEMBERS: u64 = 1024u64
+
+pub struct GroupMember {
+    pub jid: str,
+    pub role: str,
+}
+
+pub struct GroupMetadata {
+    pub jid: str,
+    pub subject: str,
+    pub description: str,
+    pub announce: bool,
+    pub locked: bool,
+    pub members: Vec<GroupMember>,
+    pub updated_at: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct LeaveGroupResult {
+    pub remaining: u64,
+    pub deleted: bool,
+}
+
+pub struct CreateGroupSpec {
+    pub group_jid: str,
+    pub subject: str,
+    pub creator_jid: str,
+    pub member_jids: Vec<str>,
+    pub timestamp: i64,
+}
+
+pub struct EditGroupSpec {
+    pub group_jid: str,
+    pub actor_jid: str,
+    pub subject: str,
+    pub description: str,
+    pub timestamp: i64,
+}
+
+pub struct GroupMemberChange {
+    pub group_jid: str,
+    pub actor_jid: str,
+    pub member_jid: str,
+    pub timestamp: i64,
+}
+
+pub struct GroupRoleChange {
+    pub group_jid: str,
+    pub actor_jid: str,
+    pub target_jid: str,
+    pub role: str,
+    pub timestamp: i64,
+}
+
+pub struct GroupSendSpec {
+    pub group_jid: str,
+    pub sender_jid: str,
+    pub text: str,
+    pub timestamp: i64,
+}
+
+pub struct SentGroupMessage {
+    pub wire_id: str,
+    pub wire_bytes: Vec<u8>,
+    pub kind: str,
+    pub text: str,
+}
+
+pub struct GroupKeyDistributionWire {
+    pub wire_id: str,
+    pub wire_bytes: Vec<u8>,
+    pub key_id: u32,
+    pub iteration: u32,
+}
+
+pub struct GroupKeyDistribution {
+    pub group_jid: str,
+    pub sender_jid: str,
+    pub key_id: u32,
+    pub iteration: u32,
+}
+
+pub struct ReceivedGroupMessage {
+    pub wire_id: str,
+    pub group_jid: str,
+    pub from: str,
+    pub text: str,
+}
+
+pub enum GroupInboundEvent {
+    Distribution(GroupKeyDistribution),
+    Message(ReceivedGroupMessage),
+}
+
+struct GroupWire {
+    wire_id: str,
+    from: str,
+    to: str,
+    kind: str,
+    payload: Vec<u8>,
+}
+
+fn grp_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn grp_err_signal(_e: wasignal.SignalError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Crypto }
+}
+
+fn grp_err_proto(_e: waproto.WireError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn grp_err_codec(_e: wabinary.CodecError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Protocol }
+}
+
+fn grp_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail grp_err_store(e) }
+}
+
+fn grp_arr32(v: [u8]) -> [u8; 32] fails { ClientError } {
+    if v.len() != 32u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+pub fn is_group_jid(jid: str) -> bool {
+    jid.len() > 5u64 && jid.ends_with("@g.us")
+}
+
+fn valid_role(role: str) -> bool {
+    role == "member" || role == "admin" || role == "superadmin"
+}
+
+fn is_admin_role(role: str) -> bool {
+    role == "admin" || role == "superadmin"
+}
+
+fn valid_member_jid(jid: str) -> bool {
+    !jid.is_empty() && jid.len() <= 128u64 && jid.contains("@")
+}
+
+pub fn validate_group_metadata(m: GroupMetadata) -> bool {
+    if !is_group_jid(m.jid) { return false }
+    if m.subject.len() == 0u64 || m.subject.len() > 256u64 { return false }
+    if m.description.len() > 1024u64 { return false }
+    if m.members.len() == 0u64 || m.members.len() > MAX_GROUP_MEMBERS { return false }
+    let super_count = 0u32
+    for i in 0..m.members.len() {
+        if !valid_member_jid(m.members[i].jid) || !valid_role(m.members[i].role) { return false }
+        if m.members[i].role == "superadmin" { super_count += 1u32 }
+        for j in 0..i {
+            if m.members[j].jid == m.members[i].jid { return false }
+        }
+    }
+    super_count == 1u32
+}
+
+fn grp_attr_of(node: wabinary.Node, key: str) -> str {
+    for i in 0..node.attrs.len() {
+        if node.attrs[i].key == key { return node.attrs[i].value.clone() }
+    }
+    ""
+}
+
+fn parse_bool_attr(s: str) -> Option<bool> {
+    if s == "1" || s == "true" { return .Some(true) }
+    if s == "0" || s == "false" { return .Some(false) }
+    .None
+}
+
+/// Encode group metadata as a WABinary `<group>` node with `<participant>` children.
+pub fn encode_group_node(m: GroupMetadata) -> Vec<u8> fails { ClientError } {
+    if !validate_group_metadata(m) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let children: Vec<wabinary.Node> = []
+    for i in 0..m.members.len() {
+        children.push(wabinary.Node {
+            tag: "participant",
+            attrs: [
+                wabinary.Attr { key: "jid", value: m.members[i].jid.clone() },
+                wabinary.Attr { key: "role", value: m.members[i].role.clone() },
+            ],
+            content: wabinary.NodeContent.Empty,
+        })
+    }
+    let node = wabinary.Node {
+        tag: "group",
+        attrs: [
+            wabinary.Attr { key: "id", value: m.jid.clone() },
+            wabinary.Attr { key: "subject", value: m.subject.clone() },
+            wabinary.Attr { key: "description", value: m.description.clone() },
+            wabinary.Attr { key: "announce", value: if m.announce { "1" } else { "0" } },
+            wabinary.Attr { key: "locked", value: if m.locked { "1" } else { "0" } },
+            wabinary.Attr { key: "updated_at", value: "${m.updated_at}" },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail grp_err_codec(e) }
+}
+
+/// Decode and validate a WABinary `<group>` node produced by `encode_group_node`.
+pub fn decode_group_node(bytes: [u8]) -> GroupMetadata fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail grp_err_codec(e) }
+    if node.tag != "group" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let jid = grp_attr_of(node, "id")
+    let subject = grp_attr_of(node, "subject")
+    let description = grp_attr_of(node, "description")
+    let announce_s = grp_attr_of(node, "announce")
+    let locked_s = grp_attr_of(node, "locked")
+    let updated_s = grp_attr_of(node, "updated_at")
+    if announce_s.is_empty() || locked_s.is_empty() || updated_s.is_empty() {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    let announce = match parse_bool_attr(announce_s) { .Some(v) => v, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+    let locked = match parse_bool_attr(locked_s) { .Some(v) => v, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+    let updated_at = try { std.num.parse_i64(updated_s)? } catch {
+        std.Malformed { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        std.Overflow { .. } => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    let members: Vec<GroupMember> = []
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag != "participant" { fail ClientError { kind: ClientErrorKind.Protocol } }
+                let mj = grp_attr_of(child, "jid")
+                let role = grp_attr_of(child, "role")
+                if mj.is_empty() || role.is_empty() { fail ClientError { kind: ClientErrorKind.Protocol } }
+                members.push(GroupMember { jid: mj, role })
+            }
+        }
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    let m = GroupMetadata { jid, subject, description, announce, locked, members, updated_at }
+    if !validate_group_metadata(m) { fail ClientError { kind: ClientErrorKind.Protocol } }
+    m
+}
+
+fn store_group_load(mut store: wastore.Store, jid: str) -> Option<GroupMetadata> needs { std.sys.Fs } fails { ClientError } {
+    let rec = match (try { wastore.Store.load_group(mut store, jid)? } catch { e => fail grp_err_store(e) }) {
+        .Some(r) => r,
+        .None => return .None,
+    }
+    let member_recs = try { wastore.Store.load_group_members(mut store, jid)? } catch { e => fail grp_err_store(e) }
+    let members: Vec<GroupMember> = []
+    for i in 0..member_recs.len() {
+        members.push(GroupMember { jid: member_recs[i].member_jid.clone(), role: member_recs[i].role.clone() })
+    }
+    .Some(GroupMetadata {
+        jid: rec.jid,
+        subject: rec.subject,
+        description: rec.description,
+        announce: rec.announce,
+        locked: rec.locked,
+        members,
+        updated_at: rec.updated_at,
+    })
+}
+
+fn store_group_save(mut store: wastore.Store, m: GroupMetadata) -> () needs { std.sys.Fs } fails { ClientError } {
+    if !validate_group_metadata(m) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    try {
+        wastore.Store.upsert_group(mut store, wastore.GroupRecord {
+            jid: m.jid.clone(),
+            subject: m.subject.clone(),
+            description: m.description.clone(),
+            announce: m.announce,
+            locked: m.locked,
+            updated_at: m.updated_at,
+        })?
+    } catch { e => fail grp_err_store(e) }
+    try { wastore.Store.clear_group_members(mut store, m.jid)? } catch { e => fail grp_err_store(e) }
+    for i in 0..m.members.len() {
+        try {
+            wastore.Store.upsert_group_member(mut store, m.jid, m.members[i].jid, m.members[i].role)?
+        } catch { e => fail grp_err_store(e) }
+    }
+}
+
+fn member_role(m: GroupMetadata, jid: str) -> Option<str> {
+    for i in 0..m.members.len() {
+        if m.members[i].jid == jid { return .Some(m.members[i].role.clone()) }
+    }
+    .None
+}
+
+fn require_group(mut store: wastore.Store, group_jid: str) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    match store_group_load(mut store, group_jid)? {
+        .Some(m) => m,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+}
+
+fn require_admin(m: GroupMetadata, actor_jid: str) -> () fails { ClientError } {
+    match member_role(m, actor_jid) {
+        .Some(role) => if !is_admin_role(role) { fail ClientError { kind: ClientErrorKind.InvalidState } },
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+}
+
+/// Create a group with the creator as superadmin and initial members as members.
+pub fn create_group(db_path: str, spec: CreateGroupSpec) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    let members: Vec<GroupMember> = []
+    members.push(GroupMember { jid: spec.creator_jid.clone(), role: "superadmin" })
+    for i in 0..spec.member_jids.len() {
+        members.push(GroupMember { jid: spec.member_jids[i].clone(), role: "member" })
+    }
+    let meta = GroupMetadata {
+        jid: spec.group_jid.clone(),
+        subject: spec.subject.clone(),
+        description: "",
+        announce: false,
+        locked: false,
+        members,
+        updated_at: spec.timestamp,
+    }
+    if !validate_group_metadata(meta) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    if (store_group_load(mut store, spec.group_jid)?) is .Some(_) {
+        fail ClientError { kind: ClientErrorKind.InvalidState }
+    }
+    store_group_save(mut store, meta)?
+    meta
+}
+
+pub fn load_group_metadata(db_path: str, group_jid: str) -> Option<GroupMetadata> needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    store_group_load(mut store, group_jid)?
+}
+
+pub fn list_group_metadata(db_path: str) -> Vec<GroupMetadata> needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let recs = try { wastore.Store.list_groups(mut store)? } catch { e => fail grp_err_store(e) }
+    let out: Vec<GroupMetadata> = []
+    for i in 0..recs.len() {
+        let members: Vec<GroupMember> = []
+        let mrecs = try { wastore.Store.load_group_members(mut store, recs[i].jid)? } catch { e => fail grp_err_store(e) }
+        for j in 0..mrecs.len() {
+            members.push(GroupMember { jid: mrecs[j].member_jid.clone(), role: mrecs[j].role.clone() })
+        }
+        out.push(GroupMetadata {
+            jid: recs[i].jid.clone(),
+            subject: recs[i].subject.clone(),
+            description: recs[i].description.clone(),
+            announce: recs[i].announce,
+            locked: recs[i].locked,
+            members,
+            updated_at: recs[i].updated_at,
+        })
+    }
+    out
+}
+
+/// Edit group subject/description; requires admin or superadmin.
+pub fn edit_group_metadata(db_path: str, spec: EditGroupSpec) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, spec.group_jid)?
+    require_admin(old, spec.actor_jid)?
+    let meta = GroupMetadata {
+        jid: old.jid,
+        subject: spec.subject.clone(),
+        description: spec.description.clone(),
+        announce: old.announce,
+        locked: old.locked,
+        members: old.members,
+        updated_at: spec.timestamp,
+    }
+    if !validate_group_metadata(meta) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    store_group_save(mut store, meta)?
+    meta
+}
+
+/// Toggle announce-only mode; requires admin or superadmin. Announce-only still allows admins to send.
+pub fn set_group_announce(db_path: str, group_jid: str, actor_jid: str, announce: bool, timestamp: i64) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, group_jid)?
+    require_admin(old, actor_jid)?
+    let meta = GroupMetadata {
+        jid: old.jid,
+        subject: old.subject,
+        description: old.description,
+        announce,
+        locked: old.locked,
+        members: old.members,
+        updated_at: timestamp,
+    }
+    store_group_save(mut store, meta)?
+    meta
+}
+
+pub fn add_group_member(db_path: str, spec: GroupMemberChange) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, spec.group_jid)?
+    require_admin(old, spec.actor_jid)?
+    if !valid_member_jid(spec.member_jid) || spec.member_jid == spec.actor_jid { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    match member_role(old, spec.member_jid) {
+        .Some(_) => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+        .None => {}
+    }
+    if old.members.len() >= MAX_GROUP_MEMBERS { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let members: Vec<GroupMember> = []
+    for i in 0..old.members.len() {
+        members.push(GroupMember { jid: old.members[i].jid.clone(), role: old.members[i].role.clone() })
+    }
+    members.push(GroupMember { jid: spec.member_jid.clone(), role: "member" })
+    let meta = GroupMetadata {
+        jid: old.jid,
+        subject: old.subject,
+        description: old.description,
+        announce: old.announce,
+        locked: old.locked,
+        members,
+        updated_at: spec.timestamp,
+    }
+    if !validate_group_metadata(meta) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    store_group_save(mut store, meta)?
+    meta
+}
+
+pub fn remove_group_member(db_path: str, spec: GroupMemberChange) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, spec.group_jid)?
+    let actor_role = match member_role(old, spec.actor_jid) { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if !is_admin_role(actor_role) { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if spec.actor_jid == spec.member_jid { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let target_role = match member_role(old, spec.member_jid) { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.NotFound } }
+    if target_role == "superadmin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if target_role == "admin" && actor_role != "superadmin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let members: Vec<GroupMember> = []
+    for i in 0..old.members.len() {
+        if old.members[i].jid != spec.member_jid {
+            members.push(GroupMember { jid: old.members[i].jid.clone(), role: old.members[i].role.clone() })
+        }
+    }
+    let meta = GroupMetadata {
+        jid: old.jid,
+        subject: old.subject,
+        description: old.description,
+        announce: old.announce,
+        locked: old.locked,
+        members,
+        updated_at: spec.timestamp,
+    }
+    store_group_save(mut store, meta)?
+    meta
+}
+
+/// Promote a member to admin or demote an admin to member. Superadmin membership is immutable.
+pub fn set_group_member_role(db_path: str, spec: GroupRoleChange) -> GroupMetadata needs { std.sys.Fs } fails { ClientError } {
+    if spec.role != "admin" && spec.role != "member" { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, spec.group_jid)?
+    let actor_role = match member_role(old, spec.actor_jid) { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if !is_admin_role(actor_role) { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let target_role = match member_role(old, spec.target_jid) { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.NotFound } }
+    if target_role == "superadmin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if target_role == "admin" && actor_role != "superadmin" { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let members: Vec<GroupMember> = []
+    for i in 0..old.members.len() {
+        let r = if old.members[i].jid == spec.target_jid { spec.role.clone() } else { old.members[i].role.clone() }
+        members.push(GroupMember { jid: old.members[i].jid.clone(), role: r })
+    }
+    let meta = GroupMetadata {
+        jid: old.jid,
+        subject: old.subject,
+        description: old.description,
+        announce: old.announce,
+        locked: old.locked,
+        members,
+        updated_at: spec.timestamp,
+    }
+    store_group_save(mut store, meta)?
+    meta
+}
+
+/// Leave a group. If the superadmin leaves, ownership transfers to the first admin or first
+/// remaining member; if nobody remains, the group and its sender keys are deleted.
+pub fn leave_group(db_path: str, group_jid: str, actor_jid: str, timestamp: i64) -> LeaveGroupResult needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, group_jid)?
+    let actor_role = match member_role(old, actor_jid) { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let remaining: Vec<GroupMember> = []
+    let heir_ix = 0u64
+    let heir_found = false
+    let heir_admin_found = false
+    for i in 0..old.members.len() {
+        if old.members[i].jid != actor_jid {
+            remaining.push(GroupMember { jid: old.members[i].jid.clone(), role: old.members[i].role.clone() })
+            if !heir_found {
+                if !heir_admin_found && old.members[i].role == "admin" {
+                    heir_ix = remaining.len() - 1u64
+                    heir_found = true
+                    heir_admin_found = true
+                } else if !heir_found && i == 0u64 {
+                    // fallback recorded below if no admin exists
+                }
+            }
+            if remaining.len() == 1u64 && actor_role != "superadmin" {
+                // no transfer needed
+            }
+        }
+    }
+    if remaining.len() == 0u64 {
+        let _ = try { wastore.Store.delete_group(mut store, group_jid)? } catch { e => fail grp_err_store(e) }
+        return LeaveGroupResult { remaining: 0u64, deleted: true }
+    }
+    if actor_role == "superadmin" {
+        // Prefer first admin heir; otherwise first remaining member.
+        let ix = if heir_admin_found { heir_ix } else { 0u64 }
+        let promoted: Vec<GroupMember> = []
+        for i in 0..remaining.len() {
+            let r = if i == ix { "superadmin" } else { remaining[i].role.clone() }
+            promoted.push(GroupMember { jid: remaining[i].jid.clone(), role: r })
+        }
+        remaining = promoted
+    }
+    let meta = GroupMetadata {
+        jid: old.jid,
+        subject: old.subject,
+        description: old.description,
+        announce: old.announce,
+        locked: old.locked,
+        members: remaining,
+        updated_at: timestamp,
+    }
+    store_group_save(mut store, meta)?
+    let count = meta.members.len()
+    LeaveGroupResult { remaining: count, deleted: false }
+}
+
+/// Delete a group and its sender keys; only the superadmin may delete.
+pub fn delete_group(db_path: str, group_jid: str, actor_jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = require_group(mut store, group_jid)?
+    match member_role(old, actor_jid) {
+        .Some(role) => if role != "superadmin" { fail ClientError { kind: ClientErrorKind.InvalidState } },
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    try { wastore.Store.delete_group(mut store, group_jid)? } catch { e => fail grp_err_store(e) }
+}
+
+fn make_id(parts: Vec<str>, timestamp: i64) -> str {
+    let input: Vec<u8> = []
+    for i in 0..parts.len() {
+        if i > 0u64 { input.push_str(":") }
+        input.push_bytes(std.bytes.of_str(parts[i]))
+    }
+    input.push_str(":")
+    input.push_str("${timestamp}")
+    std.enc.hex_str(std.crypto.sha256(input))
+}
+
+fn build_group_wire(wire_id: str, from_jid: str, group_jid: str, timestamp: i64, kind: str, payload: [u8]) -> Vec<u8> fails { ClientError } {
+    let data: Vec<u8> = []
+    data.push_bytes(payload)
+    let enc_node = wabinary.Node {
+        tag: "enc",
+        attrs: [wabinary.Attr { key: "v", value: "2" }, wabinary.Attr { key: "type", value: kind.clone() }],
+        content: wabinary.NodeContent.Bytes(data),
+    }
+    let children: Vec<wabinary.Node> = [enc_node]
+    let node = wabinary.Node {
+        tag: "message",
+        attrs: [
+            wabinary.Attr { key: "id", value: wire_id.clone() },
+            wabinary.Attr { key: "from", value: from_jid.clone() },
+            wabinary.Attr { key: "to", value: group_jid.clone() },
+            wabinary.Attr { key: "t", value: "${timestamp}" },
+        ],
+        content: wabinary.NodeContent.Children(children),
+    }
+    try { wabinary.encode_node(node)? } catch { e => fail grp_err_codec(e) }
+}
+
+fn parse_group_wire(bytes: [u8]) -> GroupWire fails { ClientError } {
+    let node = try { wabinary.decode_node(bytes)? } catch { e => fail grp_err_codec(e) }
+    if node.tag != "message" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let wire_id = grp_attr_of(node, "id")
+    let from = grp_attr_of(node, "from")
+    let to = grp_attr_of(node, "to")
+    if wire_id.is_empty() || from.is_empty() || !is_group_jid(to) {
+        fail ClientError { kind: ClientErrorKind.Protocol }
+    }
+    let kind = ""
+    let payload: Vec<u8> = []
+    match node.content {
+        wabinary.NodeContent.Children(children) => {
+            for child in children {
+                if child.tag == "enc" {
+                    kind = grp_attr_of(child, "type")
+                    match child.content {
+                        wabinary.NodeContent.Bytes(b) => payload.push_bytes(b),
+                        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+                    }
+                }
+            }
+        }
+        _ => { fail ClientError { kind: ClientErrorKind.Protocol } }
+    }
+    if kind.is_empty() || payload.is_empty() { fail ClientError { kind: ClientErrorKind.Protocol } }
+    GroupWire { wire_id, from, to, kind, payload }
+}
+
+fn extract_text(plaintext: [u8]) -> str fails { ClientError } {
+    let env = try { waproto.decode_message(plaintext)? } catch { e => fail grp_err_proto(e) }
+    match env.conversation {
+        .Some(v) => v,
+        .None => match env.extended_text_message {
+            .Some(ext) => match ext.text {
+                .Some(v) => v,
+                .None => { fail ClientError { kind: ClientErrorKind.Protocol } }
+            },
+            .None => { fail ClientError { kind: ClientErrorKind.Protocol } }
+        }
+    }
+}
+
+fn encode_text_envelope(text: str) -> Vec<u8> fails { ClientError } {
+    let msg = waproto.Message { conversation: .Some(text.clone()), extended_text_message: .None }
+    try { waproto.encode_message(msg)? } catch { e => fail grp_err_proto(e) }
+}
+
+/// Create/rotate this sender's group sender key, persist it and return the distribution wire frame.
+pub fn create_group_sender_key(db_path: str, group_jid: str, sender_jid: str, key_id: u32, seed: [u8; 32], timestamp: i64) -> GroupKeyDistributionWire needs { std.sys.Fs } fails { ClientError } {
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let meta = require_group(mut store, group_jid)?
+    match member_role(meta, sender_jid) {
+        .Some(_) => {}
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    let state = wasignal.SenderKeyState.create(key_id, seed)
+    let dist = wasignal.SenderKeyState.distribution(state)
+    let dist_bytes = wasignal.SenderKeyDistribution.serialize(dist)
+    let blob = wasignal.SenderKeyState.serialize(state)
+    try { wastore.Store.put_sender_key(mut store, group_jid, sender_jid, blob, timestamp)? } catch { e => fail grp_err_store(e) }
+    let proto = waproto.SenderKeyDistributionMessage {
+        group_id: .Some(group_jid.clone()),
+        axolotl_sender_key_distribution_message: .Some(dist_bytes),
+    }
+    let payload = try { waproto.encode_sender_key_distribution_message(proto)? } catch { e => fail grp_err_proto(e) }
+    let id_parts: Vec<str> = ["skdist", group_jid.clone(), sender_jid.clone(), "${key_id}"]
+    let wire_id = make_id(id_parts, timestamp)
+    let wire = build_group_wire(wire_id, sender_jid, group_jid, timestamp, "skdist", payload)?
+    GroupKeyDistributionWire { wire_id, wire_bytes: wire, key_id, iteration: 0u32 }
+}
+
+/// Encrypt a group text with the sender's stored sender key, persist message/outbox and return wire bytes.
+pub fn send_group_text(db_path: str, spec: GroupSendSpec) -> SentGroupMessage needs { std.sys.Fs } fails { ClientError } {
+    if spec.text.is_empty() { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let meta = require_group(mut store, spec.group_jid)?
+    let role = match member_role(meta, spec.sender_jid) { .Some(r) => r, .None => fail ClientError { kind: ClientErrorKind.InvalidState } }
+    if meta.announce && !is_admin_role(role) { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    let blob = match (try { wastore.Store.load_sender_key(mut store, spec.group_jid, spec.sender_jid)? } catch { e => fail grp_err_store(e) }) {
+        .Some(b) => b,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let state = try { wasignal.SenderKeyState.deserialize(blob)? } catch { e => fail grp_err_signal(e) }
+    let plaintext = encode_text_envelope(spec.text)?
+    let cipher = try { wasignal.SenderKeyState.encrypt(mut state, plaintext)? } catch { e => fail grp_err_signal(e) }
+    let new_blob = wasignal.SenderKeyState.serialize(state)
+    try { wastore.Store.put_sender_key(mut store, spec.group_jid, spec.sender_jid, new_blob, spec.timestamp)? } catch { e => fail grp_err_store(e) }
+    let id_parts: Vec<str> = ["skmsg", spec.group_jid.clone(), spec.sender_jid.clone(), spec.text.clone()]
+    let wire_id = make_id(id_parts, spec.timestamp)
+    let wire = build_group_wire(wire_id, spec.sender_jid, spec.group_jid, spec.timestamp, "skmsg", cipher)?
+    let body: Vec<u8> = std.bytes.of_str(spec.text)
+    try {
+        let _ = wastore.Store.insert_message_wire(mut store, spec.group_jid, spec.sender_jid, true, spec.timestamp, "group-text", body, "pending", wire_id)?
+    } catch { e => fail grp_err_store(e) }
+    try {
+        let _ = wastore.Store.enqueue_outbox_wire(mut store, spec.group_jid, wire, spec.timestamp, wire_id)?
+    } catch { e => fail grp_err_store(e) }
+    SentGroupMessage { wire_id, wire_bytes: wire, kind: "skmsg", text: spec.text.clone() }
+}
+
+/// Receive a group distribution or group text wire frame, enforcing group membership.
+pub fn receive_group_wire(db_path: str, wire_bytes: [u8], timestamp: i64) -> GroupInboundEvent needs { std.sys.Fs } fails { ClientError } {
+    let wire = parse_group_wire(wire_bytes)?
+    let store = grp_open(db_path)?
+    defer wastore.Store.close(move store)
+    let meta = require_group(mut store, wire.to)?
+    match member_role(meta, wire.from) {
+        .Some(_) => {}
+        .None => { fail ClientError { kind: ClientErrorKind.InvalidState } }
+    }
+    if wire.kind == "skdist" {
+        let proto = try { waproto.decode_sender_key_distribution_message(wire.payload)? } catch { e => fail grp_err_proto(e) }
+        let gid = match proto.group_id { .Some(v) => v, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        if gid != wire.to { fail ClientError { kind: ClientErrorKind.Protocol } }
+        let raw = match proto.axolotl_sender_key_distribution_message { .Some(v) => v, .None => fail ClientError { kind: ClientErrorKind.Protocol } }
+        let dist = try { wasignal.SenderKeyDistribution.deserialize(raw)? } catch { e => fail grp_err_signal(e) }
+        let recv = wasignal.SenderKeyReceiver.from_distribution(dist)
+        let blob = wasignal.SenderKeyReceiver.serialize(recv)
+        try { wastore.Store.put_sender_key(mut store, wire.to, wire.from, blob, timestamp)? } catch { e => fail grp_err_store(e) }
+        return GroupInboundEvent.Distribution(GroupKeyDistribution {
+            group_jid: wire.to,
+            sender_jid: wire.from,
+            key_id: dist.key_id,
+            iteration: dist.iteration,
+        })
+    }
+    if wire.kind != "skmsg" { fail ClientError { kind: ClientErrorKind.Protocol } }
+    let blob = match (try { wastore.Store.load_sender_key(mut store, wire.to, wire.from)? } catch { e => fail grp_err_store(e) }) {
+        .Some(b) => b,
+        .None => { fail ClientError { kind: ClientErrorKind.NotFound } }
+    }
+    let recv = try { wasignal.SenderKeyReceiver.deserialize(blob)? } catch { e => fail grp_err_signal(e) }
+    let plaintext = try { wasignal.SenderKeyReceiver.decrypt(mut recv, wire.payload)? } catch { e => fail grp_err_signal(e) }
+    let text = extract_text(plaintext)?
+    let new_blob = wasignal.SenderKeyReceiver.serialize(recv)
+    try { wastore.Store.put_sender_key(mut store, wire.to, wire.from, new_blob, timestamp)? } catch { e => fail grp_err_store(e) }
+    let body: Vec<u8> = std.bytes.of_str(text)
+    try {
+        let _ = wastore.Store.insert_message_wire(mut store, wire.to, wire.from, false, timestamp, "group-text", body, "received", wire.wire_id)?
+    } catch { e => fail grp_err_store(e) }
+    GroupInboundEvent.Message(ReceivedGroupMessage {
+        wire_id: wire.wire_id,
+        group_jid: wire.to,
+        from: wire.from,
+        text,
+    })
+}

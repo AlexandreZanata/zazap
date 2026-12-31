@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v3, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v4, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 3u32
+        assert Store.schema_version(mut mut_v1)? == 4u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 
@@ -156,5 +156,91 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         try { std.sys.Fs.write(corrupt_path, rep(0u8, 128u64))? } catch { _ => assert false }
         let err_corrupt = try { let s = Store.open(corrupt_path)?; Store.close(move s); StoreErrorKind.InvalidInput } catch { e => e.kind }
         assert err_corrupt is StoreErrorKind.Corrupt
+    }
+}
+
+test "M7 store CRUD: groups/members, sender keys, app state, chats and history sync" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_store_m7_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "m7.db")
+        let store = Store.open(path)?
+        defer Store.close(move store)
+        assert Store.schema_version(mut store)? == 4u32
+        Store.upsert_group(mut store, GroupRecord {
+            jid: "120363000000000001@g.us",
+            subject: "Grupo Teste",
+            description: "desc",
+            announce: true,
+            locked: false,
+            updated_at: 100i64,
+        })?
+        Store.upsert_group_member(mut store, "120363000000000001@g.us", "alice@s.whatsapp.net", "superadmin")?
+        Store.upsert_group_member(mut store, "120363000000000001@g.us", "bob@s.whatsapp.net", "member")?
+        assert Store.load_group(mut store, "120363000000000001@g.us")? is .Some(_)
+        match Store.load_group(mut store, "120363000000000001@g.us")? {
+            .Some(g) => assert g.subject == "Grupo Teste" && g.announce && !g.locked,
+            .None => assert false,
+        }
+        assert Store.list_groups(mut store)?.len() == 1u64
+        assert Store.load_group_members(mut store, "120363000000000001@g.us")?.len() == 2u64
+        assert Store.count_group_members(mut store, "120363000000000001@g.us")? == 2u64
+        Store.upsert_group_member(mut store, "120363000000000001@g.us", "bob@s.whatsapp.net", "admin")?
+        let members = Store.load_group_members(mut store, "120363000000000001@g.us")?
+        assert members[1u64].member_jid == "bob@s.whatsapp.net" && members[1u64].role == "admin"
+        assert Store.remove_group_member(mut store, "120363000000000001@g.us", "bob@s.whatsapp.net")?
+        assert !Store.remove_group_member(mut store, "120363000000000001@g.us", "missing")?
+
+        Store.put_sender_key(mut store, "120363000000000001@g.us", "alice@s.whatsapp.net", [1u8, 2u8, 3u8], 10i64)?
+        match Store.load_sender_key(mut store, "120363000000000001@g.us", "alice@s.whatsapp.net")? {
+            .Some(rec) => assert rec.len() == 3u64 && rec[2] == 3u8,
+            .None => assert false,
+        }
+        assert Store.delete_sender_key(mut store, "120363000000000001@g.us", "alice@s.whatsapp.net")?
+        assert Store.load_sender_key(mut store, "120363000000000001@g.us", "alice@s.whatsapp.net")? is .None
+
+        Store.put_app_state(mut store, "archive:chat", [1u8], 3u64, 20i64)?
+        match Store.load_app_state(mut store, "archive:chat")? {
+            .Some(a) => assert a.version == 3u64 && a.value.len() == 1u64,
+            .None => assert false,
+        }
+        Store.put_app_state(mut store, "archive:chat", [0u8], 4u64, 30i64)?
+        assert Store.list_app_state(mut store)?.len() == 1u64
+        match Store.load_app_state(mut store, "archive:chat")? {
+            .Some(a) => assert a.version == 4u64 && a.value[0] == 0u8,
+            .None => assert false,
+        }
+
+        Store.upsert_chat(mut store, ChatRecord { jid: "bob@s.whatsapp.net", name: "Bob", last_ts: 50i64, unread: 2u32 })?
+        Store.upsert_chat(mut store, ChatRecord { jid: "alice@s.whatsapp.net", name: "Alice", last_ts: 60i64, unread: 0u32 })?
+        let chats = Store.list_chats(mut store)?
+        assert chats.len() == 2u64 && chats[0u64].jid == "alice@s.whatsapp.net"
+        match Store.load_chat(mut store, "bob@s.whatsapp.net")? {
+            .Some(c) => assert c.name == "Bob" && c.unread == 2u32,
+            .None => assert false,
+        }
+
+        let _hid = Store.insert_history_sync(mut store, "recent", [9u8, 8u8], 70i64)?
+        let hs = Store.list_history_sync(mut store)?
+        assert hs.len() == 1u64 && !hs[0u64].processed
+        assert Store.mark_history_sync_processed(mut store, hs[0u64].id)?
+        match Store.load_history_sync(mut store, hs[0u64].id)? {
+            .Some(h) => assert h.processed && h.sync_type == "recent" && h.payload.len() == 2u64,
+            .None => assert false,
+        }
+        assert !Store.mark_history_sync_processed(mut store, 999u64)?
+
+        let mid = Store.insert_message_wire(mut store, "bob@s.whatsapp.net", "bob@s.whatsapp.net", false, 80i64, "text", [104u8], "received", "WIRE-M7-1")?
+        assert mid > 0u64
+        assert Store.message_wire_exists(mut store, "WIRE-M7-1")?
+        assert !Store.message_wire_exists(mut store, "WIRE-MISSING")?
+
+        assert Store.delete_group(mut store, "120363000000000001@g.us")?
+        assert Store.load_group(mut store, "120363000000000001@g.us")? is .None
+        Store.wipe_account(mut store)?
+        assert Store.list_groups(mut store)?.len() == 0u64
+        assert Store.list_app_state(mut store)?.len() == 0u64
+        assert Store.list_chats(mut store)?.len() == 0u64
+        assert Store.list_history_sync(mut store)?.len() == 0u64
     }
 }

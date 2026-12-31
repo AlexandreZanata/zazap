@@ -1,4 +1,4 @@
-# Zazap beta 0.1 release notes (`0.1.004-12-31-2026`)
+# Zazap beta 0.1 release notes (`0.1.005-12-31-2026`)
 
 Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy are in
 [`docs/VERSIONING.md`](VERSIONING.md).
@@ -17,16 +17,37 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
   adapter via `http.WsConn` + pure-Blood TLS) and `waclient` pairing/login core (deterministic device
   credentials, QR URL, pair code, contract, mock Noise+WABinary pairing with store persistence, status/logout).
 - M6: 1:1 text send/receive core (WABinary message/enc envelopes, Waproto message/SignalMessage mapping, XEdDSA prekey bundle verification, Signal session bootstrap/encrypt/decrypt, prekey consumption), delivery/read receipts, outbox retry/backoff, schema v3 wire ids/indexes, Noise-framed mock transport secure wire send/recv, CLI `send --to JID --text TEXT`, `watch --wire-file PATH`, `bench --dir PATH`; tests 77/77 and benchmark `bench/results/zazap_m6_linux.json`.
-- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `status`, `logout`; version `0.1.004-12-31-2026`.
+- M7: groups & sync core — WABinary group metadata node + role-checked membership CRUD (create/edit/announce/add/remove/promote/demote/leave ownership transfer/delete), `wasignal` sender keys (AES-256-CBC/HMAC + XEdDSA, bounded skipped window, serialization), sender-key distribution/group text send/receive with membership checks, waproto `SenderKeyDistributionMessage`/`HistorySyncNotification`/`SyncActionData`+action subset, app-state sync LWW/duplicate/stale/conflict outcomes persisted in schema v4, idempotent history sync batch apply + notification wire; contracts: group 5×9 (45), app-state sync 7×8 (56), history sync 5×7 (35); CLI `bench-group`; benchmark `bench/results/zazap_m7_linux.json`; tests 92/92.
+- CLI `apps/zazap`: `version`, `login --mock [--pair-code]`, `send`, `watch`, `bench`, `bench-group`, `status`, `logout`; version `0.1.005-12-31-2026`.
 
 ## Verification performed (Linux)
 
-- `blood check` ok; `blood test` **77/77** (including contract matrices: client 7×8, transport 9×12,
-  pairing 6×11, retry 5×6, Noise 5×9, Signal 5×9, UI 6×6); `blood lint` 0 findings.
+- `blood check` ok; `blood test` **92/92** (including contract matrices: client 7×8, transport 9×12,
+  pairing 6×11, retry 5×6, Noise 5×9, Signal 5×9, group 5×9, app-state sync 7×8, history sync 5×7, UI 6×6); `blood lint` 0 findings.
 - Live transport smoke gated by `ZA_LIVE=1` connected to `wss://web.whatsapp.com/ws/chat` over TLS/WebSocket
   with `tls.Unaudited` and closed cleanly.
 - Mock QR pairing executed the Noise XX handshake, framed encrypted WABinary `pair-device`/ACK/`pair-success`
   exchange, and persisted credentials atomically; `status`/`logout` verified against the real filesystem DB.
+
+## Owner validation checklist
+
+Zazap validates offline paths without network access: `./zazap --db /tmp/zazap-mock.db login --mock`,
+`send --to ... --text ...` (only with an established local session), `bench`, `bench-group`, `status`, `logout`;
+`blood check && blood test && blood lint` run the deterministic suites (92/92, 0 lint).
+
+Real-account validation requires the owner's own phone and the live companion approval work tracked in #9
+(`login --live` currently refuses with exit code 3 until that implementation lands; it never fakes a linked state):
+
+1. Keep network operations opt-in: export `ZA_LIVE=1` in the terminal running the future live-enabled beta.
+2. On the owner's phone, open WhatsApp -> Settings/Configurações -> Linked Devices/Dispositivos conectados.
+3. Run `zazap login --live` with `--db <private path>` (outside the repo) and scan the QR shown, or use the
+   phone-number link flow for `login --live --pair-code`; approve only on the owner's own phone.
+4. Confirm success only when the server accepts approval and `zazap status` reports the linked own account;
+   never commit the database, QR payload, pair code, keys or screenshots containing them.
+5. Smoke-check on the owner's own account only: read `status`, send one 1:1 test message to your own second
+   device/contact, receive its reply via `watch`, create a small test group, send/receive a group text, verify
+   receipts/outbox, then run `logout` if the test device is no longer needed. Report failures with `docs/BETA.md`
+   updated and a new beta revision per `docs/VERSIONING.md`.
 
 ## Known limits / pending live validation
 
@@ -34,6 +55,6 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
   performed by the agent; `login --live` is gated by `ZA_LIVE=1` and refuses to fake a linked state.
 - Pair-code node encryption of the real service is represented by the contract and local deterministic
   path; live pair-code approval is pending owner validation.
-- Classic Signal v3 suite only (no Kyber/PQXDh/SPQR); group sender keys remain post-MVP. M6 messaging is validated end-to-end over deterministic mock transport + real SQLite; live account messaging requires the owner-phone pairing follow-up (#9).
+- Classic Signal v3 suite only (no Kyber/PQXDh/SPQR); M7 group sender keys use classic AES-256-CBC/HMAC + XEdDSA. M6 messaging and M7 groups/sync are validated end-to-end over deterministic mock transport/wire bytes + real SQLite; live account messaging/groups/history require the owner-phone pairing follow-up (#9).
 - Windows CI runs the same deterministic check/test/lint suite; Windows live/network and performance
   measurements are separate and not claimed here.

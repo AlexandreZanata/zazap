@@ -78,10 +78,10 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CHAT-01 | Chat list with recent activity ordering | Yes | M6 | verify — UI demo local (9 contacts, virtualized list); protocol mailbox pending M6 |
 | CHAT-02 | Open 1:1 chat and group chat | Yes | M6/M7 | verify — UI demo local conversation switching; integrated chat pending M6/M7 |
 | CHAT-03 | Start new chat (new-chat dialog/search) | Yes | M6 | todo |
-| CHAT-04 | Pin chats | Yes | M7 | todo |
-| CHAT-05 | Archive/unarchive chats; archived section | Yes | M7 | todo |
+| CHAT-04 | Pin chats | Yes | M7 | verify — app-state pin action persisted; chat UI wiring pending |
+| CHAT-05 | Archive/unarchive chats; archived section | Yes | M7 | verify — app-state archive action persisted; archived UI pending |
 | CHAT-06 | Archive stays archived on new messages (behavior) | Yes | M7 | todo |
-| CHAT-07 | Mute/unmute chat (duration, always) | Yes | M7 | todo |
+| CHAT-07 | Mute/unmute chat (duration, always) | Yes | M7 | verify — app-state mute action persisted; duration/UI pending |
 | CHAT-08 | Mark chat read/unread | Yes | M6 | todo |
 | CHAT-09 | Delete chat | Yes | M7 | todo |
 | CHAT-10 | Clear chat (keep chat) | Yes | M7 | todo |
@@ -110,7 +110,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
 | MSG-01 | 1:1 text messages send/receive | Yes | M6 | verify — local protocol core implemented (Signal prekey/normal envelopes + store); live account pending owner-phone pairing |
-| MSG-02 | Group text messages | Yes | M7 | todo |
+| MSG-02 | Group text messages | Yes | M7 | verify — local sender-key group text core implemented; live account pending #9 |
 | MSG-03 | Emoji picker / emoji insertion | Yes | M6 | todo |
 | MSG-04 | Rich text formatting: bold, italic, strikethrough, monospace | Yes | M6 | todo |
 | MSG-05 | Bullet/numbered lists, quotes, inline code, code blocks | Yes | M6 | verify — UI demo local code block render/copy/composer insert; protocol messages pending M6 |
@@ -175,18 +175,18 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| GROUP-01 | Create group (name, participants) | Yes | M7 | todo |
-| GROUP-02 | Group chat send/receive | Yes | M7 | todo |
-| GROUP-03 | Group info panel: description, members, media, links | Yes | M7 | todo |
+| GROUP-01 | Create group (name, participants) | Yes | M7 | verify — local metadata/role CRUD implemented; live server pending #9 |
+| GROUP-02 | Group chat send/receive | Yes | M7 | verify — sender-key encrypt/decrypt + store core; live server pending #9 |
+| GROUP-03 | Group info panel: description, members, media, links | Yes | M7 | verify — metadata model/wire/storage implemented; UI panel pending |
 | GROUP-04 | Group icon/photo view | Yes | M7 | todo |
-| GROUP-05 | Group participants: add/remove | Yes | M7 | todo |
-| GROUP-06 | Admin/member roles; promote/demote | Yes | M7 | todo |
+| GROUP-05 | Group participants: add/remove | Yes | M7 | verify — local role-checked add/remove implemented; live sync pending |
+| GROUP-06 | Admin/member roles; promote/demote | Yes | M7 | verify — local superadmin/admin/member role enforcement implemented; live sync pending |
 | GROUP-07 | Group invite link: create/copy/revoke | Yes | M7 | todo |
 | GROUP-08 | Join group via invite link/preview | Yes | M7 | todo |
 | GROUP-09 | Group join approvals (request/approve/reject) | Yes | M7 | todo |
-| GROUP-10 | Group settings: who can send/edit info/add members | Yes | M7 | todo |
-| GROUP-11 | Leave/exit group | Yes | M7 | todo |
-| GROUP-12 | Delete group (admin) | Yes | M7 | todo |
+| GROUP-10 | Group settings: who can send/edit info/add members | Yes | M7 | verify — announce-only/admin send + metadata edit enforcement implemented; full settings UI/live pending |
+| GROUP-11 | Leave/exit group | Yes | M7 | verify — local leave + ownership transfer/delete implemented; live server pending |
+| GROUP-12 | Delete group (admin) | Yes | M7 | verify — local superadmin delete implemented; live server pending |
 | GROUP-13 | Group admin events/system messages | Yes | M7 | todo |
 | GROUP-14 | Group disappearing messages (member/admin-only config) | Yes | M7 | todo |
 | GROUP-15 | Groups in common | Yes | M7 | todo |
@@ -200,7 +200,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | GROUP-23 | Group audio/video calls (up to 32) | Yes (rollout) | M10 | todo |
 | GROUP-24 | Community info/icon/description | Yes | M9 | todo |
 | GROUP-25 | Group join request notifications | Yes | M7 | todo |
-| GROUP-26 | Group membership app-state sync | Yes | M4/M7 | todo |
+| GROUP-26 | Group membership app-state sync | Yes | M4/M7 | verify — local group metadata/membership + app-state core; live server sync pending #9 |
 | GROUP-27 | Broadcast lists | No (linked devices unsupported) | N/A | n/a |
 
 ### STATUS — Status updates
@@ -334,9 +334,9 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
 | NET-01 | Multi-device Signal sessions (prekey bundles, ratchet) | Yes | M4 | todo |
-| NET-02 | Sender keys for groups | Yes | M4/M7 | todo |
-| NET-03 | App state sync (contacts, pins, mutes, archive, labels) | Yes | M4/M7 | todo |
-| NET-04 | History sync (on link, recent chats) | Yes | M7 | todo |
+| NET-02 | Sender keys for groups | Yes | M4/M7 | verify — classic sender keys (AES-CBC/HMAC + XEdDSA, skipped window) implemented; live pending |
+| NET-03 | App state sync (contacts, pins, mutes, archive, labels) | Yes | M4/M7 | verify — local mutation wire/LWW/duplicate/conflict store implemented; live server pending #9 |
+| NET-04 | History sync (on link, recent chats) | Yes | M7 | verify — batch wire/idempotent apply + notification envelope implemented; live server pending #9 |
 | NET-05 | Push notifications / wake? | Web uses live WS | M12 | todo |
 | NET-06 | Reconnect/backoff/offline handling | Yes | M5 | todo |
 | NET-07 | Typing/chatstate/presence markers | Yes | M6 | todo |
