@@ -307,7 +307,18 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - M12 tests: 3 wadesk tests (2 contracts + settings/prefs/lock/proxy/passcode + deep links/notifications), 2 waclient desktop seam tests (profile path/lock/settings/autostart; diagnostics). Workspace total **124/124**, 0 lint.
 - Platform boundary: native tray icon, OS notification daemon, permission portals, file dialogs, clipboard/drop UI hooks and full UI settings panels remain platform adapter work; core settings/contracts/locks/autostart entries/diagnostics are validated locally on Linux, Windows CI runs the same deterministic suite.
 
-## 16. Planned contracts (to implement with each milestone)
+## 16. Implemented hardening: M13 security, fuzz/bounds and release verification (cross-cutting)
+
+- Deterministic PRNG fuzz smoke (`pkg/waclient/security_tests.blood`): 140 random byte arrays (0..128 bytes) fed to WABinary `decode_node`, waproto `decode_message`, wasignal `parse_signal`/`parse_prekey`/`parse_sender_key_message`, wamedia `decrypt_media`, wacall `decode_sdp` and wadesk `settings_decode`; every decoder must return typed error or valid result (no panic/trap) and settings output must validate.
+- Truncation fail-closed tests: every byte prefix of a valid WABinary node, Signal message and media ciphertext fails with its typed error (BINARY/PROTO/Signal/Media).
+- Secret hygiene test: desktop prefs encoding omits proxy password and sets `proxy_auth_set=1`; diagnostics report contains no DB path/profile/JID/password and is marked `message_content=false`, `secrets_redacted=true`.
+- Security audit/docs: `SECURITY.md` (disclosure/trust boundaries) and `docs/SECURITY_AUDIT.md` (assets, controls, findings/residual risks). Packaging/update/rollback/exit criteria: `docs/RELEASE_CHECKLIST.md`.
+- Release asset hardening: `scripts/verify_release_assets.py` verifies required artifacts, SHA-256 manifest and `<20 MiB` binary size budget; release workflow caches Blood toolchain and runs the verifier before publish.
+- Final benchmark summary: `bench/final_summary.py` aggregates M6–M11 Linux mock benchmark raw files into `bench/results/zazap_final_linux.json`.
+- M13 tests: 3 waclient security tests (fuzz, truncation, secret hygiene). Workspace total **127/127**, 0 lint.
+- Beta 0.1 exit remains **NOT met** (live companion pairing #9, live account validation, native platform media/portal adapters and independent crypto audit pending).
+
+## 17. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -337,10 +348,11 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Product lifecycle~~ | ~~M11~~ | **Implemented** — see §14 | | |
 | ~~App lock~~ | ~~M12~~ | **Implemented** — see §15 | | |
 | ~~Notification delivery~~ | ~~M12~~ | **Implemented** — see §15 | | |
+| ~~Hardening/fuzz smoke~~ | ~~M13~~ | **Implemented** — see §16 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
-## 17. Windows parity rule for contracts
+## 18. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

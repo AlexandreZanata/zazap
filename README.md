@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **M12 — desktop UX core (settings, theme/locale, zoom, notifications/DND, PBKDF2 lock, privacy blur, proxy, deep links, profile lock/autostart, diagnostics) implemented; beta 0.1 (`0.1.010-12-31-2026`)**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
+> Status: **M13 — hardening, fuzz/bounds, security audit, packaging/release checklist and final local validation complete; beta 0.1 (`0.1.011-12-31-2026`); live-account validation (#9) remains pending**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -14,7 +14,7 @@
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
 - Beta version policy: [docs/VERSIONING.md](docs/VERSIONING.md) · [docs/BETA.md](docs/BETA.md)
 - Performance gaps/optimizations: [docs/PERFORMANCE.md](docs/PERFORMANCE.md)
-- Post-M12 delivery queue: [docs/ROADMAP.md](docs/ROADMAP.md)
+- Delivery queue / beta exit criteria: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
 - Dependabol (Blood official resource watcher): [docs/DEPENDABOL.md](docs/DEPENDABOL.md)
 - Zazap UI design references, tokens and captures: [docs/design/zazap/README.md](docs/design/zazap/README.md)
 - License: [MIT](LICENSE)
@@ -62,7 +62,7 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 | **M10** | Calls | **Done (local core):** new pure `pkg/wacall` (call lifecycle 8×9 contract 72 pairs 18/54, permission 4×4 contract 16 pairs 6/10, call kind/media validation, canonical SDP profile, X25519+HKDF call SRTP key derivation, permission gating); wastore schema v7 calls/call_events/call_participants; waclient calls manager (start outgoing/incoming, lifecycle advance with duration/ended timestamps, media controls mute/video/noise/screen share gated by kind+video+screen permission, group participants host-only max 32, missed calls/favorites/history/events, WABinary call signaling node with SDP/pubkey/type); CLI `bench-call`; benchmark `bench/results/zazap_m10_linux.json`; tests 113/113, 0 lint |
 | **M11** | Business | **Done (local core):** new pure `pkg/wabiz` (order 6×6 contract 36 pairs 10/26, product 5×7 contract 35 pairs 10/25, profile/product/quick reply/label validation, safe cart arithmetic/overflow checks, price formatting, product share text); wastore schema v8 business_profiles/products/quick_replies/labels/chat_labels/orders/order_items; waclient business manager (profile/away/verified + WABinary node, catalog draft→published/out-of-stock/hidden/archived lifecycle + share/product node, quick reply CRUD/caps/expand, label CRUD/caps/chat assignment, cart order creation from published same-currency products, order lifecycle placed/confirmed/completed/cancelled); CLI `bench-business`; benchmark `bench/results/zazap_m11_linux.json`; tests 119/119, 0 lint |
 | **M12** | Desktop UX / WhatSie parity | **Done (local core/platform seams):** new pure `pkg/wadesk` (lock 4×6 contract 24 pairs 6/18, notification 7×7 contract 49 pairs 10/39, validated desktop settings/prefs codec, follow-system theme, 7 locales + auto, zoom/memory clamp, notification/DND/preview decisions, PBKDF2-SHA256 passcode hash/verify, proxy validation/redaction, deep-link routing, spellcheck language validation); waclient desktop seams (profile path validation, OS single-instance file lock, settings atomic persistence, autostart `.desktop` entry write/remove, privacy-safe diagnostics JSON); CLI `diagnose`; tests 124/124, 0 lint; native tray/OS notification portal/UI panel wiring remains documented platform gap |
-| **M13** | Hardening, packaging and release | Feature-by-feature against the master catalog in [docs/RECON.md](docs/RECON.md) |
+| **M13** | Hardening, packaging and release | **Done (local hardening/release prep):** deterministic PRNG fuzz/truncation smoke for wabinary/proto/signal/media/call/desktop decoders, secret-hygiene tests, `SECURITY.md` + `docs/SECURITY_AUDIT.md`, `docs/RELEASE_CHECKLIST.md` (packaging <20 MiB, updater/rollback, beta exit criteria), `scripts/verify_release_assets.py`, release workflow toolchain cache + asset/size verification, `bench/final_summary.py` + `bench/results/zazap_final_linux.json`; tests 127/127, 0 lint; beta 0.1 exit NOT met (live #9 + external audit pending) |
 
 The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [docs/RECON.md](docs/RECON.md); nothing is dropped, features are implemented incrementally with `todo → verify → done` status.
 
