@@ -1,6 +1,6 @@
 # Zazap — Logical contracts and state coverage
 
-**Status:** M2 + UI — `ClientState` contract, WABinary codec contract, waproto wire/schema contract and the Zazap UI shell/state contract implemented.
+**Status:** M3 — `ClientState` contract, WABinary codec, waproto wire/schema, Zazap UI shell/state, wacrypto and wanoise contracts implemented.
 
 Every state machine, persisted enum and protocol state transition in Zazap is specified as a **logical contract** and protected by tests that cover **all states and all inputs/events**.
 
@@ -142,7 +142,42 @@ Feature progress (local demo vs integrated protocol) is tracked in `README.md` a
 
 Tests: 21 UI tests (11 core UI + 10 native adapter), workspace total 49/49, 0 lint.
 
-## 6. Planned contracts (to implement with each milestone)
+## 6. Implemented contract: wacrypto + wanoise (M3)
+
+### `pkg/wacrypto` (`caps: []`)
+
+- `CryptoErrorKind`: `InvalidKeyLength`, `InvalidIvLength`, `InvalidBlockLength`, `InvalidPadding`, `TagMismatch`, `LowOrderPoint`, `InvalidInput`.
+- Pure-Blood AES-256 block cipher (key expansion, 14 rounds, inverse cipher), CBC mode raw/padded, strict PKCS#7 padding; no host crypto FFI.
+- HMAC-SHA256 via stdlib with constant-time verification; HKDF-SHA256 extract/expand (RFC 5869); encrypt-then-MAC (AES-256-CBC/PKCS#7 + HMAC-SHA256 over `aad || ciphertext`, verify before decrypt); X25519 shared secret with RFC 7748 low-order rejection.
+- XEdDSA over Curve25519/Ed25519 implemented in pure Blood field (16×i64 limbs), extended Edwards points, scalar arithmetic mod L and SHA-512 hashing: both the spec sign-0 signer (`xeddsa_sign_spec`) and the deployed libsignal sign-bit convention (`xeddsa_sign`); verifier accepts the deployed convention, rejects non-canonical keys, all-FF keys, small-order A/R, non-canonical `s` and any tampered bit.
+
+Vectors/tests (`pkg/wacrypto/wacrypto_tests.blood`):
+
+| Area | Coverage |
+|---|---|
+| AES-256-CBC | NIST SP 800-38A 4-block vector; PKCS#7 encrypt/decrypt round-trip; invalid key/iv/block/padding errors |
+| HMAC/HKDF | RFC 4231 cases 1–3; RFC 5869 case 1 (with salt/info and empty salt/info) |
+| Encrypt-then-MAC | Independent PyCryptodome/cryptography vector; tampered tag -> `TagMismatch` |
+| X25519 | RFC 7748 §6.1 shared secret; low-order peer -> `LowOrderPoint`; bad key length -> `InvalidKeyLength` |
+| XEdDSA | libsignal-protocol-c spec sign-0 vector byte-exact; libsignal verify vector (sign bit carried); independent Python oracle deployed vector byte-exact + verify; tamper/all-FF/ed-public checks |
+
+### `pkg/wanoise` (`caps: []`, depends on pure `wacrypto`)
+
+- Protocol `Noise_XX_25519_AESGCM_SHA256`, protocol name padded to 32 bytes, prologue/WA header mixing, `HKDF-SHA256` chaining key/key schedule, AES-256-GCM with 12-byte big-endian nonce counter (WhatsApp `generateIV` compatible), 3-byte big-endian length framing, `WA` connection header constant `[0x57,0x41,0x06,0x03]`.
+- Handshake `Role.Initiator`/`Role.Responder` with standard XX message flow (`e`; `e,ee,s,es`; `s,se`), atomic decrypt-and-hash (nonce/hash not advanced on bad ciphertext), static/ephemeral key injection (deterministic tests, no ambient RNG), fail-closed `Failed` phase.
+- Transport split: initiator sends HKDF output1 / receives output2; responder sends output2 / receives output1; per-direction nonce counters; rekey/nonce limit `MAX_REKEY_MESSAGES` enforced; `Transport.from_keys` for resume/tests; framing `frame_encode`/`frame_decode`/`frame_seal`/`frame_open`.
+
+State/event contract (`pkg/wanoise/contract.blood`): **5 phases** `Init`, `AwaitingResponse`, `AwaitingFinish`, `TransportReady`, `Failed`; **9 events** `Msg1Written`, `Msg1Read`, `Msg2Written`, `Msg2Read`, `Msg3Written`, `Msg3Read`, `TransportFrame`, `Fail`, `Reset`. Every one of the **45 pairs** is checked against an independent oracle: **12 valid, 33 invalid**. Every phase is reachable from `Init` (initiator and responder paths); only `Failed` accepts `Reset -> Init`; transport frames are accepted only in `TransportReady` and never before handshake completion.
+
+Vectors/tests (`pkg/wanoise/wanoise_tests.blood`):
+
+- Cacophony Noise XX vector: exact messages 1–3 ciphertexts, handshake hash, and all three post-split transport ciphertexts.
+- WhatsApp header (`WA 06 03`) handshake and bidirectional transport round-trip.
+- Framing lengths 0, 1, max (0xFFFFFF) and max+1 (`FrameTooLarge`), truncated header/body, trailing bytes; tampered frame leaves receive nonce unchanged and a following valid frame opens; rekey limit boundary returns `RekeyLimit`; bad key/prologue lengths and failed-state operations return typed errors.
+
+Tests: 9 new M3 tests (4 wacrypto + 5 wanoise); workspace total **58/58**, 0 lint.
+
+## 7. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -150,9 +185,9 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 |---|---|---|---|---|
 | ~~WABinary frame decode~~ | ~~M1~~ | **Implemented** — see §3 | | |
 | ~~Protobuf wire decode~~ | ~~M2~~ | **Implemented** — see §4 | | |
-| AES/HMAC/XEdDSA | M3 | valid key, invalid key length, bad MAC/tag, low-order point | encrypt/decrypt/sign/verify with known vectors and tampered inputs | verify rejects tamper; key lengths enforced; constant-time compare |
-| Noise handshake | M3 | `Init`, `AwaitingResponse`, `AwaitingFinish`, `TransportReady`, `Failed` | `WriteMsg1`, `ReadMsg2`, `WriteMsg3`, `ReadTransport`, `Fail`, `Reset` | no transport before finish; invalid prologue/key fails; rekey limits |
-| Noise transport framing | M3 | `Open`, `Closed`, `Error` | frame lengths 0/1/max/max+1, bad length, bad ciphertext | exact 3-byte framing; reject oversized/undersized; no partial state leak |
+| ~~AES/HMAC/XEdDSA~~ | ~~M3~~ | **Implemented** — see §6 | | |
+| ~~Noise handshake~~ | ~~M3~~ | **Implemented** — see §6 | | |
+| ~~Noise transport framing~~ | ~~M3~~ | **Implemented** — see §6 | | |
 | Signal session | M4 | `Empty`, `PrekeyPending`, `Established`, `RatchetAdvanced`, `Corrupted` | prekey bundle, incoming prekey msg, ratchet msg, skipped-key, tamper | no decrypt in Empty; replay/skipped-key bounds; ratchet monotonic; tamper corrupts |
 | Store schema/migrations | M4 | schema versions `0..N`, `Migrating`, `Ready`, `Failed` | migrate vN→vN+1, open newer schema, corrupt DB, txn commit/rollback | atomic migrations; newer schema refused; no secret in errors; 0600/ACL |
 | Transport connection | M5 | `Disconnected`, `Resolving`, `Connecting`, `TlsHandshake`, `WsOpening`, `Open`, `Closing`, `Closed`, `Failed` | connect/opened/tls ok/lost/timeout/close/reset | no send before Open; reconnect backoff; clean close |
@@ -161,7 +196,7 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 | Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 7. Windows parity rule for contracts
+## 8. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

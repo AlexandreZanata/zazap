@@ -1,0 +1,507 @@
+/// Pure-Blood XEdDSA over Curve25519/Ed25519 with both the spec sign-0 signer and the
+/// deployed libsignal sign-bit convention, verified against independent vectors.
+namespace wacrypto
+
+priv struct Point {
+    x: [i64; 16],
+    y: [i64; 16],
+    z: [i64; 16],
+    t: [i64; 16],
+}
+
+priv const GF_D: [u8; 32] = [0xa3u8, 0x78u8, 0x59u8, 0x13u8, 0xcau8, 0x4du8, 0xebu8, 0x75u8, 0xabu8, 0xd8u8, 0x41u8, 0x41u8, 0x4du8, 0x0au8, 0x70u8, 0x00u8, 0x98u8, 0xe8u8, 0x79u8, 0x77u8, 0x79u8, 0x40u8, 0xc7u8, 0x8cu8, 0x73u8, 0xfeu8, 0x6fu8, 0x2bu8, 0xeeu8, 0x6cu8, 0x03u8, 0x52u8]
+priv const GF_D2: [u8; 32] = [0x59u8, 0xf1u8, 0xb2u8, 0x26u8, 0x94u8, 0x9bu8, 0xd6u8, 0xebu8, 0x56u8, 0xb1u8, 0x83u8, 0x82u8, 0x9au8, 0x14u8, 0xe0u8, 0x00u8, 0x30u8, 0xd1u8, 0xf3u8, 0xeeu8, 0xf2u8, 0x80u8, 0x8eu8, 0x19u8, 0xe7u8, 0xfcu8, 0xdfu8, 0x56u8, 0xdcu8, 0xd9u8, 0x06u8, 0x24u8]
+priv const GF_SQRT_M1: [u8; 32] = [0xb0u8, 0xa0u8, 0x0eu8, 0x4au8, 0x27u8, 0x1bu8, 0xeeu8, 0xc4u8, 0x78u8, 0xe4u8, 0x2fu8, 0xadu8, 0x06u8, 0x18u8, 0x43u8, 0x2fu8, 0xa7u8, 0xd7u8, 0xfbu8, 0x3du8, 0x99u8, 0x00u8, 0x4du8, 0x2bu8, 0x0bu8, 0xdfu8, 0xc1u8, 0x4fu8, 0x80u8, 0x24u8, 0x83u8, 0x2bu8]
+priv const BASE_X_BYTES: [u8; 32] = [0x1au8, 0xd5u8, 0x25u8, 0x8fu8, 0x60u8, 0x2du8, 0x56u8, 0xc9u8, 0xb2u8, 0xa7u8, 0x25u8, 0x95u8, 0x60u8, 0xc7u8, 0x2cu8, 0x69u8, 0x5cu8, 0xdcu8, 0xd6u8, 0xfdu8, 0x31u8, 0xe2u8, 0xa4u8, 0xc0u8, 0xfeu8, 0x53u8, 0x6eu8, 0xcdu8, 0xd3u8, 0x36u8, 0x69u8, 0x21u8]
+priv const BASE_Y_BYTES: [u8; 32] = [0x58u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8, 0x66u8]
+priv const EXP_INV: [u8; 32] = [0xebu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8]
+priv const EXP_SQRT: [u8; 32] = [0xfdu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x0fu8]
+priv const SCALAR_L: [i64; 32] = [0xedu8.to_i64(), 0xd3u8.to_i64(), 0xf5u8.to_i64(), 0x5cu8.to_i64(), 0x1au8.to_i64(), 0x63u8.to_i64(), 0x12u8.to_i64(), 0x58u8.to_i64(), 0xd6u8.to_i64(), 0x9cu8.to_i64(), 0xf7u8.to_i64(), 0xa2u8.to_i64(), 0xdeu8.to_i64(), 0xf9u8.to_i64(), 0xdeu8.to_i64(), 0x14u8.to_i64(), 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0x10u8.to_i64()]
+priv const SCALAR_L_BYTES: [u8; 32] = [0xedu8, 0xd3u8, 0xf5u8, 0x5cu8, 0x1au8, 0x63u8, 0x12u8, 0x58u8, 0xd6u8, 0x9cu8, 0xf7u8, 0xa2u8, 0xdeu8, 0xf9u8, 0xdeu8, 0x14u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x10u8]
+
+priv fn gf_zero() -> [i64; 16] {
+    [0i64; 16]
+}
+
+priv fn gf_one() -> [i64; 16] {
+    let z = [0i64; 16]
+    z[0] = 1i64
+    z
+}
+
+priv fn gf_add(a: [i64; 16], b: [i64; 16]) -> [i64; 16] {
+    let o = gf_zero()
+    for i in 0..16u64 { o[i] = a[i] + b[i] }
+    o
+}
+
+priv fn gf_sub(a: [i64; 16], b: [i64; 16]) -> [i64; 16] {
+    let o = gf_zero()
+    for i in 0..16u64 { o[i] = a[i] - b[i] }
+    o
+}
+
+priv fn gf_car(mut o: [i64; 16]) {
+    for i in 0..16u64 {
+        o[i] += 65536i64
+        let c = o[i] >> 16i64
+        let idx = if i < 15u64 { i + 1u64 } else { 0u64 }
+        let v = if i < 15u64 { c - 1i64 } else { 38i64 * (c - 1i64) }
+        o[idx] += v
+        o[i] -= c * 65536i64
+    }
+}
+
+priv fn gf_mul(a: [i64; 16], b: [i64; 16]) -> [i64; 16] {
+    let t: [i64; 31] = [0i64; 31]
+    for i in 0..16u64 {
+        for j in 0..16u64 {
+            t[i + j] += a[i] * b[j]
+        }
+    }
+    for i in 0..15u64 { t[i] += 38i64 * t[i + 16u64] }
+    let o = gf_zero()
+    for i in 0..16u64 { o[i] = t[i] }
+    gf_car(mut o)
+    gf_car(mut o)
+    o
+}
+
+priv fn gf_sq(a: [i64; 16]) -> [i64; 16] { gf_mul(a, a) }
+
+priv fn gf_scale(a: [i64; 16], s: i64) -> [i64; 16] {
+    let o = gf_zero()
+    for i in 0..16u64 { o[i] = a[i] * s }
+    gf_car(mut o)
+    o
+}
+
+priv fn gf_frombytes(b: [u8; 32]) -> [i64; 16] {
+    let o = gf_zero()
+    for i in 0..16u64 {
+        o[i] = b[2u64 * i].to_i64() + (b[2u64 * i + 1u64].to_i64() << 8i64)
+    }
+    o[15] &= 0x7fffi64
+    o
+}
+
+priv fn gf_pack(a: [i64; 16]) -> [u8; 32] {
+    let t = a
+    gf_car(mut t)
+    gf_car(mut t)
+    gf_car(mut t)
+    let m = gf_zero()
+    for _j in 0..2u64 {
+        m[0] = t[0] - 0xffedi64
+        for i in 1..15u64 {
+            m[i] = t[i] - 0xffffi64 - ((m[i - 1u64] >> 16i64) & 1i64)
+            m[i - 1u64] &= 0xffffi64
+        }
+        m[15] = t[15] - 0x7fffi64 - ((m[14u64] >> 16i64) & 1i64)
+        let b = (m[15] >> 16i64) & 1i64
+        m[14u64] &= 0xffffi64
+        let mask = b - 1i64
+        for i in 0..16u64 {
+            let d = mask & (t[i] ^ m[i])
+            t[i] ^= d
+            m[i] ^= d
+        }
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..16u64 {
+        out[2u64 * i] = (t[i] & 255i64).to_u8()
+        out[2u64 * i + 1u64] = ((t[i] >> 8i64) & 255i64).to_u8()
+    }
+    out
+}
+
+priv fn bytes_eq32(a: [u8; 32], b: [u8; 32]) -> bool {
+    for i in 0..32u64 {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn gf_eq(a: [i64; 16], b: [i64; 16]) -> bool {
+    bytes_eq32(gf_pack(a), gf_pack(b))
+}
+
+priv fn gf_select(a: [i64; 16], b: [i64; 16], bit: i64) -> [i64; 16] {
+    let mask = ~(bit - 1i64)
+    let o = gf_zero()
+    for i in 0..16u64 {
+        o[i] = a[i] ^ (mask & (a[i] ^ b[i]))
+    }
+    o
+}
+
+priv fn gf_pow(a: [i64; 16], exp: [u8; 32]) -> [i64; 16] {
+    let r = gf_one()
+    let i = 255u64
+    while true {
+        r = gf_sq(r)
+        let bit = byte_bit(exp, i)
+        if bit == 1i64 { r = gf_mul(r, a) }
+        if i == 0u64 { break }
+        i -= 1u64
+    }
+    r
+}
+
+priv fn gf_inv(a: [i64; 16]) -> [i64; 16] { gf_pow(a, EXP_INV) }
+
+priv fn byte_bit(b: [u8; 32], bit: u64) -> i64 {
+    let v = b[bit / 8u64].to_i64()
+    let n = bit % 8u64
+    let k = 0u64
+    while k < n {
+        v = v / 2i64
+        k += 1u64
+    }
+    v & 1i64
+}
+
+priv fn point_identity() -> Point {
+    let z = gf_zero()
+    let o = gf_one()
+    Point { x: z, y: o, z: o, t: z }
+}
+
+priv fn point_base() -> Point {
+    let x = gf_frombytes(BASE_X_BYTES)
+    let y = gf_frombytes(BASE_Y_BYTES)
+    let z = gf_one()
+    Point { x, y, z, t: gf_mul(x, y) }
+}
+
+priv fn point_add(p: Point, q: Point) -> Point {
+    let a = gf_mul(gf_sub(p.y, p.x), gf_sub(q.y, q.x))
+    let b = gf_mul(gf_add(p.y, p.x), gf_add(q.y, q.x))
+    let c = gf_mul(gf_mul(gf_mul(p.t, q.t), gf_frombytes(GF_D2)), gf_one())
+    let d = gf_scale(gf_mul(p.z, q.z), 2i64)
+    let e = gf_sub(b, a)
+    let f = gf_sub(d, c)
+    let g = gf_add(d, c)
+    let h = gf_add(b, a)
+    Point { x: gf_mul(e, f), y: gf_mul(h, g), z: gf_mul(f, g), t: gf_mul(e, h) }
+}
+
+priv fn point_select(a: Point, b: Point, bit: i64) -> Point {
+    Point {
+        x: gf_select(a.x, b.x, bit),
+        y: gf_select(a.y, b.y, bit),
+        z: gf_select(a.z, b.z, bit),
+        t: gf_select(a.t, b.t, bit),
+    }
+}
+
+priv fn point_mul(p: Point, s: [u8; 32]) -> Point {
+    let r = point_identity()
+    let i = 255u64
+    while true {
+        let r2 = point_add(r, r)
+        let r3 = point_add(r2, p)
+        r = point_select(r2, r3, byte_bit(s, i))
+        if i == 0u64 { break }
+        i -= 1u64
+    }
+    r
+}
+
+priv fn point_compress(p: Point) -> [u8; 32] {
+    let zi = gf_inv(p.z)
+    let x = gf_mul(p.x, zi)
+    let y = gf_mul(p.y, zi)
+    let out = gf_pack(y)
+    let xb = gf_pack(x)
+    if (xb[0] & 1u8) != 0u8 { out[31] |= 0x80u8 }
+    out
+}
+
+priv fn point_decompress(b: [u8; 32], force_sign: i64) -> Option<Point> {
+    let y = gf_frombytes(b)
+    let y2 = gf_sq(y)
+    let u = gf_sub(y2, gf_one())
+    let v = gf_add(gf_mul(gf_frombytes(GF_D), y2), gf_one())
+    if gf_eq(v, gf_zero()) { return .None }
+    let vinv = gf_inv(v)
+    let uvinv = gf_mul(u, vinv)
+    let v2 = gf_sq(v)
+    let v3 = gf_mul(v2, v)
+    let v4 = gf_sq(v2)
+    let v7 = gf_mul(v4, v3)
+    let mut_x = gf_mul(gf_mul(u, v3), gf_pow(gf_mul(u, v7), EXP_SQRT))
+    // Candidate x = sqrt(u/v); when non-square, multiply by sqrt(-1).
+    let check = gf_sq(mut_x)
+    if !gf_eq(check, uvinv) {
+        mut_x = gf_mul(mut_x, gf_frombytes(GF_SQRT_M1))
+        if !gf_eq(gf_sq(mut_x), uvinv) { return .None }
+    }
+    let sign = if force_sign < 0i64 { if (b[31] & 0x80u8) != 0u8 { 1i64 } else { 0i64 } } else { force_sign }
+    let xb = gf_pack(mut_x)
+    let parity = (xb[0] & 1u8).to_i64()
+    if gf_eq(mut_x, gf_zero()) && sign == 1i64 { return .None }
+    if parity != sign { mut_x = gf_sub(gf_zero(), mut_x) }
+    .Some(Point { x: mut_x, y, z: gf_one(), t: gf_mul(mut_x, y) })
+}
+
+priv fn point_is_small_order(p: Point) -> bool {
+    let q = point_mul(p, [8u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    let id = point_identity()
+    gf_eq(q.x, id.x) && gf_eq(q.y, id.y) && gf_eq(q.z, id.z)
+}
+
+priv fn mod_l(x_in: [i64; 64]) -> [u8; 32] {
+    let x = x_in
+    let i = 63u64
+    while i >= 32u64 {
+        let carry = 0i64
+        let j = i - 32u64
+        let end = i - 12u64
+        while j < end {
+            let idx = j - (i - 32u64)
+            x[j] += carry - 16i64 * x[i] * SCALAR_L[idx]
+            carry = (x[j] + 128i64) >> 8i64
+            x[j] -= carry * 256i64
+            j += 1u64
+        }
+        x[j] += carry
+        x[i] = 0i64
+        if i == 32u64 { break }
+        i -= 1u64
+    }
+    let carry = 0i64
+    for j in 0..32u64 {
+        x[j] += carry - (x[31] >> 4i64) * SCALAR_L[j]
+        carry = x[j] >> 8i64
+        x[j] &= 255i64
+    }
+    for j in 0..32u64 { x[j] -= carry * SCALAR_L[j] }
+    let r: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 {
+        x[i + 1u64] += x[i] >> 8i64
+        r[i] = (x[i] & 255i64).to_u8()
+    }
+    r
+}
+
+priv fn scalar_reduce64(h: [u8; 64]) -> [u8; 32] {
+    let x: [i64; 64] = [0i64; 64]
+    for i in 0..64u64 { x[i] = h[i].to_i64() }
+    mod_l(x)
+}
+
+priv fn scalar_reduce32(s: [u8; 32]) -> [u8; 32] {
+    let h: [u8; 64] = [0u8; 64]
+    for i in 0..32u64 { h[i] = s[i] }
+    scalar_reduce64(h)
+}
+
+priv fn scalar_mul_add(h: [u8; 32], a: [u8; 32], r: [u8; 32]) -> [u8; 32] {
+    let x: [i64; 64] = [0i64; 64]
+    for i in 0..32u64 { x[i] = r[i].to_i64() }
+    for i in 0..32u64 {
+        for j in 0..32u64 {
+            x[i + j] += h[i].to_i64() * a[j].to_i64()
+        }
+    }
+    mod_l(x)
+}
+
+priv fn scalar_add(a: [u8; 32], b: [u8; 32]) -> [u8; 32] {
+    let x: [i64; 64] = [0i64; 64]
+    for i in 0..32u64 { x[i] = a[i].to_i64() + b[i].to_i64() }
+    mod_l(x)
+}
+
+priv fn scalar_is_zero(a: [u8; 32]) -> bool {
+    for i in 0..32u64 { if a[i] != 0u8 { return false } }
+    true
+}
+
+priv fn scalar_neg(a: [u8; 32]) -> [u8; 32] {
+    if scalar_is_zero(a) { return a }
+    let out: [u8; 32] = [0u8; 32]
+    let borrow = 0i64
+    for i in 0..32u64 {
+        let v = SCALAR_L_BYTES[i].to_i64() - a[i].to_i64() - borrow
+        if v < 0i64 {
+            out[i] = (v + 256i64).to_u8()
+            borrow = 1i64
+        } else {
+            out[i] = v.to_u8()
+            borrow = 0i64
+        }
+    }
+    out
+}
+
+priv fn scalar_lt_l(s: [u8; 32]) -> bool {
+    let i = 31u64
+    while true {
+        let lv = SCALAR_L_BYTES[i]
+        if s[i] != lv { return s[i] < lv }
+        if i == 0u64 { return false }
+        i -= 1u64
+    }
+    false
+}
+
+priv fn sha512_parts(a: [u8], b: [u8], c: [u8]) -> [u8; 64] {
+    let h = std.crypto.Sha512.new()
+    h.update(a)
+    h.update(b)
+    h.update(c)
+    h.finish()
+}
+
+priv fn sha512_four(a: [u8], b: [u8], c: [u8], d: [u8]) -> [u8; 64] {
+    let h = std.crypto.Sha512.new()
+    h.update(a)
+    h.update(b)
+    h.update(c)
+    h.update(d)
+    h.finish()
+}
+
+priv fn clamp_key(k: [u8; 32]) -> [u8; 32] {
+    let c = k
+    c[0] &= 248u8
+    c[31] &= 127u8
+    c[31] |= 64u8
+    c
+}
+
+priv fn hash1_prefix() -> [u8; 32] {
+    let p: [u8; 32] = [0xffu8; 32]
+    p[0] = 0xfeu8
+    p
+}
+
+priv fn compute_r(clamped: [u8; 32], scalar_bytes: [u8; 32], message: [u8], nonce: [u8]) -> [u8; 32] {
+    let h = std.crypto.Sha512.new()
+    h.update(hash1_prefix())
+    h.update(scalar_bytes)
+    h.update(message)
+    h.update(nonce)
+    let digest = h.finish()
+    scalar_reduce64(digest)
+}
+
+priv fn ed_pub_for_scalar(a: [u8; 32]) -> [u8; 32] {
+    point_compress(point_mul(point_base(), scalar_reduce32(a)))
+}
+
+/// XEdDSA sign with the spec sign-0 convention (hash1 uses the canonical scalar bytes).
+pub fn xeddsa_sign_spec(private_key: [u8], message: [u8], nonce: [u8]) -> [u8; 64] fails { CryptoError } {
+    if private_key.len() != 32u64 { fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength } }
+    if nonce.len() != 64u64 { fail CryptoError { kind: CryptoErrorKind.InvalidInput } }
+    let raw: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { raw[i] = private_key[i] }
+    let kd = clamp_key(raw)
+    let a0 = scalar_reduce32(kd)
+    let a0_pub = ed_pub_for_scalar(a0)
+    let mut_a = a0
+    let mut_apub = a0_pub
+    if (a0_pub[31] & 0x80u8) != 0u8 {
+        mut_a = scalar_neg(a0)
+        mut_apub = ed_pub_for_scalar(mut_a)
+    }
+    let r = compute_r(kd, mut_a, message, nonce)
+    let r_point = point_mul(point_base(), r)
+    let r_bytes = point_compress(r_point)
+    let h_digest = sha512_parts(r_bytes, mut_apub, message)
+    let h = scalar_reduce64(h_digest)
+    let s = scalar_mul_add(h, mut_a, r)
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..32u64 {
+        out[i] = r_bytes[i]
+        out[32u64 + i] = s[i]
+    }
+    out
+}
+
+/// XEdDSA sign with the deployed libsignal convention: hash1 uses clamped key bytes and the
+/// natural Edwards public-key sign bit is carried in bit 7 of the signature's last byte.
+pub fn xeddsa_sign(private_key: [u8], message: [u8], nonce: [u8]) -> [u8; 64] fails { CryptoError } {
+    if private_key.len() != 32u64 { fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength } }
+    if nonce.len() != 64u64 { fail CryptoError { kind: CryptoErrorKind.InvalidInput } }
+    let raw: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { raw[i] = private_key[i] }
+    let kd = clamp_key(raw)
+    let a = scalar_reduce32(kd)
+    let apub = ed_pub_for_scalar(a)
+    let sign_bit = apub[31] & 0x80u8
+    let r = compute_r(kd, kd, message, nonce)
+    let r_point = point_mul(point_base(), r)
+    let r_bytes = point_compress(r_point)
+    let h_digest = sha512_parts(r_bytes, apub, message)
+    let h = scalar_reduce64(h_digest)
+    let s = scalar_mul_add(h, a, r)
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..32u64 {
+        out[i] = r_bytes[i]
+        out[32u64 + i] = s[i]
+    }
+    out[63] = (out[63] & 0x7fu8) | sign_bit
+    out
+}
+
+/// Verify an XEdDSA signature under a Curve25519 Montgomery public key.
+pub fn xeddsa_verify(public_key: [u8], message: [u8], signature: [u8]) -> bool {
+    if public_key.len() != 32u64 || signature.len() != 64u64 { return false }
+    let pk: [u8; 32] = [0u8; 32]
+    let sig: [u8; 64] = [0u8; 64]
+    for i in 0..32u64 { pk[i] = public_key[i] }
+    for i in 0..64u64 { sig[i] = signature[i] }
+    let u = gf_frombytes(pk)
+    // Reject non-canonical u >= p (gf_frombytes masks the high bit).
+    let p_bytes: [u8; 32] = [0xedu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8]
+    let packed_u = gf_pack(u)
+    // canonical check: bytewise compare packed_u >= p
+    let ge = true
+    let cmp_i = 31u64
+    let decided = false
+    while true {
+        if packed_u[cmp_i] < p_bytes[cmp_i] {
+            ge = false
+            break
+        } else if packed_u[cmp_i] > p_bytes[cmp_i] {
+            break
+        }
+        if cmp_i == 0u64 { break }
+        cmp_i -= 1u64
+    }
+    let _ = decided
+    // u == p - 1 has no Edwards point (denominator u + 1 == 0)
+    let pm1: [u8; 32] = [0xecu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0xffu8, 0x7fu8]
+    if ge || bytes_eq32(packed_u, pm1) { return false }
+    let sign = if (sig[63] & 0x80u8) != 0u8 { 1i64 } else { 0i64 }
+    let y = gf_mul(gf_sub(u, gf_one()), gf_inv(gf_add(u, gf_one())))
+    let mut_ab = gf_pack(y)
+    if sign == 1i64 { mut_ab[31] |= 0x80u8 }
+    let a_opt = point_decompress(mut_ab, sign)
+    let .Some(a_point) = a_opt else { return false }
+    if point_is_small_order(a_point) { return false }
+    let r_opt = point_decompress([sig[0], sig[1], sig[2], sig[3], sig[4], sig[5], sig[6], sig[7], sig[8], sig[9], sig[10], sig[11], sig[12], sig[13], sig[14], sig[15], sig[16], sig[17], sig[18], sig[19], sig[20], sig[21], sig[22], sig[23], sig[24], sig[25], sig[26], sig[27], sig[28], sig[29], sig[30], sig[31]], -1i64)
+    let .Some(r_point) = r_opt else { return false }
+    if point_is_small_order(r_point) { return false }
+    let s_bytes: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { s_bytes[i] = sig[32u64 + i] }
+    s_bytes[31] &= 0x7fu8
+    if (s_bytes[31] & 0xe0u8) != 0u8 { return false }
+    if !scalar_lt_l(s_bytes) { return false }
+    let h = scalar_reduce64(sha512_parts(sig[0..32], mut_ab, message))
+    let lhs_p = point_mul(point_base(), s_bytes)
+    let rhs_p = point_add(r_point, point_mul(a_point, h))
+    bytes_eq32(point_compress(lhs_p), point_compress(rhs_p))
+}
+
+/// Ed25519 public key bytes (compressed) for a Curve25519 scalar; useful for tests/diagnostics.
+pub fn xeddsa_ed_public(private_key: [u8]) -> [u8; 32] fails { CryptoError } {
+    if private_key.len() != 32u64 { fail CryptoError { kind: CryptoErrorKind.InvalidKeyLength } }
+    let raw: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { raw[i] = private_key[i] }
+    let kd = clamp_key(raw)
+    ed_pub_for_scalar(scalar_reduce32(kd))
+}

@@ -1,0 +1,125 @@
+/// Deterministic vectors and malformed-input contracts for wacrypto (M3).
+namespace wacrypto
+
+priv fn unhex(s: str) -> Vec<u8> {
+    std.text.from_hex(s) ?? []
+}
+
+priv fn fixed16(v: Vec<u8>) -> [u8; 16] {
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = v[i] }
+    out
+}
+
+test "AES-256-CBC NIST SP 800-38A vector and PKCS#7 round-trip" {
+    let key = unhex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+    let iv = unhex("000102030405060708090a0b0c0d0e0f")
+    let plain = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710")
+    let want = unhex("f58c4c04d6e5f1ba779eabfb5f7bfbd69cfc4e967edb808d679f777bc6702c7d39f23369a9d9bacfa530e26304231461b2eb05e2c39be9fcda6c19078c6a9d1b")
+    let got = aes256_cbc_encrypt_raw(key, iv, plain)?
+    assert got == want
+    assert aes256_cbc_decrypt_raw(key, iv, got)? == plain
+
+    let ct = aes256_cbc_encrypt(key, iv, unhex("68656c6c6f207a617a6170"))?
+    assert ct == unhex("cf24625045c22eb79bafdd582862edde")
+    assert aes256_cbc_decrypt(key, iv, ct)? == unhex("68656c6c6f207a617a6170")
+
+    let err1 = try { let _ = aes256_cbc_encrypt(unhex("00"), iv, [])?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert err1 is CryptoErrorKind.InvalidKeyLength
+    let err2 = try { let _ = aes256_cbc_encrypt(key, unhex("00"), [])?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert err2 is CryptoErrorKind.InvalidIvLength
+    let err3 = try { let _ = aes256_cbc_encrypt_raw(key, iv, unhex("00"))?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert err3 is CryptoErrorKind.InvalidBlockLength
+    let bad_pad = unhex("cf24625045c22eb79bafdd582862ed01")
+    let err4 = try { let _ = aes256_cbc_decrypt(key, iv, bad_pad)?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert err4 is CryptoErrorKind.InvalidPadding
+}
+
+test "HMAC-SHA256 RFC 4231 and HKDF-SHA256 RFC 5869 vectors" {
+    let key1 = unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let d1 = unhex("4869205468657265")
+    assert hmac_sha256(key1, d1) == fixed32_hmac("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+    assert hmac_sha256_verify(key1, d1, unhex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"))
+    assert !hmac_sha256_verify(key1, d1, unhex("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff0"))
+    let d2 = unhex("7768617420646f2079612077616e7420666f72206e6f7468696e673f")
+    assert hmac_sha256(unhex("4a656665"), d2) == fixed32_hmac("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+    let key3 = unhex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let d3 = unhex("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+    assert hmac_sha256(key3, d3) == fixed32_hmac("773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe")
+
+    let ikm = unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b")
+    let salt = unhex("000102030405060708090a0b0c")
+    let info = unhex("f0f1f2f3f4f5f6f7f8f9")
+    assert hkdf_sha256(salt, ikm, info, 42u64)? == unhex("3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")
+    assert hkdf_sha256([], ikm, [], 42u64)? == unhex("8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8")
+}
+
+priv fn fixed32_hmac(s: str) -> [u8; 32] {
+    let v = unhex(s)
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v[i] }
+    out
+}
+
+test "encrypt-then-MAC vectors, tamper rejection and X25519 low-order validation" {
+    let enc_key = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let mac_key = unhex("202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    let iv = unhex("000102030405060708090a0b0c0d0e0f")
+    let aad = unhex("7a617a61702d616164")
+    let pt = unhex("656e63727970742d7468656e2d6d616320626f6479")
+    let sealed = encrypt_then_mac(enc_key, mac_key, iv, aad, pt)?
+    assert sealed == unhex("dea5a8196f8f6a081b62d8e6d27240b5e5c6f48fef2bec382a041eda7cfc7e80eaa306cb7a4131a3cf3edc85af1e9389f1cb7650c19173e74da5d4e1c8a561b7")
+    assert decrypt_then_mac(enc_key, mac_key, iv, aad, sealed)? == pt
+    let bad = sealed.clone()
+    bad[sealed.len() - 1u64] ^= 1u8
+    let err = try { let _ = decrypt_then_mac(enc_key, mac_key, iv, aad, bad)?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert err is CryptoErrorKind.TagMismatch
+
+    // RFC 7748 section 6.1 X25519 agreement.
+    let alice_priv = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let bob_pub = unhex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")
+    assert x25519_shared(alice_priv, bob_pub)? == fixed32_hmac("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742")
+    let low_err = try { let _ = x25519_shared(alice_priv, unhex("0000000000000000000000000000000000000000000000000000000000000000"))?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert low_err is CryptoErrorKind.LowOrderPoint
+    let short_err = try { let _ = x25519_shared(unhex("00"), bob_pub)?; CryptoErrorKind.InvalidInput } catch { e => e.kind }
+    assert short_err is CryptoErrorKind.InvalidKeyLength
+}
+
+test "XEdDSA spec sign-0 vector, libsignal verify vector and tamper rejection" {
+    let spec_priv = unhex("0000000000000000000000000000000000000000000000000000000000000000")
+    spec_priv[8] = 189u8
+    let msg = Vec.filled(200u64, 0u8)
+    let nonce = Vec.filled(64u64, 0u8)
+    let sig = xeddsa_sign_spec(spec_priv, msg, nonce)?
+    let expected = unhex("11c7f3e6c4df9e8a5150e1db3b30f92de3a3b3aa438656545fa7390f4bcc7bb26c431d9e90643e4f0eaa0e9c557766fa69ada576d63dcaf2ac326c11d0b97702")
+    let got: Vec<u8> = []
+    got.push_bytes(sig)
+    assert got == expected
+    let pub_key = x25519_public(spec_priv)?
+    assert xeddsa_verify(pub_key, msg, sig)
+    let bad = got.clone()
+    bad[0] ^= 1u8
+    assert !xeddsa_verify(pub_key, msg, bad)
+    assert !xeddsa_verify(Vec.filled(32u64, 255u8), msg, sig)
+
+    // Deployed libsignal verify vector (sign bit carried in top bit of signature).
+    let pk = unhex("ab7e717d4a163b7d9a1d8071dfe9dcf8cdcd1cea3339b6356be84d887e322c64")
+    let m2 = unhex("05edce9d9c415ca78cb7252e72c2c4a554d3eb29485a0e1d503118d1a82d99fb4a")
+    let s2 = unhex("5de88ca9a89b4a115da79109c67c9c7464a3e4180274f1cb8c63c2984e286dfbede82deb9dcd9fae0bfbb821569b3d9001bd8130cd11d486cef047bd60b86e88")
+    assert xeddsa_verify(pk, m2, s2)
+    let bad2 = s2.clone()
+    bad2[0] ^= 1u8
+    assert !xeddsa_verify(pk, m2, bad2)
+
+    // Independent oracle vector from tool/xeddsa_vectors.py for the deployed convention.
+    let k3 = unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+    let m3 = unhex("7a617a61702078656464736120766563746f72")
+    let z3 = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f")
+    let sig3 = xeddsa_sign(k3, m3, z3)?
+    let got3: Vec<u8> = []
+    got3.push_bytes(sig3)
+    assert got3 == unhex("85e063777b5b0d73a21d25939548242d64d294ae92d6b4e29e3ee7f36e7e67c42ae6a18dd63db95f78519f75ac62a09d872efa8a1446e2dab9de29d4db1c0789")
+    let u3 = x25519_public(k3)?
+    assert xeddsa_verify(u3, m3, sig3)
+    assert xeddsa_ed_public(k3)? == fixed32_hmac("8120f299c37ae1ca64a179f638a6c6fafde968f1c33705e28c413c7579d988cf")
+}

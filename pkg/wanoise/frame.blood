@@ -1,0 +1,39 @@
+/// 3-byte big-endian length framing for WhatsApp Noise transport frames.
+namespace wanoise
+
+pub const FRAME_HEADER_LEN: u64 = 3u64
+pub const MAX_FRAME_LEN: u64 = 0xFF_FFFFu64
+
+/// Add the 3-byte big-endian length prefix to a payload.
+pub fn frame_encode(payload: [u8]) -> Vec<u8> fails { NoiseError } {
+    if payload.len() > MAX_FRAME_LEN { fail NoiseError { kind: NoiseErrorKind.FrameTooLarge } }
+    let out: Vec<u8> = []
+    out.push((payload.len() / 65536u64 % 256u64).to_u8())
+    out.push((payload.len() / 256u64 % 256u64).to_u8())
+    out.push((payload.len() % 256u64).to_u8())
+    out.push_bytes(payload)
+    out
+}
+
+/// Parse exactly one complete frame; truncated or trailing bytes fail closed.
+pub fn frame_decode(data: [u8]) -> Vec<u8> fails { NoiseError } {
+    if data.len() < FRAME_HEADER_LEN { fail NoiseError { kind: NoiseErrorKind.Truncated } }
+    let n = data[0].to_u64() * 65536u64 + data[1].to_u64() * 256u64 + data[2].to_u64()
+    if data.len() < FRAME_HEADER_LEN + n { fail NoiseError { kind: NoiseErrorKind.Truncated } }
+    if data.len() > FRAME_HEADER_LEN + n { fail NoiseError { kind: NoiseErrorKind.TrailingBytes } }
+    let out: Vec<u8> = []
+    out.push_bytes(data[FRAME_HEADER_LEN..data.len()])
+    out
+}
+
+/// Encrypt then frame a transport payload.
+pub fn frame_seal(mut t: Transport, plaintext: [u8]) -> Vec<u8> fails { NoiseError } {
+    let ct = t.encrypt(plaintext)?
+    frame_encode(ct)?
+}
+
+/// Parse a framed ciphertext and decrypt it atomically (nonce advances only on success).
+pub fn frame_open(mut t: Transport, data: [u8]) -> Vec<u8> fails { NoiseError } {
+    let ct = frame_decode(data)?
+    t.decrypt(ct)?
+}

@@ -1,0 +1,7 @@
+/// Pure Zazap cryptography primitives (AES-256-CBC/PKCS#7, HMAC-SHA256 encrypt-then-MAC,
+/// HKDF wrappers and XEdDSA) with deterministic vectors and no host capabilities.
+Package {
+    name: "wacrypto"
+    version: "0.1.0"
+    caps: []
+}

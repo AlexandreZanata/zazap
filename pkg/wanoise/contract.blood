@@ -1,0 +1,95 @@
+/// Finite state/event contract for the Noise XX handshake lifecycle.
+namespace wanoise
+
+@derive(Copy, Eq, Show)
+pub enum NoisePhase {
+    Init,
+    AwaitingResponse,
+    AwaitingFinish,
+    TransportReady,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NoiseEvent {
+    Msg1Written,
+    Msg1Read,
+    Msg2Written,
+    Msg2Read,
+    Msg3Written,
+    Msg3Read,
+    TransportFrame,
+    Fail,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum NoiseTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_phases() -> Vec<NoisePhase> {
+    let out: Vec<NoisePhase> = []
+    out.push(NoisePhase.Init)
+    out.push(NoisePhase.AwaitingResponse)
+    out.push(NoisePhase.AwaitingFinish)
+    out.push(NoisePhase.TransportReady)
+    out.push(NoisePhase.Failed)
+    out
+}
+
+pub fn all_events() -> Vec<NoiseEvent> {
+    let out: Vec<NoiseEvent> = []
+    out.push(NoiseEvent.Msg1Written)
+    out.push(NoiseEvent.Msg1Read)
+    out.push(NoiseEvent.Msg2Written)
+    out.push(NoiseEvent.Msg2Read)
+    out.push(NoiseEvent.Msg3Written)
+    out.push(NoiseEvent.Msg3Read)
+    out.push(NoiseEvent.TransportFrame)
+    out.push(NoiseEvent.Fail)
+    out.push(NoiseEvent.Reset)
+    out
+}
+
+pub fn phase_step(phase: NoisePhase, event: NoiseEvent) -> Result<NoisePhase, NoiseTransitionError> {
+    match phase {
+        NoisePhase.Init => match event {
+            NoiseEvent.Msg1Written => .Ok(NoisePhase.AwaitingResponse),
+            NoiseEvent.Msg1Read => .Ok(NoisePhase.AwaitingResponse),
+            NoiseEvent.Fail => .Ok(NoisePhase.Failed),
+            _ => .Err(NoiseTransitionError.InvalidTransition),
+        },
+        NoisePhase.AwaitingResponse => match event {
+            NoiseEvent.Msg2Written => .Ok(NoisePhase.AwaitingFinish),
+            NoiseEvent.Msg2Read => .Ok(NoisePhase.AwaitingFinish),
+            NoiseEvent.Fail => .Ok(NoisePhase.Failed),
+            _ => .Err(NoiseTransitionError.InvalidTransition),
+        },
+        NoisePhase.AwaitingFinish => match event {
+            NoiseEvent.Msg3Written => .Ok(NoisePhase.TransportReady),
+            NoiseEvent.Msg3Read => .Ok(NoisePhase.TransportReady),
+            NoiseEvent.Fail => .Ok(NoisePhase.Failed),
+            _ => .Err(NoiseTransitionError.InvalidTransition),
+        },
+        NoisePhase.TransportReady => match event {
+            NoiseEvent.TransportFrame => .Ok(NoisePhase.TransportReady),
+            NoiseEvent.Fail => .Ok(NoisePhase.Failed),
+            _ => .Err(NoiseTransitionError.InvalidTransition),
+        },
+        NoisePhase.Failed => match event {
+            NoiseEvent.Reset => .Ok(NoisePhase.Init),
+            _ => .Err(NoiseTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn phase_label(p: NoisePhase) -> str {
+    match p {
+        NoisePhase.Init => "init",
+        NoisePhase.AwaitingResponse => "awaiting-response",
+        NoisePhase.AwaitingFinish => "awaiting-finish",
+        NoisePhase.TransportReady => "transport-ready",
+        NoisePhase.Failed => "failed",
+    }
+}
