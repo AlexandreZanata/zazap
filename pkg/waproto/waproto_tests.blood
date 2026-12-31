@@ -1,0 +1,426 @@
+/// waproto tests: golden vectors, schema round-trips, wire edge values,
+/// unknown-field skipping and a contract matrix covering all WireErrorKind variants.
+namespace waproto
+
+priv fn bytes(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(raw)
+    out
+}
+
+priv fn varint_bytes(value: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    write_varint(mut out, value)
+    out
+}
+
+priv fn message_error(data: [u8]) -> Option<WireErrorKind> {
+    let kind: Option<WireErrorKind> = .None
+    try {
+        let _m = decode_message(data)?
+    } catch {
+        e => {
+            kind = .Some(e.kind)
+        }
+    }
+    kind
+}
+
+priv fn client_payload_error(data: [u8]) -> Option<WireErrorKind> {
+    let kind: Option<WireErrorKind> = .None
+    try {
+        let _p = decode_client_payload(data)?
+    } catch {
+        e => {
+            kind = .Some(e.kind)
+        }
+    }
+    kind
+}
+
+priv fn user_agent_error(data: [u8]) -> Option<WireErrorKind> {
+    let kind: Option<WireErrorKind> = .None
+    try {
+        let _u = decode_user_agent(data)?
+    } catch {
+        e => {
+            kind = .Some(e.kind)
+        }
+    }
+    kind
+}
+
+priv struct ErrorCase {
+    input: Vec<u8>,
+    kind: WireErrorKind,
+}
+
+test "golden and round-trip: MessageKey" {
+    let k = default_message_key()
+    k.remote_jid = .Some("123@s.whatsapp.net")
+    k.from_me = .Some(true)
+    k.id = .Some("ABCD")
+    k.participant = .Some("999@s.whatsapp.net")
+    let encoded = encode_message_key(k)?
+    let expected = bytes(b"\x0a\x12\x31\x32\x33\x40\x73\x2e\x77\x68\x61\x74\x73\x61\x70\x70\x2e\x6e\x65\x74\x10\x01\x1a\x04\x41\x42\x43\x44\x22\x12\x39\x39\x39\x40\x73\x2e\x77\x68\x61\x74\x73\x61\x70\x70\x2e\x6e\x65\x74")
+    assert encoded == expected
+    assert decode_message_key(encoded)? == k
+
+    let empty = default_message_key()
+    assert encode_message_key(empty)?.is_empty()
+    assert decode_message_key(bytes(b""))? == empty
+}
+
+test "golden and round-trip: Message with ExtendedTextMessage" {
+    let ext = default_extended_text_message()
+    ext.text = .Some("hi")
+    ext.text_argb = .Some(0xFF112233u32)
+    ext.background_argb = .Some(0x10203040u32)
+    ext.jpeg_thumbnail = .Some(bytes(b"\x01\x02\x03"))
+    ext.view_once = .Some(true)
+    let ext_hex = bytes(b"\x0a\x02\x68\x69\x3d\x33\x22\x11\xff\x45\x40\x30\x20\x10\x82\x01\x03\x01\x02\x03\xf0\x01\x01")
+    assert encode_extended_text_message(ext)? == ext_hex
+    assert decode_extended_text_message(ext_hex)? == ext
+
+    let msg = default_message()
+    msg.conversation = .Some("hello")
+    msg.extended_text_message = .Some(ext)
+    let expected = bytes(b"\x0a\x05\x68\x65\x6c\x6c\x6f\x32\x17\x0a\x02\x68\x69\x3d\x33\x22\x11\xff\x45\x40\x30\x20\x10\x82\x01\x03\x01\x02\x03\xf0\x01\x01")
+    let encoded = encode_message(msg)?
+    assert encoded == expected
+    assert decode_message(encoded)? == msg
+
+    let simple = default_message()
+    simple.conversation = .Some("hello")
+    assert encode_message(simple)? == bytes(b"\x0a\x05\x68\x65\x6c\x6c\x6f")
+    assert decode_message(bytes(b"\x0a\x05\x68\x65\x6c\x6c\x6f"))? == simple
+
+    let empty = default_message()
+    assert encode_message(empty)?.is_empty()
+    assert decode_message(bytes(b""))? == empty
+}
+
+test "golden and round-trip: ClientPayload login fields" {
+    let p = default_client_payload()
+    p.username = .Some(987654321u64)
+    p.passive = .Some(true)
+    p.push_name = .Some("zazap")
+    p.session_id = .Some(-2)
+    p.short_connect = .Some(true)
+    p.connect_reason = .Some(ConnectReason.ErrorReconnect)
+    p.connect_attempt_count = .Some(2u32)
+    p.device = .Some(33u32)
+    p.pull = .Some(true)
+    p.paired_peripherals = ["p1", "p2"]
+    let expected = bytes(b"\x08\xb1\xd1\xf9\xd6\x03\x18\x01\x3a\x05\x7a\x61\x7a\x61\x70\x4d\xfe\xff\xff\xff\x50\x01\x68\x03\x80\x01\x02\x90\x01\x21\x88\x02\x01\xfa\x02\x02\x70\x31\xfa\x02\x02\x70\x32")
+    let encoded = encode_client_payload(p)?
+    assert encoded == expected
+    assert decode_client_payload(encoded)? == p
+
+    let empty = default_client_payload()
+    assert encode_client_payload(empty)?.is_empty()
+    assert decode_client_payload(bytes(b""))? == empty
+}
+
+test "golden and round-trip: UserAgent/AppVersion nested in ClientPayload" {
+    let av = default_app_version()
+    av.primary = .Some(2u32)
+    av.secondary = .Some(26u32)
+    av.tertiary = .Some(1u32)
+    let ua = default_user_agent()
+    ua.platform = .Some(Platform.Web)
+    ua.app_version = .Some(av)
+    ua.mcc = .Some("724")
+    ua.mnc = .Some("10")
+    ua.manufacturer = .Some("Zazap")
+    ua.device = .Some("Linux")
+    ua.locale_language_iso6391 = .Some("pt")
+    ua.locale_country_iso31661_alpha2 = .Some("BR")
+    let ua_expected = bytes(b"\x08\x0e\x12\x06\x08\x02\x10\x1a\x18\x01\x1a\x03\x37\x32\x34\x22\x02\x31\x30\x32\x05\x5a\x61\x7a\x61\x70\x3a\x05\x4c\x69\x6e\x75\x78\x5a\x02\x70\x74\x62\x02\x42\x52")
+    assert encode_user_agent(ua)? == ua_expected
+    assert decode_user_agent(ua_expected)? == ua
+
+    let cp = default_client_payload()
+    cp.user_agent = .Some(ua)
+    let cp_expected = bytes(b"\x2a\x29\x08\x0e\x12\x06\x08\x02\x10\x1a\x18\x01\x1a\x03\x37\x32\x34\x22\x02\x31\x30\x32\x05\x5a\x61\x7a\x61\x70\x3a\x05\x4c\x69\x6e\x75\x78\x5a\x02\x70\x74\x62\x02\x42\x52")
+    assert encode_client_payload(cp)? == cp_expected
+    assert decode_client_payload(cp_expected)? == cp
+
+    // Every remaining UserAgent/AppVersion field round-trips too.
+    let full = default_user_agent()
+    full.platform = .Some(Platform.Web)
+    let full_av = default_app_version()
+    full_av.primary = .Some(1u32)
+    full_av.secondary = .Some(2u32)
+    full_av.tertiary = .Some(3u32)
+    full_av.quaternary = .Some(4u32)
+    full_av.quinary = .Some(5u32)
+    full.app_version = .Some(full_av)
+    full.mcc = .Some("001")
+    full.mnc = .Some("02")
+    full.os_version = .Some("14")
+    full.manufacturer = .Some("maker")
+    full.device = .Some("dev")
+    full.os_build_number = .Some("build")
+    full.phone_id = .Some("phone")
+    full.locale_language_iso6391 = .Some("en")
+    full.locale_country_iso31661_alpha2 = .Some("US")
+    full.device_board = .Some("board")
+    let full_enc = encode_user_agent(full)?
+    assert decode_user_agent(full_enc)? == full
+}
+
+test "golden and round-trip: DevicePairingRegistrationData" {
+    let d = default_device_pairing_registration_data()
+    d.e_regid = .Some(bytes(b"\x01\x02"))
+    d.e_keytype = .Some(bytes(b"\x03"))
+    d.e_ident = .Some(bytes(b"\x04\x05"))
+    d.e_skey_id = .Some(bytes(b"\x06"))
+    d.e_skey_val = .Some(bytes(b"\x07"))
+    d.e_skey_sig = .Some(bytes(b"\x08"))
+    d.build_hash = .Some(bytes(b"\x09"))
+    d.device_props = .Some(bytes(b"\x0a"))
+    let expected = bytes(b"\x0a\x02\x01\x02\x12\x01\x03\x1a\x02\x04\x05\x22\x01\x06\x2a\x01\x07\x32\x01\x08\x3a\x01\x09\x42\x01\x0a")
+    assert encode_device_pairing_data(d)? == expected
+    assert decode_device_pairing_data(expected)? == d
+
+    let cp = default_client_payload()
+    cp.device_pairing_data = .Some(d)
+    let cp_expected = bytes(b"\x9a\x01\x1a\x0a\x02\x01\x02\x12\x01\x03\x1a\x02\x04\x05\x22\x01\x06\x2a\x01\x07\x32\x01\x08\x3a\x01\x09\x42\x01\x0a")
+    assert encode_client_payload(cp)? == cp_expected
+    assert decode_client_payload(cp_expected)? == cp
+}
+
+test "golden and round-trip: PreKeySignalMessage and PreKey records" {
+    let pks = default_pre_key_signal_message()
+    pks.pre_key_id = .Some(7u32)
+    pks.base_key = .Some(bytes(b"\xaa\xbb"))
+    pks.identity_key = .Some(bytes(b"\xcc\xdd\xee"))
+    pks.message = .Some(bytes(b"\x01\x02\x03\x04"))
+    pks.registration_id = .Some(1234u32)
+    pks.signed_pre_key_id = .Some(9u32)
+    pks.kyber_pre_key_id = .Some(5u32)
+    pks.kyber_ciphertext = .Some(bytes(b"\x09"))
+    let pks_expected = bytes(b"\x08\x07\x12\x02\xaa\xbb\x1a\x03\xcc\xdd\xee\x22\x04\x01\x02\x03\x04\x28\xd2\x09\x30\x09\x38\x05\x42\x01\x09")
+    assert encode_pre_key_signal_message(pks)? == pks_expected
+    assert decode_pre_key_signal_message(pks_expected)? == pks
+
+    let pkr = default_pre_key_record_structure()
+    pkr.id = .Some(5u32)
+    pkr.public_key = .Some(bytes(b"\x01\x02\x03"))
+    pkr.private_key = .Some(bytes(b"\x04\x05\x06"))
+    let pkr_expected = bytes(b"\x08\x05\x12\x03\x01\x02\x03\x1a\x03\x04\x05\x06")
+    assert encode_pre_key_record_structure(pkr)? == pkr_expected
+    assert decode_pre_key_record_structure(pkr_expected)? == pkr
+
+    let spkr = default_signed_pre_key_record_structure()
+    spkr.id = .Some(5u32)
+    spkr.public_key = .Some(bytes(b"\x01\x02\x03"))
+    spkr.private_key = .Some(bytes(b"\x04\x05\x06"))
+    spkr.signature = .Some(bytes(b"\x07\x08\x09\x0a"))
+    spkr.timestamp = .Some(0x0102030405060708u64)
+    let spkr_expected = bytes(b"\x08\x05\x12\x03\x01\x02\x03\x1a\x03\x04\x05\x06\x22\x04\x07\x08\x09\x0a\x29\x08\x07\x06\x05\x04\x03\x02\x01")
+    assert encode_signed_pre_key_record_structure(spkr)? == spkr_expected
+    assert decode_signed_pre_key_record_structure(spkr_expected)? == spkr
+}
+
+test "contract: every ConnectReason and Platform variant round-trips" {
+    let reasons: Vec<ConnectReason> = [
+        ConnectReason.Push,
+        ConnectReason.UserActivated,
+        ConnectReason.Scheduled,
+        ConnectReason.ErrorReconnect,
+        ConnectReason.NetworkSwitch,
+        ConnectReason.PingReconnect,
+        ConnectReason.Unknown,
+    ]
+    assert reasons.len() == 7u64
+    for r in reasons {
+        let cp = default_client_payload()
+        cp.connect_reason = .Some(r)
+        let enc = encode_client_payload(cp)?
+        let dec = decode_client_payload(enc)?
+        assert dec == cp
+    }
+    let platforms: Vec<Platform> = [
+        Platform.Android,
+        Platform.Ios,
+        Platform.Windows,
+        Platform.Web,
+        Platform.Macos,
+        Platform.BlueWeb,
+        Platform.Test,
+    ]
+    assert platforms.len() == 7u64
+    for p in platforms {
+        let ua = default_user_agent()
+        ua.platform = .Some(p)
+        let enc = encode_user_agent(ua)?
+        let dec = decode_user_agent(enc)?
+        assert dec == ua
+    }
+}
+
+test "wire edge values: varint, fixed32, sfixed32 and fixed64 boundaries" {
+    let usernames: Vec<u64> = [0u64, 1u64, 127u64, 128u64, 300u64, 16384u64, 18446744073709551615u64]
+    for u in usernames {
+        let cp = default_client_payload()
+        cp.username = .Some(u)
+        let enc = encode_client_payload(cp)?
+        assert decode_client_payload(enc)? == cp
+    }
+    let session_ids: Vec<i32> = [0i32, 1i32, -1i32, -2i32, 2147483647i32, -2147483648i32]
+    for s in session_ids {
+        let cp = default_client_payload()
+        cp.session_id = .Some(s)
+        let enc = encode_client_payload(cp)?
+        assert decode_client_payload(enc)? == cp
+    }
+    let argbs: Vec<u32> = [0u32, 1u32, 4278190080u32, 4294967295u32]
+    for a in argbs {
+        let ext = default_extended_text_message()
+        ext.text_argb = .Some(a)
+        ext.background_argb = .Some(4294967295u32 - a)
+        let enc = encode_extended_text_message(ext)?
+        assert decode_extended_text_message(enc)? == ext
+    }
+    let timestamps: Vec<u64> = [0u64, 1u64, 72057594037927936u64, 18446744073709551615u64]
+    for t in timestamps {
+        let sp = default_signed_pre_key_record_structure()
+        sp.timestamp = .Some(t)
+        let enc = encode_signed_pre_key_record_structure(sp)?
+        assert decode_signed_pre_key_record_structure(enc)? == sp
+    }
+}
+
+test "contract: unknown fields are skipped and duplicate singular fields use last value" {
+    let data: Vec<u8> = []
+    write_varint_field(mut data, 98u64, 11u64)?
+    write_varint_field(mut data, 99u64, 123u64)?
+    write_fixed64_field(mut data, 100u64, 0x0102030405060708u64)?
+    write_bytes_field(mut data, 101u64, b"abc")?
+    write_fixed32_field(mut data, 102u64, 7u32)?
+    write_string_field(mut data, 1u64, "first")?
+    write_string_field(mut data, 1u64, "last")?
+    let msg = decode_message(data)?
+    assert msg.conversation is .Some(v) && v == "last"
+
+    // Unknown field with a group wire type is rejected.
+    let bad: Vec<u8> = []
+    bad.push_byte(0x4bu8) // field 9, wire 3
+    match message_error(bad) {
+        .Some(k) => assert k == WireErrorKind.InvalidWireType,
+        .None => assert false,
+    }
+    // Known field with wrong wire type is rejected.
+    match message_error(bytes(b"\x08\x01")) {
+        .Some(k) => assert k == WireErrorKind.InvalidWireType,
+        .None => assert false,
+    }
+}
+
+test "zigzag sint32/sint64 helpers round-trip boundaries" {
+    assert zigzag_encode_i32(0i32) == 0u32
+    assert zigzag_encode_i32(-1i32) == 1u32
+    assert zigzag_encode_i32(1i32) == 2u32
+    assert zigzag_encode_i32(-2i32) == 3u32
+    assert zigzag_encode_i32(2147483647i32) == 4294967294u32
+    assert zigzag_encode_i32(-2147483648i32) == 4294967295u32
+    let xs32: Vec<i32> = [0i32, 1i32, -1i32, 2i32, -2i32, 2147483647i32, -2147483648i32]
+    for x in xs32 {
+        assert zigzag_decode_i32(zigzag_encode_i32(x)) == x
+    }
+    assert zigzag_encode_i64(0i64) == 0u64
+    assert zigzag_encode_i64(-1i64) == 1u64
+    assert zigzag_encode_i64(1i64) == 2u64
+    assert zigzag_encode_i64(-2i64) == 3u64
+    assert zigzag_encode_i64(9223372036854775807i64) == 18446744073709551614u64
+    assert zigzag_encode_i64(-9223372036854775808i64) == 18446744073709551615u64
+    let xs64: Vec<i64> = [0i64, 1i64, -1i64, 2i64, -2i64, 9223372036854775807i64, -9223372036854775808i64]
+    for x in xs64 {
+        assert zigzag_decode_i64(zigzag_encode_i64(x)) == x
+    }
+}
+
+test "malformed input contract covers all 8 WireErrorKind variants" {
+    let too_long_len = varint_bytes(16777217u64)
+
+    let cases: Vec<ErrorCase> = [
+        ErrorCase { input: bytes(b"\x80"), kind: WireErrorKind.Truncated },
+        ErrorCase { input: bytes(b"\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80"), kind: WireErrorKind.VarintOverflow },
+        ErrorCase { input: bytes(b"\x0b"), kind: WireErrorKind.InvalidWireType },
+        ErrorCase { input: bytes(b"\x00"), kind: WireErrorKind.InvalidFieldNumber },
+        ErrorCase { input: bytes(b"\x0a\x01\xff"), kind: WireErrorKind.InvalidUtf8 },
+    ]
+    assert cases.len() == 5u64
+    let seen: Vec<WireErrorKind> = []
+    for case in cases {
+        match message_error(case.input) {
+            .Some(got) => {
+                assert got == case.kind
+                seen.push(got)
+            }
+            .None => assert false,
+        }
+    }
+
+    // LengthTooLarge: field 1 (string) declares 16 MiB + 1 bytes.
+    let too_long: Vec<u8> = []
+    too_long.push_byte(0x0au8)
+    too_long.push_bytes(too_long_len)
+    match message_error(too_long) {
+        .Some(k) => {
+            assert k == WireErrorKind.LengthTooLarge
+            seen.push(k)
+        }
+        .None => assert false,
+    }
+
+    // InvalidFieldNumber beyond the 29-bit max.
+    let high_field_key = varint_bytes((536870912u64 << 3u64) | 0u64)
+    match message_error(high_field_key) {
+        .Some(k) => assert k == WireErrorKind.InvalidFieldNumber,
+        .None => assert false,
+    }
+
+    // InvalidBool / InvalidEnum via ClientPayload fields 3 and 13.
+    match client_payload_error(bytes(b"\x18\x02")) {
+        .Some(k) => {
+            assert k == WireErrorKind.InvalidBool
+            seen.push(k)
+        }
+        .None => assert false,
+    }
+    match client_payload_error(bytes(b"\x68\x07")) {
+        .Some(k) => {
+            assert k == WireErrorKind.InvalidEnum
+            seen.push(k)
+        }
+        .None => assert false,
+    }
+    match user_agent_error(bytes(b"\x08\x63")) {
+        .Some(k) => assert k == WireErrorKind.InvalidEnum,
+        .None => assert false,
+    }
+
+    let all_kinds: Vec<WireErrorKind> = [
+        WireErrorKind.Truncated,
+        WireErrorKind.VarintOverflow,
+        WireErrorKind.InvalidWireType,
+        WireErrorKind.InvalidFieldNumber,
+        WireErrorKind.LengthTooLarge,
+        WireErrorKind.InvalidUtf8,
+        WireErrorKind.InvalidBool,
+        WireErrorKind.InvalidEnum,
+    ]
+    assert all_kinds.len() == 8u64
+    for k in all_kinds {
+        let present = false
+        for s in seen {
+            if s == k {
+                present = true
+            }
+        }
+        assert present
+    }
+}

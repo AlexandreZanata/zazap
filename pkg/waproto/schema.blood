@@ -1,0 +1,969 @@
+/// Typed MVP schema subset (M2) using field numbers from the public WhatsApp WAProto schema:
+/// ClientPayload (login/pairing), UserAgent, MessageKey, Message, ExtendedTextMessage,
+/// PreKeySignalMessage, PreKeyRecordStructure, SignedPreKeyRecordStructure.
+/// Source: WhiskeySockets/Baileys `packages/proto/WAProto.proto` (MIT); see THIRD_PARTY_NOTICES.md.
+namespace waproto
+
+@derive(Copy, Eq, Show)
+priv enum ConnectReason {
+    Push,
+    UserActivated,
+    Scheduled,
+    ErrorReconnect,
+    NetworkSwitch,
+    PingReconnect,
+    Unknown,
+}
+
+@derive(Copy, Eq, Show)
+priv enum Platform {
+    Android,
+    Ios,
+    Windows,
+    Web,
+    Macos,
+    BlueWeb,
+    Test,
+}
+
+priv fn connect_reason_code(r: ConnectReason) -> u64 {
+    match r {
+        ConnectReason.Push => 0u64,
+        ConnectReason.UserActivated => 1u64,
+        ConnectReason.Scheduled => 2u64,
+        ConnectReason.ErrorReconnect => 3u64,
+        ConnectReason.NetworkSwitch => 4u64,
+        ConnectReason.PingReconnect => 5u64,
+        ConnectReason.Unknown => 6u64,
+    }
+}
+
+priv fn connect_reason_from_code(v: u64) -> ConnectReason fails { WireError } {
+    if v == 0u64 { return ConnectReason.Push }
+    if v == 1u64 { return ConnectReason.UserActivated }
+    if v == 2u64 { return ConnectReason.Scheduled }
+    if v == 3u64 { return ConnectReason.ErrorReconnect }
+    if v == 4u64 { return ConnectReason.NetworkSwitch }
+    if v == 5u64 { return ConnectReason.PingReconnect }
+    if v == 6u64 { return ConnectReason.Unknown }
+    fail WireError { kind: WireErrorKind.InvalidEnum }
+}
+
+priv fn platform_code(p: Platform) -> u64 {
+    match p {
+        Platform.Android => 0u64,
+        Platform.Ios => 1u64,
+        Platform.Windows => 13u64,
+        Platform.Web => 14u64,
+        Platform.Macos => 24u64,
+        Platform.BlueWeb => 32u64,
+        Platform.Test => 34u64,
+    }
+}
+
+priv fn platform_from_code(v: u64) -> Platform fails { WireError } {
+    if v == 0u64 { return Platform.Android }
+    if v == 1u64 { return Platform.Ios }
+    if v == 13u64 { return Platform.Windows }
+    if v == 14u64 { return Platform.Web }
+    if v == 24u64 { return Platform.Macos }
+    if v == 32u64 { return Platform.BlueWeb }
+    if v == 34u64 { return Platform.Test }
+    fail WireError { kind: WireErrorKind.InvalidEnum }
+}
+
+@derive(Eq, Show)
+priv struct MessageKey {
+    pub remote_jid: Option<str>,
+    pub from_me: Option<bool>,
+    pub id: Option<str>,
+    pub participant: Option<str>,
+}
+
+@derive(Eq, Show)
+priv struct ExtendedTextMessage {
+    pub text: Option<str>,
+    pub matched_text: Option<str>,
+    pub description: Option<str>,
+    pub title: Option<str>,
+    pub text_argb: Option<u32>,
+    pub background_argb: Option<u32>,
+    pub jpeg_thumbnail: Option<Vec<u8>>,
+    pub view_once: Option<bool>,
+}
+
+@derive(Eq, Show)
+priv struct Message {
+    pub conversation: Option<str>,
+    pub extended_text_message: Option<ExtendedTextMessage>,
+}
+
+@derive(Copy, Eq, Show)
+priv struct AppVersion {
+    pub primary: Option<u32>,
+    pub secondary: Option<u32>,
+    pub tertiary: Option<u32>,
+    pub quaternary: Option<u32>,
+    pub quinary: Option<u32>,
+}
+
+@derive(Eq, Show)
+priv struct UserAgent {
+    pub platform: Option<Platform>,
+    pub app_version: Option<AppVersion>,
+    pub mcc: Option<str>,
+    pub mnc: Option<str>,
+    pub os_version: Option<str>,
+    pub manufacturer: Option<str>,
+    pub device: Option<str>,
+    pub os_build_number: Option<str>,
+    pub phone_id: Option<str>,
+    pub locale_language_iso6391: Option<str>,
+    pub locale_country_iso31661_alpha2: Option<str>,
+    pub device_board: Option<str>,
+}
+
+@derive(Eq, Show)
+priv struct DevicePairingRegistrationData {
+    pub e_regid: Option<Vec<u8>>,
+    pub e_keytype: Option<Vec<u8>>,
+    pub e_ident: Option<Vec<u8>>,
+    pub e_skey_id: Option<Vec<u8>>,
+    pub e_skey_val: Option<Vec<u8>>,
+    pub e_skey_sig: Option<Vec<u8>>,
+    pub build_hash: Option<Vec<u8>>,
+    pub device_props: Option<Vec<u8>>,
+}
+
+@derive(Eq, Show)
+priv struct ClientPayload {
+    pub username: Option<u64>,
+    pub passive: Option<bool>,
+    pub user_agent: Option<UserAgent>,
+    pub push_name: Option<str>,
+    pub session_id: Option<i32>,
+    pub short_connect: Option<bool>,
+    pub connect_reason: Option<ConnectReason>,
+    pub connect_attempt_count: Option<u32>,
+    pub device: Option<u32>,
+    pub device_pairing_data: Option<DevicePairingRegistrationData>,
+    pub pull: Option<bool>,
+    pub paired_peripherals: Vec<str>,
+}
+
+@derive(Eq, Show)
+priv struct PreKeySignalMessage {
+    pub pre_key_id: Option<u32>,
+    pub base_key: Option<Vec<u8>>,
+    pub identity_key: Option<Vec<u8>>,
+    pub message: Option<Vec<u8>>,
+    pub registration_id: Option<u32>,
+    pub signed_pre_key_id: Option<u32>,
+    pub kyber_pre_key_id: Option<u32>,
+    pub kyber_ciphertext: Option<Vec<u8>>,
+}
+
+@derive(Eq, Show)
+priv struct PreKeyRecordStructure {
+    pub id: Option<u32>,
+    pub public_key: Option<Vec<u8>>,
+    pub private_key: Option<Vec<u8>>,
+}
+
+@derive(Eq, Show)
+priv struct SignedPreKeyRecordStructure {
+    pub id: Option<u32>,
+    pub public_key: Option<Vec<u8>>,
+    pub private_key: Option<Vec<u8>>,
+    pub signature: Option<Vec<u8>>,
+    pub timestamp: Option<u64>,
+}
+
+priv fn default_message_key() -> MessageKey {
+    MessageKey { remote_jid: .None, from_me: .None, id: .None, participant: .None }
+}
+
+priv fn default_extended_text_message() -> ExtendedTextMessage {
+    ExtendedTextMessage {
+        text: .None,
+        matched_text: .None,
+        description: .None,
+        title: .None,
+        text_argb: .None,
+        background_argb: .None,
+        jpeg_thumbnail: .None,
+        view_once: .None,
+    }
+}
+
+priv fn default_message() -> Message {
+    Message { conversation: .None, extended_text_message: .None }
+}
+
+priv fn default_app_version() -> AppVersion {
+    AppVersion { primary: .None, secondary: .None, tertiary: .None, quaternary: .None, quinary: .None }
+}
+
+priv fn default_user_agent() -> UserAgent {
+    UserAgent {
+        platform: .None,
+        app_version: .None,
+        mcc: .None,
+        mnc: .None,
+        os_version: .None,
+        manufacturer: .None,
+        device: .None,
+        os_build_number: .None,
+        phone_id: .None,
+        locale_language_iso6391: .None,
+        locale_country_iso31661_alpha2: .None,
+        device_board: .None,
+    }
+}
+
+priv fn default_device_pairing_registration_data() -> DevicePairingRegistrationData {
+    DevicePairingRegistrationData {
+        e_regid: .None,
+        e_keytype: .None,
+        e_ident: .None,
+        e_skey_id: .None,
+        e_skey_val: .None,
+        e_skey_sig: .None,
+        build_hash: .None,
+        device_props: .None,
+    }
+}
+
+priv fn default_client_payload() -> ClientPayload {
+    ClientPayload {
+        username: .None,
+        passive: .None,
+        user_agent: .None,
+        push_name: .None,
+        session_id: .None,
+        short_connect: .None,
+        connect_reason: .None,
+        connect_attempt_count: .None,
+        device: .None,
+        device_pairing_data: .None,
+        pull: .None,
+        paired_peripherals: [],
+    }
+}
+
+priv fn default_pre_key_signal_message() -> PreKeySignalMessage {
+    PreKeySignalMessage {
+        pre_key_id: .None,
+        base_key: .None,
+        identity_key: .None,
+        message: .None,
+        registration_id: .None,
+        signed_pre_key_id: .None,
+        kyber_pre_key_id: .None,
+        kyber_ciphertext: .None,
+    }
+}
+
+priv fn default_pre_key_record_structure() -> PreKeyRecordStructure {
+    PreKeyRecordStructure { id: .None, public_key: .None, private_key: .None }
+}
+
+priv fn default_signed_pre_key_record_structure() -> SignedPreKeyRecordStructure {
+    SignedPreKeyRecordStructure {
+        id: .None,
+        public_key: .None,
+        private_key: .None,
+        signature: .None,
+        timestamp: .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MessageKey
+// ---------------------------------------------------------------------------
+
+priv fn encode_message_key(k: MessageKey) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match k.remote_jid {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match k.from_me {
+        .Some(v) => write_bool_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match k.id {
+        .Some(v) => write_string_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match k.participant {
+        .Some(v) => write_string_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_message_key(data: [u8]) -> MessageKey fails { WireError } {
+    let out = default_message_key()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.remote_jid = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 0u8)?
+            out.from_me = .Some(read_bool_value(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.id = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.participant = .Some(read_string_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// ExtendedTextMessage
+// ---------------------------------------------------------------------------
+
+priv fn encode_extended_text_message(m: ExtendedTextMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.text {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match m.matched_text {
+        .Some(v) => write_string_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match m.description {
+        .Some(v) => write_string_field(mut out, 5u64, v)?,
+        .None => {}
+    }
+    match m.title {
+        .Some(v) => write_string_field(mut out, 6u64, v)?,
+        .None => {}
+    }
+    match m.text_argb {
+        .Some(v) => write_fixed32_field(mut out, 7u64, v)?,
+        .None => {}
+    }
+    match m.background_argb {
+        .Some(v) => write_fixed32_field(mut out, 8u64, v)?,
+        .None => {}
+    }
+    match m.jpeg_thumbnail {
+        .Some(v) => write_bytes_field(mut out, 16u64, v)?,
+        .None => {}
+    }
+    match m.view_once {
+        .Some(v) => write_bool_field(mut out, 30u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_extended_text_message(data: [u8]) -> ExtendedTextMessage fails { WireError } {
+    let out = default_extended_text_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.text = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.matched_text = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 2u8)?
+            out.description = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 6u64 {
+            expect_wire(k.wire, 2u8)?
+            out.title = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 7u64 {
+            expect_wire(k.wire, 5u8)?
+            out.text_argb = .Some(read_fixed32(data, mut pos)?)
+        } else if k.field == 8u64 {
+            expect_wire(k.wire, 5u8)?
+            out.background_argb = .Some(read_fixed32(data, mut pos)?)
+        } else if k.field == 16u64 {
+            expect_wire(k.wire, 2u8)?
+            out.jpeg_thumbnail = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 30u64 {
+            expect_wire(k.wire, 0u8)?
+            out.view_once = .Some(read_bool_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Message
+// ---------------------------------------------------------------------------
+
+priv fn encode_message(m: Message) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.conversation {
+        .Some(v) => write_string_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match m.extended_text_message {
+        .Some(v) => {
+            let nested = encode_extended_text_message(v)?
+            write_bytes_field(mut out, 6u64, nested)?
+        }
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_message(data: [u8]) -> Message fails { WireError } {
+    let out = default_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.conversation = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 6u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.extended_text_message = .Some(decode_extended_text_message(sub)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// UserAgent + AppVersion
+// ---------------------------------------------------------------------------
+
+priv fn encode_app_version(v: AppVersion) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match v.primary {
+        .Some(x) => write_varint_field(mut out, 1u64, x.to_u64())?,
+        .None => {}
+    }
+    match v.secondary {
+        .Some(x) => write_varint_field(mut out, 2u64, x.to_u64())?,
+        .None => {}
+    }
+    match v.tertiary {
+        .Some(x) => write_varint_field(mut out, 3u64, x.to_u64())?,
+        .None => {}
+    }
+    match v.quaternary {
+        .Some(x) => write_varint_field(mut out, 4u64, x.to_u64())?,
+        .None => {}
+    }
+    match v.quinary {
+        .Some(x) => write_varint_field(mut out, 5u64, x.to_u64())?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_app_version(data: [u8]) -> AppVersion fails { WireError } {
+    let out = default_app_version()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.primary = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 0u8)?
+            out.secondary = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 0u8)?
+            out.tertiary = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 0u8)?
+            out.quaternary = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 0u8)?
+            out.quinary = .Some(read_varint(data, mut pos)?.to_u32())
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+priv fn encode_user_agent(u: UserAgent) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match u.platform {
+        .Some(v) => write_varint_field(mut out, 1u64, platform_code(v))?,
+        .None => {}
+    }
+    match u.app_version {
+        .Some(v) => {
+            let nested = encode_app_version(v)?
+            write_bytes_field(mut out, 2u64, nested)?
+        }
+        .None => {}
+    }
+    match u.mcc {
+        .Some(v) => write_string_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match u.mnc {
+        .Some(v) => write_string_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    match u.os_version {
+        .Some(v) => write_string_field(mut out, 5u64, v)?,
+        .None => {}
+    }
+    match u.manufacturer {
+        .Some(v) => write_string_field(mut out, 6u64, v)?,
+        .None => {}
+    }
+    match u.device {
+        .Some(v) => write_string_field(mut out, 7u64, v)?,
+        .None => {}
+    }
+    match u.os_build_number {
+        .Some(v) => write_string_field(mut out, 8u64, v)?,
+        .None => {}
+    }
+    match u.phone_id {
+        .Some(v) => write_string_field(mut out, 9u64, v)?,
+        .None => {}
+    }
+    match u.locale_language_iso6391 {
+        .Some(v) => write_string_field(mut out, 11u64, v)?,
+        .None => {}
+    }
+    match u.locale_country_iso31661_alpha2 {
+        .Some(v) => write_string_field(mut out, 12u64, v)?,
+        .None => {}
+    }
+    match u.device_board {
+        .Some(v) => write_string_field(mut out, 13u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_user_agent(data: [u8]) -> UserAgent fails { WireError } {
+    let out = default_user_agent()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.platform = .Some(platform_from_code(read_varint(data, mut pos)?)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.app_version = .Some(decode_app_version(sub)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.mcc = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.mnc = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 2u8)?
+            out.os_version = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 6u64 {
+            expect_wire(k.wire, 2u8)?
+            out.manufacturer = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 7u64 {
+            expect_wire(k.wire, 2u8)?
+            out.device = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 8u64 {
+            expect_wire(k.wire, 2u8)?
+            out.os_build_number = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 9u64 {
+            expect_wire(k.wire, 2u8)?
+            out.phone_id = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 11u64 {
+            expect_wire(k.wire, 2u8)?
+            out.locale_language_iso6391 = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 12u64 {
+            expect_wire(k.wire, 2u8)?
+            out.locale_country_iso31661_alpha2 = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 13u64 {
+            expect_wire(k.wire, 2u8)?
+            out.device_board = .Some(read_string_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// DevicePairingRegistrationData
+// ---------------------------------------------------------------------------
+
+priv fn encode_device_pairing_data(d: DevicePairingRegistrationData) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match d.e_regid {
+        .Some(v) => write_bytes_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match d.e_keytype {
+        .Some(v) => write_bytes_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match d.e_ident {
+        .Some(v) => write_bytes_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match d.e_skey_id {
+        .Some(v) => write_bytes_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    match d.e_skey_val {
+        .Some(v) => write_bytes_field(mut out, 5u64, v)?,
+        .None => {}
+    }
+    match d.e_skey_sig {
+        .Some(v) => write_bytes_field(mut out, 6u64, v)?,
+        .None => {}
+    }
+    match d.build_hash {
+        .Some(v) => write_bytes_field(mut out, 7u64, v)?,
+        .None => {}
+    }
+    match d.device_props {
+        .Some(v) => write_bytes_field(mut out, 8u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_device_pairing_data(data: [u8]) -> DevicePairingRegistrationData fails { WireError } {
+    let out = default_device_pairing_registration_data()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 2u8)?
+            out.e_regid = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.e_keytype = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.e_ident = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.e_skey_id = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 2u8)?
+            out.e_skey_val = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 6u64 {
+            expect_wire(k.wire, 2u8)?
+            out.e_skey_sig = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 7u64 {
+            expect_wire(k.wire, 2u8)?
+            out.build_hash = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 8u64 {
+            expect_wire(k.wire, 2u8)?
+            out.device_props = .Some(read_bytes_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// ClientPayload
+// ---------------------------------------------------------------------------
+
+priv fn encode_client_payload(p: ClientPayload) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match p.username {
+        .Some(v) => write_varint_field(mut out, 1u64, v)?,
+        .None => {}
+    }
+    match p.passive {
+        .Some(v) => write_bool_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match p.user_agent {
+        .Some(v) => {
+            let nested = encode_user_agent(v)?
+            write_bytes_field(mut out, 5u64, nested)?
+        }
+        .None => {}
+    }
+    match p.push_name {
+        .Some(v) => write_string_field(mut out, 7u64, v)?,
+        .None => {}
+    }
+    match p.session_id {
+        .Some(v) => write_fixed32_field(mut out, 9u64, v.to_u32())?,
+        .None => {}
+    }
+    match p.short_connect {
+        .Some(v) => write_bool_field(mut out, 10u64, v)?,
+        .None => {}
+    }
+    match p.connect_reason {
+        .Some(v) => write_varint_field(mut out, 13u64, connect_reason_code(v))?,
+        .None => {}
+    }
+    match p.connect_attempt_count {
+        .Some(v) => write_varint_field(mut out, 16u64, v.to_u64())?,
+        .None => {}
+    }
+    match p.device {
+        .Some(v) => write_varint_field(mut out, 18u64, v.to_u64())?,
+        .None => {}
+    }
+    match p.device_pairing_data {
+        .Some(v) => {
+            let nested = encode_device_pairing_data(v)?
+            write_bytes_field(mut out, 19u64, nested)?
+        }
+        .None => {}
+    }
+    match p.pull {
+        .Some(v) => write_bool_field(mut out, 33u64, v)?,
+        .None => {}
+    }
+    for s in p.paired_peripherals {
+        write_string_field(mut out, 47u64, s)?
+    }
+    out
+}
+
+priv fn decode_client_payload(data: [u8]) -> ClientPayload fails { WireError } {
+    let out = default_client_payload()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.username = .Some(read_varint(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 0u8)?
+            out.passive = .Some(read_bool_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.user_agent = .Some(decode_user_agent(sub)?)
+        } else if k.field == 7u64 {
+            expect_wire(k.wire, 2u8)?
+            out.push_name = .Some(read_string_value(data, mut pos)?)
+        } else if k.field == 9u64 {
+            expect_wire(k.wire, 5u8)?
+            out.session_id = .Some(read_fixed32(data, mut pos)?.to_i32())
+        } else if k.field == 10u64 {
+            expect_wire(k.wire, 0u8)?
+            out.short_connect = .Some(read_bool_value(data, mut pos)?)
+        } else if k.field == 13u64 {
+            expect_wire(k.wire, 0u8)?
+            out.connect_reason = .Some(connect_reason_from_code(read_varint(data, mut pos)?)?)
+        } else if k.field == 16u64 {
+            expect_wire(k.wire, 0u8)?
+            out.connect_attempt_count = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 18u64 {
+            expect_wire(k.wire, 0u8)?
+            out.device = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 19u64 {
+            expect_wire(k.wire, 2u8)?
+            let sub = read_bytes_value(data, mut pos)?
+            out.device_pairing_data = .Some(decode_device_pairing_data(sub)?)
+        } else if k.field == 33u64 {
+            expect_wire(k.wire, 0u8)?
+            out.pull = .Some(read_bool_value(data, mut pos)?)
+        } else if k.field == 47u64 {
+            expect_wire(k.wire, 2u8)?
+            out.paired_peripherals.push(read_string_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// PreKeySignalMessage
+// ---------------------------------------------------------------------------
+
+priv fn encode_pre_key_signal_message(m: PreKeySignalMessage) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match m.pre_key_id {
+        .Some(v) => write_varint_field(mut out, 1u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.base_key {
+        .Some(v) => write_bytes_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match m.identity_key {
+        .Some(v) => write_bytes_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match m.message {
+        .Some(v) => write_bytes_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    match m.registration_id {
+        .Some(v) => write_varint_field(mut out, 5u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.signed_pre_key_id {
+        .Some(v) => write_varint_field(mut out, 6u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.kyber_pre_key_id {
+        .Some(v) => write_varint_field(mut out, 7u64, v.to_u64())?,
+        .None => {}
+    }
+    match m.kyber_ciphertext {
+        .Some(v) => write_bytes_field(mut out, 8u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_pre_key_signal_message(data: [u8]) -> PreKeySignalMessage fails { WireError } {
+    let out = default_pre_key_signal_message()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.pre_key_id = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.base_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.identity_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.message = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 0u8)?
+            out.registration_id = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 6u64 {
+            expect_wire(k.wire, 0u8)?
+            out.signed_pre_key_id = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 7u64 {
+            expect_wire(k.wire, 0u8)?
+            out.kyber_pre_key_id = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 8u64 {
+            expect_wire(k.wire, 2u8)?
+            out.kyber_ciphertext = .Some(read_bytes_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// PreKeyRecordStructure
+// ---------------------------------------------------------------------------
+
+priv fn encode_pre_key_record_structure(r: PreKeyRecordStructure) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match r.id {
+        .Some(v) => write_varint_field(mut out, 1u64, v.to_u64())?,
+        .None => {}
+    }
+    match r.public_key {
+        .Some(v) => write_bytes_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match r.private_key {
+        .Some(v) => write_bytes_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_pre_key_record_structure(data: [u8]) -> PreKeyRecordStructure fails { WireError } {
+    let out = default_pre_key_record_structure()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.id = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.public_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.private_key = .Some(read_bytes_value(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// SignedPreKeyRecordStructure
+// ---------------------------------------------------------------------------
+
+priv fn encode_signed_pre_key_record_structure(r: SignedPreKeyRecordStructure) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    match r.id {
+        .Some(v) => write_varint_field(mut out, 1u64, v.to_u64())?,
+        .None => {}
+    }
+    match r.public_key {
+        .Some(v) => write_bytes_field(mut out, 2u64, v)?,
+        .None => {}
+    }
+    match r.private_key {
+        .Some(v) => write_bytes_field(mut out, 3u64, v)?,
+        .None => {}
+    }
+    match r.signature {
+        .Some(v) => write_bytes_field(mut out, 4u64, v)?,
+        .None => {}
+    }
+    match r.timestamp {
+        .Some(v) => write_fixed64_field(mut out, 5u64, v)?,
+        .None => {}
+    }
+    out
+}
+
+priv fn decode_signed_pre_key_record_structure(data: [u8]) -> SignedPreKeyRecordStructure fails { WireError } {
+    let out = default_signed_pre_key_record_structure()
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.field == 1u64 {
+            expect_wire(k.wire, 0u8)?
+            out.id = .Some(read_varint(data, mut pos)?.to_u32())
+        } else if k.field == 2u64 {
+            expect_wire(k.wire, 2u8)?
+            out.public_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 3u64 {
+            expect_wire(k.wire, 2u8)?
+            out.private_key = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 4u64 {
+            expect_wire(k.wire, 2u8)?
+            out.signature = .Some(read_bytes_value(data, mut pos)?)
+        } else if k.field == 5u64 {
+            expect_wire(k.wire, 1u8)?
+            out.timestamp = .Some(read_fixed64(data, mut pos)?)
+        } else {
+            skip_field(data, mut pos, k.wire)?
+        }
+    }
+    out
+}

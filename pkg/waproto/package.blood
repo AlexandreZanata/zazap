@@ -1,0 +1,5 @@
+Package {
+    name: "waproto"
+    version: "0.1.0"
+    caps: []
+}

@@ -1,6 +1,6 @@
 # Zazap — Logical contracts and state coverage
 
-**Status:** M1 — `ClientState` contract (`pkg/waclient/client_state.blood`) and WABinary codec contract (`pkg/wabinary/codec.blood`) implemented.
+**Status:** M2 — `ClientState` contract, WABinary codec contract and waproto wire/schema contract implemented.
 
 Every state machine, persisted enum and protocol state transition in Zazap is specified as a **logical contract** and protected by tests that cover **all states and all inputs/events**.
 
@@ -76,16 +76,36 @@ Coverage matrix (`pkg/wabinary/wabinary_tests.blood`, 10 tests):
 
 Contract invariants: total decode API (`Node` or `CodecError`), no panic on malformed input, bounds checked before allocation (`TooLarge` before slicing), recursion depth bounded (64), deterministic (no caps/IO/time/randomness).
 
-Tests: 10 WABinary tests; workspace total 17/17, 0 lint.
+Tests: 10 WABinary tests.
 
-## 4. Planned contracts (to implement with each milestone)
+## 4. Implemented contract: waproto wire/schema (`pkg/waproto/wire.blood`, `schema.blood`)
+
+Contract types:
+- `WireErrorKind`: **8 variants** — `Truncated`, `VarintOverflow`, `InvalidWireType`, `InvalidFieldNumber`, `LengthTooLarge`, `InvalidUtf8`, `InvalidBool`, `InvalidEnum`.
+- `WireError { kind: WireErrorKind }` — the only failure type of the wire/schema codec.
+
+Coverage matrix (`pkg/waproto/waproto_tests.blood`, 11 tests):
+
+| Contract area | Covered cases |
+|---|---|
+| Golden vectors | `MessageKey` full, `Message` + `ExtendedTextMessage` (fixed32/bytes/bool nested), `ClientPayload` login fields (u64/varint/sfixed32/enum/repeated), `UserAgent`+`AppVersion` nested, `DevicePairingRegistrationData`, `PreKeySignalMessage`, `PreKeyRecordStructure`, `SignedPreKeyRecordStructure` (fixed64) |
+| Wire types | varint (0/1/127/128/300/16384/u64::MAX), fixed32 (`sfixed32` 0/±1/±2/i32 MIN/MAX and ARGB), fixed64 (0/1/mid/u64::MAX), length-delimited string/bytes, zigzag sint32/sint64 helper round-trip at boundaries |
+| Schema fields | every subset field of every struct populated and round-tripped; empty messages encode to 0 bytes and decode to defaults; repeated `paired_peripherals`; duplicate singular fields use last value; unknown fields of wire types 0/1/2/5 skipped |
+| Enums | all 7 `ConnectReason` variants and all 7 `Platform` subset variants round-trip through their schemas |
+| Malformed/error coverage | **All 8 `WireErrorKind` variants** produced by crafted input: truncated varint/field, 10-byte varint overflow, invalid/mismatched wire type (known field, unknown group wire), field number 0 and >29-bit max, length >16 MiB, invalid UTF-8, bool value 2, unknown enum values (connect reason 7, platform 99) |
+
+Invariants: decoder total (`T` or `WireError`), no panic on malformed input, length checked before slicing (`LengthTooLarge`), field number/wire type validated on every tag, enum decoding fail-closed, decoder tolerates any field order and skips unknown fields, deterministic `caps: []`.
+
+Tests: 11 waproto tests; workspace total 28/28, 0 lint.
+
+## 5. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
 | Contract | Milestone | States (draft) | Events/inputs (draft) | Key invariants |
 |---|---|---|---|---|
 | ~~WABinary frame decode~~ | ~~M1~~ | **Implemented** — see §3 | | |
-| Protobuf wire decode | M2 | `Ok(value)`, `Malformed`, `Truncated`, `UnknownField` (skipped) | varint/zigzag/fixed32/64/length-delimited, unknown field, invalid wire type | every field type round-trips; unknown fields skipped; bounds checked |
+| ~~Protobuf wire decode~~ | ~~M2~~ | **Implemented** — see §4 | | |
 | AES/HMAC/XEdDSA | M3 | valid key, invalid key length, bad MAC/tag, low-order point | encrypt/decrypt/sign/verify with known vectors and tampered inputs | verify rejects tamper; key lengths enforced; constant-time compare |
 | Noise handshake | M3 | `Init`, `AwaitingResponse`, `AwaitingFinish`, `TransportReady`, `Failed` | `WriteMsg1`, `ReadMsg2`, `WriteMsg3`, `ReadTransport`, `Fail`, `Reset` | no transport before finish; invalid prologue/key fails; rekey limits |
 | Noise transport framing | M3 | `Open`, `Closed`, `Error` | frame lengths 0/1/max/max+1, bad length, bad ciphertext | exact 3-byte framing; reject oversized/undersized; no partial state leak |
@@ -97,7 +117,7 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 | Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 5. Windows parity rule for contracts
+## 6. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.
