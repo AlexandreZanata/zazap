@@ -21,8 +21,33 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Check, test, and lint
+      - name: Check, test, and lint (Linux primary)
         run: |
+          blood --version
+          blood check
+          blood test
+          blood lint
+
+  windows:
+    needs: verify
+    runs-on: windows-latest
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Clang and Blood, then check, test, lint (Windows)
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm --no-progress -y
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          }
+          Invoke-WebRequest -Uri "https://blood-lang.org/install.ps1" -OutFile "$env:TEMP\install-blood.ps1"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install-blood.ps1"
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
+          clang --version
           blood --version
           blood check
           blood test

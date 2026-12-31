@@ -75,7 +75,8 @@ Every package is a Blood workspace member under `pkg/` (except `apps/zazap`). Pr
 | `pkg/wastore` | `[.Clock, .Fs, .Stdio]` | SQLite persistence via `bsqlite`: schema migrations, transactions, 0600 file permissions, redacted errors | `Store.open(path)`, auth/prekey/session/message/outbox CRUD, `close` | `StoreError` |
 | `pkg/watransport` | `[.Clock, .Net, .Random]` | `http.WsConn` connection to `wss://web.whatsapp.com/ws/chat` (subprotocol `binary`), binary send/recv, ping/pong, deadlines, backoff reconnect; mock transport for tests | `Transport` trait, `WsTransport.connect(url, cfg)`, `MockTransport` | `TransportError` |
 | `pkg/waclient` | `[.Clock, .Env, .Fs, .Random]` (+ grants to `watransport`) | Pairing/login state machine, prekey upload, session creation, 1:1 text send/receive, receipts, reconnect, event dispatch | `Client.new(store, transport, cfg)`, `pair_qr()`, `pair_code(phone)`, `send_text(jid, text)`, `next_event()` | `ClientError` |
-| `apps/zazap` | `[.Clock, .Env, .Fs, .Net, .Random, .Stdio]` | CLI commands, JSON output mode, redaction, exit codes | `version`, `login`, `status`, `send`, `watch`, `logout` | CLI errors -> exit code |
+| `pkg/platform` | OS-specific leaf caps as needed (`[.Clock, .Env, .Fs, .Process, .Stdio]`) | OS boundary behind one contract: paths/config dirs, atomic writes, file perms/ACL, single-instance lock, autostart, tray/notifications, clipboard/drag-drop, file dialogs, URL handling, permissions, secure storage, sleep/resume | shared `Platform` contract + Linux and Windows implementations | `PlatformError` |
+| `apps/zazap` | `[.Clock, .Env, .Fs, .Net, .Random, .Stdio]` | CLI/GUI frontend commands, JSON output mode, redaction, exit codes | `version`, `login`, `status`, `send`, `watch`, `logout` | CLI errors -> exit code |
 
 Dependency direction is strictly downward; no cycles. `waclient` depends on interfaces (`Transport`, `SessionStore`) so unit tests use in-memory doubles.
 
@@ -197,9 +198,30 @@ Blood already provides ownership/borrowing, explicit effects and typed failures;
 
 ## 9. Fast deployment
 
-1. **Single native binary, zero runtime dependencies.** Zazap ships as a self-contained Linux x86_64 binary (no Flatpak/Electron/Qt/WebEngine/Node runtime). Additional platforms/architectures come after Linux x86_64. Optional dictionaries/assets are separate opt-in files, never required to launch.
+1. **Single native binary per OS, zero runtime dependencies.** Zazap ships as a self-contained native binary for **Linux x86_64 and Windows x86_64** (no Flatpak/Electron/Qt/WebEngine/Node runtime). Linux is always the primary validation and usage baseline; Windows is applied and validated after the Linux gate (see §10). Optional dictionaries/assets are separate opt-in files, never required to launch. Release artifacts: `zazap-linux-x86_64`, `zazap-windows-x86_64.exe`, `SHA256SUMS`.
 2. **Local loop budgets (to validate from M1):** `blood check` < 5 s, offline `blood test` < 30 s, `blood build --release` < 60 s on the reference machine; the release binary target is **< 20 MiB** (stretch < 10 MiB). Budgets are measured and reported, not assumed.
-3. **Reproducible CI/CD.** `ci.yml` runs check/test/lint on every push/PR. `release.yml` runs on `v*` tags: installs Clang+Blood (exact toolchain pin restored in M1 with `package.lock`/manifest), runs check/test/lint, builds `blood build --release -o zazap`, smokes the binary, writes SHA-256 checksums, and publishes artifacts to the GitHub Release.
+3. **Reproducible CI/CD with protected `main`.** Every change lands through a PR; required CI checks are Linux `verify` (check/test/lint) and Windows `windows` (check/test/lint, `needs: verify`). Direct pushes/admin bypass are disabled by branch protection. `release.yml` runs on `v*` tags: installs Clang+Blood, runs check/test/lint on Linux then Windows, builds `blood build --release -o zazap` (Linux) and `zazap.exe` (Windows), smokes both, writes SHA-256 `SHA256SUMS`, and publishes artifacts to the GitHub Release.
 4. **Fast install and rollback.** Users install by downloading one binary + checksum (`chmod +x`), verify SHA-256, run `zazap`. Every release keeps the previous artifact/tag for rollback. No auto-update daemon in the MVP; update checks are explicit.
 5. **Release gate:** zero check diagnostics, all tests passing, zero lint findings, benchmark run (3+ runs) compared with `docs/BENCHMARK.md`, telemetry entry for the session, changelog/version bumped, no secrets in `git status`/artifacts. Missing the gate blocks release.
 6. **Runtime minimalism:** no network calls except WhatsApp endpoints (or configured proxy), no telemetry uploads, no background services beyond the client process; startup path avoids disk/network work before the first interactive frame; DB/cache work is lazy and bounded.
+
+## 10. Cross-platform contract: Linux primary, Windows parity
+
+Zazap supports and optimizes for **both Linux and Windows**. Linux is the reference for validation, baseline measurements and daily usage; Windows follows the same contracts after the Linux gate passes.
+
+1. **Validation order is fixed.** Linux is implemented/measured/validated first for every change; Windows CI (`windows` job) runs the same check/test/lint/contract suite after Linux is green. A feature is marked done only when both platforms pass, unless an owner-approved exception is recorded in `docs/CONTRACTS.md`/`docs/RECON.md`. Windows performance is measured with the same protocol in `docs/BENCHMARK.md` against the WhatSie Windows build and reported separately.
+2. **OS-independent core.** Protocol/crypto/codec/state-machine packages (`wabinary`, `waproto`, `wacrypto`, `wanoise`, `wasignal`, contract modules) stay `caps: []` with no OS branches, so the same code and tests run on both platforms.
+3. **One platform contract, two native implementations.** `pkg/platform` defines a shared logical contract; OS-specific work is isolated in Linux and Windows implementations behind it:
+   - App data/config/database paths and directory creation
+   - Atomic file writes and file permissions (POSIX 0600 / Windows ACLs)
+   - Single-instance lock and IPC/deep-link forwarding
+   - Autostart registration, tray icon/notifications, dock unread badge
+   - Clipboard/drag-drop, file dialogs, OS "open with" handlers
+   - `whatsapp:`/`wa.me` URL handling and secure secret storage
+   - Microphone/camera/location permission prompts, proxy config, sleep/resume reconnect
+4. **Shared contract tests run on both OS.** Platform tests assert the same logical outcomes on Linux and Windows (success/denied/unsupported/io-error taxonomy); OS-specific test setup is isolated in the platform layer. Contract modules and tests are listed in `docs/CONTRACTS.md`.
+5. **Native optimization per OS.** Linux uses Linux-native mechanisms and avoids extra runtimes; Windows uses Win32/Windows-native mechanisms (no compatibility layer or WebEngine). Both share the same startup/memory/CPU/install budgets, with Linux the reference baseline and Windows validated after the Linux gate.
+
+## 11. Logical contracts covering all states
+
+Every state machine/enum with transitions is specified and tested as a logical contract (`docs/CONTRACTS.md`), with exhaustive coverage of the full `state × event` Cartesian product, an independent oracle table in tests, reachability of all states, terminal-state/reset invariants, forbidden-edge invariants and persistence round-trips. The first contract is the client lifecycle in `client_state.blood` + `client_state_tests.blood` (7 states × 8 events = 56 pairs; 15 valid, 41 invalid). No module/milestone is merged without its contract tests green on Linux and Windows.

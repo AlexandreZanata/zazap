@@ -8,6 +8,7 @@
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
 - Engineering and safety rules: [RULES.md](RULES.md)
 - Full WhatsApp Web feature reconnaissance: [docs/RECON.md](docs/RECON.md)
+- Logical contracts & state coverage: [docs/CONTRACTS.md](docs/CONTRACTS.md)
 - WhatSie 6.1.1 benchmark baseline: [docs/BENCHMARK.md](docs/BENCHMARK.md)
 - Agent/contributor workflow: [AGENTS.md](AGENTS.md)
 - Metrics and telemetry: [metrics/README.md](metrics/README.md)
@@ -50,6 +51,14 @@ Core protocol packages have `caps: []` and are fully offline-testable. Only tran
 
 The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [docs/RECON.md](docs/RECON.md); nothing is dropped, features are implemented incrementally with `todo → verify → done` status.
 
+## Linux and Windows (Linux validates first)
+
+Zazap ships native binaries for **Linux and Windows**, optimized for each OS with no shared WebEngine/Electron runtime. **Linux is always the primary validation and usage baseline** (benchmarks, feature acceptance, telemetry); Windows follows the same contracts after the Linux gate passes (CI `windows` job, same test/contract suite, native `pkg/platform` Windows implementation, Windows benchmark separate). Release artifacts: `zazap-linux-x86_64` and `zazap-windows-x86_64.exe` with `SHA256SUMS`.
+
+## Logical contracts covering all states
+
+Every state machine/enum with transitions has a contract module and exhaustive tests covering 100% of `state × event` pairs against an independent oracle, plus reachability, terminal-state and forbidden-edge invariants. See [docs/CONTRACTS.md](docs/CONTRACTS.md). First implemented contract: `client_state.blood` (`ClientState`: 7 states × 8 events = 56 pairs, 15 valid / 41 invalid) tested in `client_state_tests.blood` (7 tests total, 0 lint).
+
 ## Baseline: WhatSie 6.1.1 (case-study comparison)
 
 The installed **WhatSie 6.1.1** Flatpak is the comparison baseline (loading speed, peak/steady RSS·PSS, CPU, process count, disk). Measured baseline on this machine: **peak RSS 1812.7 MiB median (range 1483.5–1830.6)**, **peak PSS 1445.8 MiB**, **9 processes**, **16.51 CPU-s over 30 s**, **1345.3 MiB app+runtime** — see [docs/BENCHMARK.md](docs/BENCHMARK.md), script `bench/whatsie_baseline.py`, raw JSON `bench/results/whatsie_6.1.1_installed.json`.
@@ -80,6 +89,11 @@ python3 /path/to/blood-mcp/scripts/validate_zazap.py /path/to/blood-mcp/blood-mc
 
 After M0, every implementation session logs wall time, model tokens, reported cost, MCP tool calls, shell/Blood commands, check/test/lint outcomes and LOC delta to [`metrics/telemetry.jsonl`](metrics/telemetry.jsonl). Schema and rules: [metrics/README.md](metrics/README.md).
 
-## Contributing
+## Contributing (PR-only, protected `main`)
 
-Read [RULES.md](RULES.md) and [ARCHITECTURE.md](ARCHITECTURE.md) first. Keep `blood check`, `blood test` and `blood lint` clean, add deterministic tests for every protocol change, never commit secrets, and use `blood-mcp` while developing. Contributions are licensed under MIT.
+Read [RULES.md](RULES.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/CONTRACTS.md](docs/CONTRACTS.md) first.
+
+- `main` is protected: **no direct pushes** (including admins), no force-pushes/deletions.
+- Create a branch, open a **Pull Request**, and merge only after required CI checks pass: Linux `verify` and Windows `windows` (strict/up-to-date branch).
+- Every stage/PR must post a report: changes + feature IDs, verification results, contract coverage, benchmark/telemetry (when applicable), Linux-first/Windows-after status, risks/pending.
+- Keep `blood check`, `blood test`, `blood lint` clean (zero lint findings), add deterministic tests + contract tests covering all states, never commit secrets, and use `blood-mcp` while developing. Contributions are licensed under MIT.

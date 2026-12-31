@@ -1,0 +1,156 @@
+/// Contract tests for the client lifecycle state machine.
+/// These cover the complete state x event Cartesian product and key invariants.
+namespace zazap
+
+priv fn is_ok_to(state: ClientState, event: ClientEvent, want: ClientState) -> bool {
+    match step(state, event) {
+        .Ok(got) => got == want,
+        .Err(_) => false,
+    }
+}
+
+priv fn is_err(state: ClientState, event: ClientEvent) -> bool {
+    match step(state, event) {
+        .Err(_) => true,
+        .Ok(_) => false,
+    }
+}
+
+/// Independent specification of the allowed transition table.
+priv fn expected_next(state: ClientState, event: ClientEvent) -> Option<ClientState> {
+    match state {
+        ClientState.Disconnected => match event {
+            ClientEvent.Connect => .Some(ClientState.Connecting),
+            _ => .None,
+        },
+        ClientState.Connecting => match event {
+            ClientEvent.SocketOpened => .Some(ClientState.Handshaking),
+            ClientEvent.SocketLost => .Some(ClientState.Reconnecting),
+            _ => .None,
+        },
+        ClientState.Handshaking => match event {
+            ClientEvent.NoiseReady => .Some(ClientState.Authenticating),
+            ClientEvent.SocketLost => .Some(ClientState.Reconnecting),
+            ClientEvent.Logout => .Some(ClientState.LoggedOut),
+            _ => .None,
+        },
+        ClientState.Authenticating => match event {
+            ClientEvent.AuthReady => .Some(ClientState.Connected),
+            ClientEvent.SocketLost => .Some(ClientState.Reconnecting),
+            ClientEvent.Logout => .Some(ClientState.LoggedOut),
+            _ => .None,
+        },
+        ClientState.Connected => match event {
+            ClientEvent.SocketLost => .Some(ClientState.Reconnecting),
+            ClientEvent.Logout => .Some(ClientState.LoggedOut),
+            _ => .None,
+        },
+        ClientState.Reconnecting => match event {
+            ClientEvent.SocketOpened => .Some(ClientState.Handshaking),
+            ClientEvent.ReconnectTick => .Some(ClientState.Connecting),
+            ClientEvent.Logout => .Some(ClientState.LoggedOut),
+            _ => .None,
+        },
+        ClientState.LoggedOut => match event {
+            ClientEvent.Reset => .Some(ClientState.Disconnected),
+            _ => .None,
+        },
+    }
+}
+
+priv fn matches_contract(state: ClientState, event: ClientEvent) -> bool {
+    match step(state, event) {
+        .Ok(got) => match expected_next(state, event) {
+            .Some(want) => got == want,
+            .None => false,
+        },
+        .Err(_) => match expected_next(state, event) {
+            .None => true,
+            .Some(_) => false,
+        },
+    }
+}
+
+test "client state universe is complete and distinct" {
+    let states = all_states()
+    assert states.len() == 7
+    for i in 0..states.len() {
+        for j in 0..states.len() {
+            if i != j {
+                assert states[i] != states[j]
+            }
+        }
+    }
+}
+
+test "client event universe is complete and distinct" {
+    let events = all_events()
+    assert events.len() == 8
+    for i in 0..events.len() {
+        for j in 0..events.len() {
+            if i != j {
+                assert events[i] != events[j]
+            }
+        }
+    }
+}
+
+test "client transition contract covers all 56 state-event pairs" {
+    let states = all_states()
+    let events = all_events()
+    let valid = 0u64
+    let invalid = 0u64
+    for i in 0..states.len() {
+        for j in 0..events.len() {
+            assert matches_contract(states[i], events[j])
+            match step(states[i], events[j]) {
+                .Ok(_) => valid = valid + 1,
+                .Err(_) => invalid = invalid + 1,
+            }
+        }
+    }
+    assert valid == 15
+    assert invalid == 41
+    assert valid + invalid == 56
+}
+
+test "every client state is reachable from Disconnected" {
+    assert is_ok_to(ClientState.Disconnected, ClientEvent.Connect, ClientState.Connecting)
+    assert is_ok_to(ClientState.Connecting, ClientEvent.SocketOpened, ClientState.Handshaking)
+    assert is_ok_to(ClientState.Handshaking, ClientEvent.NoiseReady, ClientState.Authenticating)
+    assert is_ok_to(ClientState.Authenticating, ClientEvent.AuthReady, ClientState.Connected)
+    assert is_ok_to(ClientState.Connected, ClientEvent.SocketLost, ClientState.Reconnecting)
+    assert is_ok_to(ClientState.Connected, ClientEvent.Logout, ClientState.LoggedOut)
+}
+
+test "LoggedOut accepts only Reset and Reset works only from LoggedOut" {
+    let states = all_states()
+    let events = all_events()
+    for j in 0..events.len() {
+        if events[j] == ClientEvent.Reset {
+            assert is_ok_to(ClientState.LoggedOut, events[j], ClientState.Disconnected)
+        } else {
+            assert is_err(ClientState.LoggedOut, events[j])
+        }
+    }
+    for i in 0..states.len() {
+        if states[i] != ClientState.LoggedOut {
+            assert is_err(states[i], ClientEvent.Reset)
+        }
+    }
+}
+
+test "SocketLost never results in Connected and AuthReady only from Authenticating" {
+    let states = all_states()
+    for i in 0..states.len() {
+        match step(states[i], ClientEvent.SocketLost) {
+            .Ok(got) => assert got != ClientState.Connected,
+            .Err(_) => {}
+        }
+        if states[i] != ClientState.Authenticating {
+            assert is_err(states[i], ClientEvent.AuthReady)
+        }
+    }
+    assert is_ok_to(ClientState.Authenticating, ClientEvent.AuthReady, ClientState.Connected)
+    assert is_ok_to(ClientState.Reconnecting, ClientEvent.ReconnectTick, ClientState.Connecting)
+}

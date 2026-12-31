@@ -9,7 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  linux:
+    name: build (linux-x86_64)
     runs-on: ubuntu-latest
     env:
       BLOOD_TOOLCHAIN_AUTO: "1"
@@ -24,30 +25,75 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Verify
+      - name: Verify and build (Linux primary)
         run: |
           blood --version
           blood check
           blood test
           blood lint
-
-      - name: Build release binary and smoke test
-        run: |
           blood build --release -o ./zazap
           ./zazap
 
-      - name: Checksum and package
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: zazap-linux
+          path: ./zazap
+
+  windows:
+    name: build (windows-x86_64)
+    needs: linux
+    runs-on: windows-latest
+    env:
+      BLOOD_TOOLCHAIN_AUTO: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install Clang and Blood, verify, and build (Windows after Linux gate)
+        shell: pwsh
         run: |
-          mkdir -p dist
-          cp ./zazap dist/zazap-linux-x86_64
-          (cd dist && sha256sum zazap-linux-x86_64 > zazap-linux-x86_64.sha256)
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm --no-progress -y
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+          }
+          Invoke-WebRequest -Uri "https://blood-lang.org/install.ps1" -OutFile "$env:TEMP\install-blood.ps1"
+          pwsh -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install-blood.ps1"
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $env:Path = "$env:LOCALAPPDATA\Programs\Blood\bin;$env:Path"
+          blood --version
+          blood check
+          blood test
+          blood lint
+          blood build --release -o .\zazap.exe
+          .\zazap.exe
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: zazap-windows
+          path: ./zazap.exe
+
+  publish:
+    name: publish release
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Package artifacts and SHA-256
+        run: |
+          mv dist/zazap dist/zazap-linux-x86_64
+          mv dist/zazap.exe dist/zazap-windows-x86_64.exe
+          (cd dist && sha256sum zazap-linux-x86_64 zazap-windows-x86_64.exe > SHA256SUMS)
           ls -lh dist
-          cat dist/zazap-linux-x86_64.sha256
+          cat dist/SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3.1.1
         with:
           files: |
             dist/zazap-linux-x86_64
-            dist/zazap-linux-x86_64.sha256
+            dist/zazap-windows-x86_64.exe
+            dist/SHA256SUMS
           generate_release_notes: true
