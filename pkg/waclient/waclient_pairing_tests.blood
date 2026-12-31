@@ -1,0 +1,171 @@
+/// M5 pairing contract, deterministic credentials/QR/pair-code and mock login/logout tests.
+namespace waclient
+
+priv fn expected_pairing_phase(p: PairingPhase, e: PairingEvent) -> Option<PairingPhase> {
+    match p {
+        PairingPhase.Unpaired => match e {
+            PairingEvent.RequestQr => .Some(PairingPhase.QrShown),
+            PairingEvent.RequestPairCode => .Some(PairingPhase.AwaitingPairCode),
+            _ => .None,
+        },
+        PairingPhase.QrShown => match e {
+            PairingEvent.QrRefresh => .Some(PairingPhase.QrShown),
+            PairingEvent.QrScanned => .Some(PairingPhase.Linking),
+            PairingEvent.LinkSucceeded => .Some(PairingPhase.Linked),
+            PairingEvent.LinkFailed | PairingEvent.PeerDisconnected => .Some(PairingPhase.Unpaired),
+            _ => .None,
+        },
+        PairingPhase.AwaitingPairCode => match e {
+            PairingEvent.PairCodeReady => .Some(PairingPhase.AwaitingPairCode),
+            PairingEvent.CompanionRegistered => .Some(PairingPhase.Linking),
+            PairingEvent.LinkSucceeded => .Some(PairingPhase.Linked),
+            PairingEvent.LinkFailed | PairingEvent.PeerDisconnected => .Some(PairingPhase.Unpaired),
+            _ => .None,
+        },
+        PairingPhase.Linking => match e {
+            PairingEvent.LinkSucceeded => .Some(PairingPhase.Linked),
+            PairingEvent.LinkFailed | PairingEvent.PeerDisconnected => .Some(PairingPhase.Unpaired),
+            _ => .None,
+        },
+        PairingPhase.Linked => match e {
+            PairingEvent.Logout => .Some(PairingPhase.LoggedOut),
+            _ => .None,
+        },
+        PairingPhase.LoggedOut => match e {
+            PairingEvent.Reset => .Some(PairingPhase.Unpaired),
+            _ => .None,
+        },
+    }
+}
+
+test "pairing contract covers all 66 phase-event pairs against oracle" {
+    let phases = all_pairing_phases()
+    let events = all_pairing_events()
+    assert phases.len() == 6u64 && events.len() == 11u64
+    let valid = 0u64
+    let invalid = 0u64
+    for p in phases {
+        for e in events {
+            let want = expected_pairing_phase(p, e)
+            match pairing_phase_step(p, e) {
+                .Ok(got) => match want {
+                    .Some(w) => { assert got == w; valid += 1u64 }
+                    .None => { assert false; invalid += 1u64 }
+                },
+                .Err(_) => match want {
+                    .Some(_) => { assert false; valid += 1u64 }
+                    .None => { invalid += 1u64 }
+                },
+            }
+        }
+    }
+    assert phases.len() * events.len() == 66u64
+    assert valid == 17u64 && invalid == 49u64
+    assert pairing_phase_step(PairingPhase.LoggedOut, PairingEvent.Reset) is .Ok(PairingPhase.Unpaired)
+    assert pairing_phase_step(PairingPhase.Linked, PairingEvent.Reset) is .Err(PairingTransitionError.InvalidTransition)
+}
+
+priv fn seed_a() -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = (i + 1u64).to_u8() }
+    out
+}
+
+priv fn seed_b() -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = 0xa5u8 }
+    out
+}
+
+test "credentials, QR URL and pair code are deterministic and verified" {
+    let a = generate_credentials(seed_a(), 1_700_000_000i64)?
+    let a2 = generate_credentials(seed_a(), 1_700_000_000i64)?
+    let b = generate_credentials(seed_b(), 1_700_000_000i64)?
+    assert a.registration_id == a2.registration_id && a.registration_id >= 1u32
+    assert a.identity_public == a2.identity_public
+    assert a.noise_public == a2.noise_public
+    assert a.adv_secret == a2.adv_secret
+    assert a.signed_pre_key_public == a2.signed_pre_key_public
+    assert a.signed_pre_key_signature == a2.signed_pre_key_signature
+    assert a.identity_public != b.identity_public
+    assert a.registration_id != b.registration_id
+    assert a.identity_public == std.crypto.x25519_public(a.identity_private)
+    let sp = wasignal.SignedPreKeyRecord {
+        id: a.signed_pre_key_id,
+        public_key: a.signed_pre_key_public,
+        private_key: a.signed_pre_key_private,
+        signature: a.signed_pre_key_signature,
+        timestamp: 1_700_000_000u64,
+    }
+    assert wasignal.verify_signed_prekey(a.identity_public, sp)
+
+    let qr = qr_url("2@REF", a, "1")
+    assert qr.starts_with("https://wa.me/settings/linked_devices#2@REF,")
+    assert qr.ends_with(",1")
+    assert qr_url("3@REF", a, "1") != qr
+    let code = pair_code(seed_a(), "REF1")
+    assert code.len() == 9u64
+    assert code.byte(4u64) == '-'
+    assert pair_code(seed_a(), "REF1") == code
+    assert pair_code(seed_b(), "REF1") != code
+}
+
+test "mock QR pairing performs Noise+WABinary exchange, persists atomically and logout wipes secrets" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_pair_qr_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "zazap.db")
+        let res = mock_pair_qr(db, seed_a(), seed_b(), "2@REF", AccountProfile { jid: "5511999999999:12@s.whatsapp.net", lid: "12345@lid", platform: "linux", push_name: "Zazap Teste" }, 1_700_000_000i64)?
+        assert res.phase is PairingPhase.Linked
+        assert res.persisted
+        assert res.qr_urls.len() == 1u64 && res.qr_urls[0u64].contains("2@REF")
+        assert res.pair_code.len() == 9u64
+        match link_status(db)? {
+            .Some(st) => {
+                assert st.jid == "5511999999999:12@s.whatsapp.net"
+                assert st.platform == "linux"
+                assert st.registration_id >= 1u32
+            }
+            .None => assert false,
+        }
+        let store = wastore.Store.open(db)?
+        defer wastore.Store.close(move store)
+        assert wastore.Store.load_auth(mut store)? is .Some(_)
+        assert wastore.Store.prekey_count(mut store)? == 1u64
+        let a = wastore.Store.load_auth(mut store)?
+        match a {
+            .Some(rec) => {
+                assert rec.identity_private.len() == 32u64
+                assert rec.noise_private.len() == 32u64
+                assert rec.signed_pre_key_signature.len() == 64u64
+            }
+            .None => assert false,
+        }
+        assert logout_account(db)?
+        match link_status(db)? {
+            .None => {}
+            .Some(_) => assert false,
+        }
+    }
+}
+
+test "mock pair-code flow and repeated logout are explicit and deterministic" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_pair_code_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "zazap.db")
+        assert link_status(db)? is .None
+        assert !logout_account(db)?
+        let res = mock_pair_code(db, seed_b(), "REF-PAIR", AccountProfile { jid: "5511888888888:3@s.whatsapp.net", lid: "999@lid", platform: "windows", push_name: "Code" }, 1_700_000_001i64)?
+        assert res.phase is PairingPhase.Linked
+        assert res.pair_code == pair_code(seed_b(), "REF-PAIR")
+        assert res.qr_urls.is_empty()
+        assert link_status(db)? is .Some(st) && st.platform == "windows"
+        assert logout_account(db)?
+        assert link_status(db)? is .None
+        // Pairing after logout works again from the logged-out state.
+        let again = mock_pair_code(db, seed_a(), "REF-2", AccountProfile { jid: "5511777777777:4@s.whatsapp.net", lid: "888@lid", platform: "linux", push_name: "Again" }, 1_700_000_002i64)?
+        assert again.phase is PairingPhase.Linked
+        assert link_status(db)? is .Some(_)
+    }
+}

@@ -174,10 +174,10 @@ priv fn point_base() -> Point {
     Point { x, y, z, t: gf_mul(x, y) }
 }
 
-priv fn point_add(p: Point, q: Point) -> Point {
+priv fn point_add(p: Point, q: Point, d2: [i64; 16]) -> Point {
     let a = gf_mul(gf_sub(p.y, p.x), gf_sub(q.y, q.x))
     let b = gf_mul(gf_add(p.y, p.x), gf_add(q.y, q.x))
-    let c = gf_mul(gf_mul(gf_mul(p.t, q.t), gf_frombytes(GF_D2)), gf_one())
+    let c = gf_mul(gf_mul(p.t, q.t), d2)
     let d = gf_scale(gf_mul(p.z, q.z), 2i64)
     let e = gf_sub(b, a)
     let f = gf_sub(d, c)
@@ -197,10 +197,11 @@ priv fn point_select(a: Point, b: Point, bit: i64) -> Point {
 
 priv fn point_mul(p: Point, s: [u8; 32]) -> Point {
     let r = point_identity()
+    let d2 = gf_frombytes(GF_D2)
     let i = 255u64
     while true {
-        let r2 = point_add(r, r)
-        let r3 = point_add(r2, p)
+        let r2 = point_add(r, r, d2)
+        let r3 = point_add(r2, p, d2)
         r = point_select(r2, r3, byte_bit(s, i))
         if i == 0u64 { break }
         i -= 1u64
@@ -493,7 +494,7 @@ pub fn xeddsa_verify(public_key: [u8], message: [u8], signature: [u8]) -> bool {
     if !scalar_lt_l(s_bytes) { return false }
     let h = scalar_reduce64(sha512_parts(sig[0..32], mut_ab, message))
     let lhs_p = point_mul(point_base(), s_bytes)
-    let rhs_p = point_add(r_point, point_mul(a_point, h))
+    let rhs_p = point_add(r_point, point_mul(a_point, h), gf_frombytes(GF_D2))
     bytes_eq32(point_compress(lhs_p), point_compress(rhs_p))
 }
 

@@ -1,7 +1,9 @@
-/// M2 scaffold tests.
+/// CLI version and beta policy tests.
 namespace zazap
 
-test "scaffold exposes version" {
-    assert VERSION == "0.3.0"
-    assert VERSION.starts_with("0.")
+test "scaffold exposes beta version with date format" {
+    assert VERSION == "0.1.001-12-30-2026"
+    assert VERSION.starts_with("0.1.")
+    assert VERSION.contains("-12-30-2026")
+    assert VERSION.len() == "0.1.001-12-30-2026".len()
 }

@@ -1,16 +1,172 @@
-/// Zazap M2 scaffold: workspace + wabinary + waproto.
+/// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.1.001-12-30-2026"
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
+priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
-        std.sys.Stdio.write_out("zazap ${VERSION} (M2: waproto)\n")?
-        0
+        std.sys.Stdio.write_out("${text}\n")?
+        true
     } catch {
         e => {
-            std.sys.Stdio.eprintln("zazap: write failed: $e")
-            1
+            let _ = e
+            false
         }
     }
+}
+
+priv fn default_db_path() -> str needs { std.sys.Env } {
+    match std.sys.config_dir() {
+        .Some(dir) => "${dir}/zazap/zazap.db",
+        .None => ".zazap/zazap.db",
+    }
+}
+
+priv fn fixed32(v: u8) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = v }
+    out
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    let _ = say("usage: zazap [--db PATH] <command>")
+    let _ = say("  version                 show version")
+    let _ = say("  login --mock [--pair-code]  deterministic local demo pairing (no network)")
+    let _ = say("  login --live            live transport smoke gated by ZA_LIVE=1")
+    let _ = say("  status                  show persisted link status")
+    let _ = say("  logout                  wipe persisted credentials and sessions")
+    let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
+}
+
+priv fn cmd_login(db_path: str, mock: bool, code_mode: bool, live: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if mock || code_mode {
+        let seed = fixed32(0x5au8)
+        let server_seed = fixed32(0x3cu8)
+        let profile = waclient.AccountProfile {
+            jid: "5511999999999:12@s.whatsapp.net",
+            lid: "12345@lid",
+            platform: "linux",
+            push_name: "Zazap Demo",
+        }
+        if code_mode {
+            let res = try {
+                waclient.mock_pair_code(db_path, seed, "2@DEMO", profile, 1_700_000_000i64)?
+            } catch {
+                e => {
+                    let _ = say("login: failed (${client_error_name(e.kind)})")
+                    return 1u8
+                }
+            }
+            let _ = say("login: linked (local mock pair-code) jid=${res.jid} code=${res.pair_code}")
+            return 0u8
+        }
+        let res = try {
+            waclient.mock_pair_qr(db_path, seed, server_seed, "2@DEMO", profile, 1_700_000_000i64)?
+        } catch {
+            e => {
+                let _ = say("login: failed (${client_error_name(e.kind)})")
+                return 1u8
+            }
+        }
+        let _ = say("login: linked (local mock QR) jid=${res.jid} platform=${res.platform}")
+        if !res.qr_urls.is_empty() { let _ = say("qr: ${res.qr_urls[0u64]}") }
+        return 0u8
+    }
+    let live_flag = std.sys.Env.var_non_empty("ZA_LIVE") ?? ""
+    if !live {
+        let _ = say("login: live pairing requires --live with ZA_LIVE=1 (own phone/account); use --mock for the local deterministic demo")
+        return 2u8
+    }
+    if live_flag != "1" {
+        let _ = say("login: ZA_LIVE=1 is required for live network operations")
+        return 2u8
+    }
+    let _ = say("login: live mode enabled, but companion QR approval requires the owner's phone; live transport smoke is a separate explicit step (see docs/BETA.md)")
+    3u8
+}
+
+priv fn client_error_name(k: waclient.ClientErrorKind) -> str {
+    match k {
+        waclient.ClientErrorKind.InvalidInput => "invalid-input",
+        waclient.ClientErrorKind.InvalidState => "invalid-state",
+        waclient.ClientErrorKind.Crypto => "crypto",
+        waclient.ClientErrorKind.Store => "store",
+        waclient.ClientErrorKind.Transport => "transport",
+        waclient.ClientErrorKind.Protocol => "protocol",
+        waclient.ClientErrorKind.NotFound => "not-found",
+    }
+}
+
+priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let status = try {
+        waclient.link_status(db_path)?
+    } catch {
+        e => {
+            let _ = say("status: error (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    match status {
+        .Some(info) => {
+            let _ = say("status: linked jid=${info.jid} platform=${info.platform} registration_id=${info.registration_id}")
+        }
+        .None => { let _ = say("status: unpaired") }
+    }
+    0u8
+}
+
+priv fn cmd_logout(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let cleared = try {
+        waclient.logout_account(db_path)?
+    } catch {
+        e => {
+            let _ = say("logout: error (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    if cleared {
+        let _ = say("logout: cleared credentials")
+    } else {
+        let _ = say("logout: already unlinked")
+    }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let db_path = default_db_path()
+    let cmd = ""
+    let mock = false
+    let code_mode = false
+    let live = false
+    let help = false
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "--db" && i + 1u64 < args.len() {
+            db_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--mock" { mock = true }
+        else if a == "--pair-code" { code_mode = true }
+        else if a == "--live" { live = true }
+        else if a == "--help" || a == "-h" { help = true }
+        else if a == "--version" || a == "-V" { cmd = "version" }
+        else if cmd == "" && !a.starts_with("-") { cmd = a.clone() }
+        i += 1u64
+    }
+    if help {
+        print_help()
+        return 0u8
+    }
+    if cmd == "" || cmd == "version" {
+        let _ = say("zazap ${VERSION} (beta 0.1; M5: transport + pairing)")
+        return 0u8
+    }
+    if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
+    if cmd == "status" { return cmd_status(db_path) }
+    if cmd == "logout" { return cmd_logout(db_path) }
+    let _ = say("zazap: unknown command '${cmd}' (try --help)")
+    2u8
 }

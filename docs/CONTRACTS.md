@@ -1,6 +1,6 @@
 # Zazap — Logical contracts and state coverage
 
-**Status:** M4 — `ClientState`, WABinary, waproto, UI shell/state, wacrypto, wanoise, wasignal and wastore contracts implemented.
+**Status:** M5 — `ClientState`, WABinary, waproto, UI shell/state, wacrypto, wanoise, wasignal, wastore, watransport and pairing contracts implemented.
 
 Every state machine, persisted enum and protocol state transition in Zazap is specified as a **logical contract** and protected by tests that cover **all states and all inputs/events**.
 
@@ -204,7 +204,27 @@ Tests (`pkg/wastore/wastore_tests.blood`): v0->v2 migration, 0600 permission che
 
 Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace total **64/64**, 0 lint.
 
-## 8. Planned contracts (to implement with each milestone)
+## 8. Implemented contract: watransport + waclient pairing (M5)
+
+### `pkg/watransport`
+
+- Real WebSocket transport (`ws.blood`) over first-party `pkg/http` (`http.WsConn`) + pure-Blood `tls.Unaudited` with `Origin: https://web.whatsapp.com` and `binary` protocol; `WsTransport` exposes `connect`, `send`, `recv(timeout_ms)`, `close`, `abort`, frame-size cap and no send before Open.
+- `MockTransport` (`mock.blood`): deterministic inbound/outbound queues, connect/timeout/socket-loss failure injection, open-before-send enforcement, frame cap, clean close and reset.
+- Bounded reconnect `BackoffPolicy`: `base_ms=1000`, `max_ms=60000`, `max_attempts=8`, exponential delay clamped to max, retry-count predicate.
+- Connection state contract (`contract.blood`): **9 phases** `Disconnected`, `Resolving`, `Connecting`, `TlsHandshake`, `WsOpening`, `Open`, `Closing`, `Closed`, `Failed`; **12 events** `Connect`, `Resolved`, `Connected`, `TlsReady`, `WsOpened`, `Send`, `Recv`, `Close`, `Closed`, `SocketLost`, `Timeout`, `Reset`. All **108 pairs** match an independent oracle: **21 valid, 87 invalid**. No `Send`/`Recv` before `Open`; `Reset` only from `Closed`/`Failed`.
+- Tests: 3 mock/backoff/contract tests plus a live smoke gated by `ZA_LIVE=1` (`live_smoke_tests.blood`) that connected to `wss://web.whatsapp.com/ws/chat` over TLS/WebSocket and closed cleanly on the local Linux run.
+
+### `pkg/waclient` pairing/login
+
+- Pairing contract (`pairing_contract.blood`): **6 phases** `Unpaired`, `QrShown`, `AwaitingPairCode`, `Linking`, `Linked`, `LoggedOut`; **11 events** `RequestQr`, `QrRefresh`, `QrScanned`, `RequestPairCode`, `PairCodeReady`, `CompanionRegistered`, `LinkSucceeded`, `LinkFailed`, `PeerDisconnected`, `Logout`, `Reset`. All **66 pairs** match an independent oracle: **17 valid, 49 invalid**; `Reset` only from `LoggedOut`; logout wipes credentials/sessions.
+- `pairing.blood`: deterministic credential derivation from an injected 32-byte seed (identity/noise keys, adv secret, registration id, XEdDSA-signed prekey, one-time prekey); WhatsApp-compatible QR URL `https://wa.me/settings/linked_devices#ref,noise_b64,identity_b64,adv_b64,type`; deterministic `XXXX-XXXX` pair code; atomic store persistence via `wastore.Store.register_auth_atomic`; `link_status` reads status without secrets; `logout_account` atomically wipes auth/prekeys/sessions/outbox.
+- Mock QR pairing (`mock_pair_qr`): drives Noise_XX_25519_AESGCM_SHA256 handshake with WA header prologue, split transport cipher, 3-byte framing, WABinary `pair-device` -> QR refs -> ACK `iq` -> `pair-success`, then atomic persistence. Mock pair-code (`mock_pair_code`) covers pair-code state path and persistence.
+- CLI (`apps/zazap`): `version`, `login --mock [--pair-code]`, `status`, `logout`; `login --live` requires `ZA_LIVE=1` and refuses to fake a linked state without owner phone approval.
+- Tests: 3 waclient pairing tests + 4 watransport tests (3 deterministic + 1 live smoke gated); workspace total **72/72**, 0 lint.
+
+Known live limitation: real companion QR/pair-code approval against the WhatsApp service needs the owner's phone/account; the live network transport smoke is validated, while the complete pairing exchange is validated against the deterministic mock transport and real filesystem/SQLite persistence.
+
+## 9. Planned contracts (to implement with each milestone)
 
 Each module added in M1–M13 must add its contract module + exhaustive tests per §1 before its PR is merged.
 
@@ -217,13 +237,13 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Noise transport framing~~ | ~~M3~~ | **Implemented** — see §6 | | |
 | ~~Signal session~~ | ~~M4~~ | **Implemented** — see §7 | | |
 | ~~Store schema/migrations~~ | ~~M4~~ | **Implemented** — see §7 | | |
-| Transport connection | M5 | `Disconnected`, `Resolving`, `Connecting`, `TlsHandshake`, `WsOpening`, `Open`, `Closing`, `Closed`, `Failed` | connect/opened/tls ok/lost/timeout/close/reset | no send before Open; reconnect backoff; clean close |
-| Pairing/login | M5 | `Unpaired`, `QrShown`, `AwaitingPairCode`, `Linking`, `Linked`, `LoggedOut` | qr refresh, code request, link ok/fail, logout, reset | credentials saved atomically before Linked; logout clears secrets |
+| ~~Transport connection~~ | ~~M5~~ | **Implemented** — see §8 | | |
+| ~~Pairing/login~~ | ~~M5~~ | **Implemented** — see §8 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
 | Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 | Reconnect/retry policy | M5/M6 | connected, transient failure, retry scheduled, exhausted, logout | attempt success/fail/timer/cancel | bounded backoff; no retry after logout |
 
-## 9. Windows parity rule for contracts
+## 10. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.

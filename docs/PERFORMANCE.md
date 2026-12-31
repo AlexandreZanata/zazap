@@ -1,0 +1,38 @@
+# Zazap performance gaps and optimizations
+
+**Scope:** actionable gaps for the native client, based on measured UI/M3-M5 work and code review. Measurements
+that did not exist are labelled "unmeasured"; nothing here is presented as a measurement when it is an estimate.
+
+## Measured baseline (already in repo)
+
+- UI demo Linux, Blood 0.0.28 (`docs/BENCHMARK.md` §7, `bench/results/zazap_ui_linux.json`):
+  synthetic 10k chats/100k messages frame p50 0.478 ms / p95 0.51 ms / p99 0.547 ms (headless Scene),
+  search 15.3 ms, headless idle RSS 49.9 MiB, 0 idle redraws; real window first frame 135.9 ms warm /
+  147.7 ms evicted, CPU 0.13 s/30 s, 1 process, binary 1.900 MiB, but real-window idle/peak RSS 192.4 MiB
+  (wgpu-native/EGL software fallback) — a renderer footprint gap, not UI data cost.
+- M3/M4 test execution exercises pure-Blood AES/XEdDSA/Noise/Signal and bsqlite migrations; no formal
+  throughput harness yet (gap below).
+
+## Prioritized gaps
+
+| Area | Gap / hot path | Proposed optimization | Status |
+|---|---|---|---|
+| XEdDSA scalar multiplication | `point_add` unpacked `GF_D2` from bytes on every point add (~512 adds per scalar mult) | Hoist `GF_D2` unpack once per `point_mul`/verify (implemented in `pkg/wacrypto/xeddsa.blood`); next: 4-bit fixed-base window/table for base-point multiplication and Jacobian mixed addition | First hoist implemented; window precompute pending |
+| XEdDSA signing/verification | 256-step double-and-add with two point additions per bit and field inversion via generic `gf_pow` | Fixed-base precomputed table (basepoint), batch/affine normalization, dedicated `fe_invert` chain; benchmark sign/verify ops/s before/after | Pending (measure first) |
+| AES/HMAC (Signal path) | Pure-Blood AES `gmul` recomputes 8-step multiplication per byte/column every round; per-message key expansion each message | Precompute AES T-tables/xtime tables at compile/runtime; reuse `AesGcmKey`/round keys across frames; compare with a SIMD/hardware backend behind a non-core adapter only if owner approves | Pending (profile first) |
+| Noise/transport | `std.crypto.aes_gcm_seal/open` called with key bytes; each call re-derives key schedule; frame path allocates `Vec` for ciphertext + framing; `WsConn.recv` copies binary payload into a new `Vec` | Keep `AesGcmKey` in `CipherState`; reuse a bounded receive buffer / frame decoder; batch small writes (magic/header+length+frame in one buffer) | Pending |
+| Receive/decrypt loop | `waclient` mock path uses synchronous copies; real dispatch should avoid decoding nodes twice and avoid cloning large BLOBs | Zero-copy WABinary slice decode for trusted inbound frames, bounded buffers, drop large payloads after persistence; parser streaming limits | Pending |
+| Store/SQLite | Every `exec_params`/`query_params` parses SQL and binds values individually; session auth/state update per event may write one row at a time; WAL sync defaults FULL | Prepare/cache statements in a bounded LRU; batch per-turn writes in one `BEGIN IMMEDIATE`; tune `synchronous=NORMAL` only with documented durability tradeoff; keep indexes on `messages(chat,timestamp)` and `outbox(chat)` | Indexes added in M4; statement cache/batching pending |
+| Session serialization | Full session blob re-encoded on every save; skipped-key list grows up to 1000 entries | Incremental/packed encoding, cap skipped-key memory with LRU/expiry, prefer compact fixed-width counters | Pending |
+| Crypto memory hygiene | Secret key material lives in ordinary arrays/Vec; zeroization is not systematic | Wrap secret buffers in `std.crypto.Secret`/`wipe` at boundaries; avoid logging errors with values (already enum-only) | Pending |
+| Renderer (UI/full client) | Real window 192 MiB RSS vs 50 MiB core, due wgpu/EGL/LLVM fallback; software fallback retains swapchain/texture allocations | Prefer hardware Vulkan backend where available; lazy font/atlas allocation; release renderer resources when hidden/minimized; measure with `bench/zazap_ui_bench.py` after each change | Open risk; reported honestly in `docs/BENCHMARK.md` |
+| Transport/TLS | Pure-Blood TLS + WebSocket in `http`/`tls` is CPU-bound and unaudited; live path allocates per record | Keep one connection, coalesce writes, cap frame size; benchmark handshake/throughput under `ZA_LIVE=1`; evaluate `tls.awslc` behind a platform adapter if owner approves a non-pure backend | Pending |
+| Search/dataset | Synthetic search scans up to 100k messages (~15 ms for the test query) | Inverted index by lowercased token/chat with generation cancellation; incremental index update on local send; cap candidate set | Pending |
+| Startup | Real window first frame 135–148 ms is within target but dominated by renderer/font init | Measure per-phase timings (`--startup-probe`), defer non-essential font/atlas work and prefs I/O until after first frame | Partial (startup probe implemented) |
+
+## Measurement plan
+
+Add a small native microbenchmark (not present yet) for AES-256-CBC blocks/s, HMAC/HKDF ops/s, XEdDSA sign/verify
+ms, Noise handshake ms, WABinary encode/decode MB/s, Signal ratchet encrypt/decrypt ms and SQLite
+insert/read ops/s; run 3+ repetitions per platform and store raw JSON under `bench/results/`. Until then the
+table above distinguishes structural findings from measurements.

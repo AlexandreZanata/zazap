@@ -1,0 +1,158 @@
+/// Finite state/event contract for transport connection lifecycle.
+namespace watransport
+
+@derive(Copy, Eq, Show)
+pub enum TransportPhase {
+    Disconnected,
+    Resolving,
+    Connecting,
+    TlsHandshake,
+    WsOpening,
+    Open,
+    Closing,
+    Closed,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransportEvent {
+    Connect,
+    Resolved,
+    Connected,
+    TlsReady,
+    WsOpened,
+    Send,
+    Recv,
+    Close,
+    Closed,
+    SocketLost,
+    Timeout,
+    Reset,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TransportTransitionError {
+    InvalidTransition,
+}
+
+pub fn all_transport_phases() -> Vec<TransportPhase> {
+    let out: Vec<TransportPhase> = []
+    out.push(TransportPhase.Disconnected)
+    out.push(TransportPhase.Resolving)
+    out.push(TransportPhase.Connecting)
+    out.push(TransportPhase.TlsHandshake)
+    out.push(TransportPhase.WsOpening)
+    out.push(TransportPhase.Open)
+    out.push(TransportPhase.Closing)
+    out.push(TransportPhase.Closed)
+    out.push(TransportPhase.Failed)
+    out
+}
+
+pub fn all_transport_events() -> Vec<TransportEvent> {
+    let out: Vec<TransportEvent> = []
+    out.push(TransportEvent.Connect)
+    out.push(TransportEvent.Resolved)
+    out.push(TransportEvent.Connected)
+    out.push(TransportEvent.TlsReady)
+    out.push(TransportEvent.WsOpened)
+    out.push(TransportEvent.Send)
+    out.push(TransportEvent.Recv)
+    out.push(TransportEvent.Close)
+    out.push(TransportEvent.Closed)
+    out.push(TransportEvent.SocketLost)
+    out.push(TransportEvent.Timeout)
+    out.push(TransportEvent.Reset)
+    out
+}
+
+pub fn transport_phase_step(phase: TransportPhase, event: TransportEvent) -> Result<TransportPhase, TransportTransitionError> {
+    match phase {
+        TransportPhase.Disconnected => match event {
+            TransportEvent.Connect => .Ok(TransportPhase.Resolving),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.Resolving => match event {
+            TransportEvent.Resolved => .Ok(TransportPhase.Connecting),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Ok(TransportPhase.Failed),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.Connecting => match event {
+            TransportEvent.Connected => .Ok(TransportPhase.TlsHandshake),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Ok(TransportPhase.Failed),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.TlsHandshake => match event {
+            TransportEvent.TlsReady => .Ok(TransportPhase.WsOpening),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Ok(TransportPhase.Failed),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.WsOpening => match event {
+            TransportEvent.WsOpened => .Ok(TransportPhase.Open),
+            TransportEvent.Timeout | TransportEvent.SocketLost => .Ok(TransportPhase.Failed),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.Open => match event {
+            TransportEvent.Send => .Ok(TransportPhase.Open),
+            TransportEvent.Recv => .Ok(TransportPhase.Open),
+            TransportEvent.Close => .Ok(TransportPhase.Closing),
+            TransportEvent.SocketLost => .Ok(TransportPhase.Failed),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.Closing => match event {
+            TransportEvent.Closed => .Ok(TransportPhase.Closed),
+            TransportEvent.Timeout => .Ok(TransportPhase.Failed),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.Closed => match event {
+            TransportEvent.Reset => .Ok(TransportPhase.Disconnected),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+        TransportPhase.Failed => match event {
+            TransportEvent.Reset => .Ok(TransportPhase.Disconnected),
+            _ => .Err(TransportTransitionError.InvalidTransition),
+        },
+    }
+}
+
+pub fn transport_phase_label(p: TransportPhase) -> str {
+    match p {
+        TransportPhase.Disconnected => "disconnected",
+        TransportPhase.Resolving => "resolving",
+        TransportPhase.Connecting => "connecting",
+        TransportPhase.TlsHandshake => "tls-handshake",
+        TransportPhase.WsOpening => "ws-opening",
+        TransportPhase.Open => "open",
+        TransportPhase.Closing => "closing",
+        TransportPhase.Closed => "closed",
+        TransportPhase.Failed => "failed",
+    }
+}
+
+/// Bounded exponential reconnect schedule: base * 2^attempt, clamped to max.
+@derive(Copy, Eq, Show)
+pub struct BackoffPolicy {
+    pub base_ms: u64,
+    pub max_ms: u64,
+    pub max_attempts: u32,
+}
+
+pub fn BackoffPolicy.default() -> BackoffPolicy {
+    BackoffPolicy { base_ms: 1000u64, max_ms: 60_000u64, max_attempts: 8u32 }
+}
+
+pub fn BackoffPolicy.delay_ms(p: BackoffPolicy, attempt: u32) -> u64 {
+    let delay = p.base_ms
+    let i = 0u32
+    let limit = std.num.min<u32>(attempt, 30u32)
+    while i < limit {
+        if delay >= p.max_ms || delay > p.max_ms / 2u64 { return p.max_ms }
+        delay = delay * 2u64
+        i += 1u32
+    }
+    std.num.min<u64>(delay, p.max_ms)
+}
+
+pub fn BackoffPolicy.should_retry(p: BackoffPolicy, attempt: u32) -> bool {
+    attempt < p.max_attempts
+}

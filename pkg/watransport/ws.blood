@@ -1,0 +1,97 @@
+/// Live WebSocket transport over pkg/http (WebSocket upgrade + pure-Blood TLS provider).
+namespace watransport
+
+pub struct WsTransport {
+    priv conn: http.WsConn,
+    pub phase: TransportPhase,
+    pub max_frame_bytes: u64,
+}
+
+pub fn WsTransport.connect(url: str, headers: [(str, str)], protocol: Option<str>, connect_timeout_ms: u64, max_frame_bytes: u64) -> WsTransport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { TransportError } {
+    let cfg = http.WsDialConfig {
+        allow_insecure: false,
+        allow_private_ips: false,
+        connect_timeout_ms,
+        client: http.WsClientConfig { max_frame_bytes },
+    }
+    let conn = try {
+        http.WsConn.connect(url, headers, protocol, cfg)?
+    } catch {
+        http.WsConnError.Protocol(_) => { fail TransportError { kind: TransportErrorKind.Protocol } }
+        http.WsConnError.Transport(_) => { fail TransportError { kind: TransportErrorKind.Io } }
+    }
+    WsTransport { conn, phase: TransportPhase.Open, max_frame_bytes }
+}
+
+fn deadline_ms(ms: u64) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() + ms * 1_000_000u64
+}
+
+pub fn WsTransport.send(mut t: WsTransport, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { TransportError } {
+    if !(t.phase is TransportPhase.Open) { fail TransportError { kind: TransportErrorKind.NotOpen } }
+    if data.len() > t.max_frame_bytes { fail TransportError { kind: TransportErrorKind.FrameTooLarge } }
+    let dl = deadline_ms(15_000u64)
+    try {
+        http.WsConn.send_binary(mut t.conn, data, dl)?
+    } catch {
+        http.WsConnError.Protocol(_) => {
+            t.phase = TransportPhase.Failed
+            fail TransportError { kind: TransportErrorKind.Protocol }
+        }
+        http.WsConnError.Transport(_) => {
+            t.phase = TransportPhase.Failed
+            fail TransportError { kind: TransportErrorKind.Io }
+        }
+    }
+}
+
+/// Poll one binary message; returns `.None` on timeout, fails on protocol/IO loss.
+pub fn WsTransport.recv(mut t: WsTransport, timeout_ms: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { TransportError } {
+    if !(t.phase is TransportPhase.Open) { fail TransportError { kind: TransportErrorKind.NotOpen } }
+    let dl = deadline_ms(timeout_ms)
+    let result: Option<Vec<u8>> = .None
+    let done = false
+    while !done {
+        let ev = try {
+            http.WsConn.next_event(mut t.conn, dl)?
+        } catch {
+            http.WsConnError.Protocol(_) => {
+                t.phase = TransportPhase.Failed
+                fail TransportError { kind: TransportErrorKind.Protocol }
+            }
+            http.WsConnError.Transport(_) => {
+                t.phase = TransportPhase.Failed
+                fail TransportError { kind: TransportErrorKind.Io }
+            }
+        }
+        match ev {
+            .None => { done = true }
+            .Some(http.WsEvent.Opened { protocol: _ }) => {}
+            .Some(http.WsEvent.Ping(_)) => {}
+            .Some(http.WsEvent.Pong(_)) => {}
+            .Some(http.WsEvent.Message(http.WsMessage.Binary(data))) => {
+                let copy: Vec<u8> = []
+                copy.push_bytes(data)
+                result = .Some(copy)
+                done = true
+            }
+            .Some(http.WsEvent.Message(http.WsMessage.Text(_))) => {}
+            .Some(http.WsEvent.Closed(closed)) => {
+                t.phase = TransportPhase.Closed
+                match closed {
+                    http.WsClosed.Clean(_) => { done = true }
+                    http.WsClosed.Abnormal => { fail TransportError { kind: TransportErrorKind.Io } }
+                }
+            }
+        }
+    }
+    result
+}
+
+pub fn WsTransport.close(move t: WsTransport, timeout_ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    http.WsConn.close(move t.conn, http.WsClose.normal(), timeout_ms)
+}
+
+pub fn WsTransport.abort(move t: WsTransport) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    http.WsConn.abort(move t.conn)
+}
