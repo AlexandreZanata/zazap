@@ -31,7 +31,7 @@ jobs:
           blood check
           blood test
           blood lint
-          blood build --release -o ./zazap
+          blood build --release zazap.main -o ./zazap
           ./zazap
 
       - uses: actions/upload-artifact@v7.0.2
@@ -63,7 +63,7 @@ jobs:
           blood check
           blood test
           blood lint
-          blood build --release -o .\zazap.exe
+          blood build --release zazap.main -o .\zazap.exe
           .\zazap.exe
 
       - uses: actions/upload-artifact@v7.0.2

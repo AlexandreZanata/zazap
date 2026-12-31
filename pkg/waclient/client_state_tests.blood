@@ -1,6 +1,6 @@
 /// Contract tests for the client lifecycle state machine.
 /// These cover the complete state x event Cartesian product and key invariants.
-namespace zazap
+namespace waclient
 
 priv fn is_ok_to(state: ClientState, event: ClientEvent, want: ClientState) -> bool {
     match step(state, event) {

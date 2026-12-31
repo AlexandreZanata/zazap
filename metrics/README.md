@@ -39,6 +39,12 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 - LOC: `git diff --numstat` / `git show --stat`.
 - If a source is unavailable, record `null` and explain in `notes` — do not estimate silently.
 
+## Milestone summary (from telemetry.jsonl)
+
+| Phase | Task | Model | Wall (s) | Tests | Lint | Tokens total | Cost USD (reported) |
+|---|---|---|---|---|---|---|---|
+| M1 | workspace split + WABinary codec + contracts | opencode-go/deepseek-v4.1-flash | 457 | 17/17 | 0 | 36943413 | 0.00 |
+
 ## Files
 
 - `bench/results/` — benchmark raw JSON (WhatSie baseline + future Zazap runs; see `docs/BENCHMARK.md`); separate from per-session telemetry.
