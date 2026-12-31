@@ -41,3 +41,13 @@ not fake success.
 4. Telemetry entry in `metrics/telemetry.jsonl`; raw benchmark JSON in `bench/results/` for performance work.
 5. Docs updated (README/ARCHITECTURE/RECON/BENCHMARK/CONTRACTS), beta version incremented per
    `docs/VERSIONING.md` when publishing.
+
+## Follow-up phases after M13 (local)
+
+1. **F1 — Contacts & blocklist:** contact profile CRUD, block/unblock, search.
+2. **F2 — Chat management & search:** pin/archive/mute/favorite, unread, clear/delete, message search.
+3. **F3 — Secret vault:** PBKDF2-HMAC-SHA256 + AES-256-GCM vault envelope and file helpers.
+4. **F4 — Diagnostics/update:** sanitized crash ring buffer, bug-report JSON, offline update manifest/version compare.
+5. **F5 — CLI settings/profiles:** `--profile`, `settings --file [--set]`, `report-bug`, `update-check`.
+
+All F1–F5 implemented and validated locally in beta `0.1.013-12-31-2026`; live account validation (#9) remains pending.

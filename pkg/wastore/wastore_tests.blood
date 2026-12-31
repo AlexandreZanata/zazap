@@ -33,7 +33,7 @@ priv fn sample_auth() -> AuthRecord {
     }
 }
 
-test "store opens with 0600 file, migrates to v8, and round-trips auth/prekeys/sessions/messages/outbox" {
+test "store opens with 0600 file, migrates to v9, and round-trips auth/prekeys/sessions/messages/outbox" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("zazap_store_")?
         defer std.r#test.TempDir.close(move td)?
@@ -133,7 +133,7 @@ test "store migrates legacy v1 schema and rejects newer/corrupt databases" {
         assert setup_ok
         let mut_v1 = Store.open(v1_path)?
         defer Store.close(move mut_v1)
-        assert Store.schema_version(mut mut_v1)? == 8u32
+        assert Store.schema_version(mut mut_v1)? == 9u32
         Store.save_auth(mut mut_v1, sample_auth())?
         assert Store.load_auth(mut mut_v1)? is .Some(_)
 
@@ -166,7 +166,7 @@ test "M7 store CRUD: groups/members, sender keys, app state, chats and history s
         let path = std.path.join(td.path(), "m7.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 8u32
+        assert Store.schema_version(mut store)? == 9u32
         Store.upsert_group(mut store, GroupRecord {
             jid: "120363000000000001@g.us",
             subject: "Grupo Teste",
@@ -252,7 +252,7 @@ test "M8 store media records: CRUD, status updates, list ordering and wipe" {
         let path = std.path.join(td.path(), "m8.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 8u32
+        assert Store.schema_version(mut store)? == 9u32
         let rec = MediaRecord {
             id: "abc123", chat: "chat1", kind: "image", mime: "image/jpeg", filename: "foto.jpg",
             caption: "oi", file_size: 100u64, encrypted_size: 138u64,
@@ -307,7 +307,7 @@ test "M9 store social tables: statuses/views, channels/updates/reactions, commun
         let path = std.path.join(td.path(), "m9.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 8u32
+        assert Store.schema_version(mut store)? == 9u32
         let st = StatusPost {
             id: "status_1", owner_jid: "alice@s.whatsapp.net", kind: "text", text: "oi", media_id: "",
             created_at: 100i64, expires_at: 200i64, audience: "contacts", muted: false, kept: false, deleted: false,
@@ -371,7 +371,7 @@ test "M10 store calls/events/participants CRUD and wipe" {
         let path = std.path.join(td.path(), "m10.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 8u32
+        assert Store.schema_version(mut store)? == 9u32
         let call = CallRecord {
             id: "call_1", chat_jid: "bob@s.whatsapp.net", kind: "voice", direction: "outgoing",
             phase: "dialing", initiator_jid: "alice@s.whatsapp.net", started_at: 100i64,
@@ -411,7 +411,7 @@ test "M11 store business tables CRUD and wipe" {
         let path = std.path.join(td.path(), "m11.db")
         let store = Store.open(path)?
         defer Store.close(move store)
-        assert Store.schema_version(mut store)? == 8u32
+        assert Store.schema_version(mut store)? == 9u32
         let biz = "biz@s.whatsapp.net"
         Store.upsert_business_profile(mut store, BusinessProfileRecord {
             business_jid: biz.clone(), name: "Loja", description: "d", category: "Roupas", address: "Rua 1",

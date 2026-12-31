@@ -9,5 +9,6 @@ Package {
         Dep { name: "waproto", source: .Path { path: "../../pkg/waproto" } }
         Dep { name: "wacall", source: .Path { path: "../../pkg/wacall" } }
         Dep { name: "wabiz", source: .Path { path: "../../pkg/wabiz" } }
+        Dep { name: "wadesk", source: .Path { path: "../../pkg/wadesk" } }
     ]
 }

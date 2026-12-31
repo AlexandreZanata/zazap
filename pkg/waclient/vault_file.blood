@@ -1,0 +1,45 @@
+/// Encrypted secret vault file helpers (PBKDF2+AES-GCM via wasecure).
+namespace waclient
+
+fn vault_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn vault_err_io(_e: std.sys.IoError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn vault_err_secure(e: wasecure.SecureError) -> ClientError {
+    let kind = match e.kind {
+        wasecure.SecureErrorKind.InvalidMagic => ClientErrorKind.Crypto,
+        wasecure.SecureErrorKind.InvalidFormat => ClientErrorKind.Crypto,
+        wasecure.SecureErrorKind.WeakPassphrase => ClientErrorKind.InvalidInput,
+        wasecure.SecureErrorKind.InvalidPassphrase => ClientErrorKind.Crypto,
+        wasecure.SecureErrorKind.Empty => ClientErrorKind.InvalidInput,
+        wasecure.SecureErrorKind.TooLarge => ClientErrorKind.InvalidInput,
+        wasecure.SecureErrorKind.InvalidIterations => ClientErrorKind.InvalidInput,
+    }
+    ClientError { kind }
+}
+
+/// Encrypt and persist a secret blob; caller supplies deterministic salt/nonce/iterations.
+pub fn save_secret_vault(path: str, passphrase: str, plaintext: [u8], salt: [u8; 16], nonce: [u8; 12], iterations: u32) needs { std.sys.Fs } fails { ClientError } {
+    if path.is_empty() || path.len() > 1024u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let blob = try { wasecure.vault_seal(plaintext, passphrase, salt, nonce, iterations)? } catch { e => fail vault_err_secure(e) }
+    if std.path.parent_view(path) is .Some(pv) {
+        let parent = pv.to_owned()
+        if parent.len() > 0u64 && parent != "." && parent != "/" {
+            try { std.sys.Fs.make_dir_all(parent)? } catch { e => fail vault_err_io(e) }
+        }
+    }
+    try { std.sys.Fs.write(path, blob)? } catch { e => fail vault_err_io(e) }
+}
+
+/// Load and decrypt a secret vault file; wrong passphrase/tamper fails closed.
+pub fn load_secret_vault(path: str, passphrase: str) -> Vec<u8> needs { std.sys.Fs } fails { ClientError } {
+    if path.is_empty() || path.len() > 1024u64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let exists = try { std.sys.Fs.exists(path)? } catch { e => fail vault_err_io(e) }
+    if !exists { fail ClientError { kind: ClientErrorKind.NotFound } }
+    let blob = try { std.sys.Fs.read(path)? } catch { e => fail vault_err_io(e) }
+    try { wasecure.vault_open(blob, passphrase)? } catch { e => fail vault_err_secure(e) }
+}

@@ -78,15 +78,15 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CHAT-01 | Chat list with recent activity ordering | Yes | M6 | verify — UI demo local (9 contacts, virtualized list); protocol mailbox pending M6 |
 | CHAT-02 | Open 1:1 chat and group chat | Yes | M6/M7 | verify — UI demo local conversation switching; integrated chat pending M6/M7 |
 | CHAT-03 | Start new chat (new-chat dialog/search) | Yes | M6 | todo |
-| CHAT-04 | Pin chats | Yes | M7 | verify — app-state pin action persisted; chat UI wiring pending |
-| CHAT-05 | Archive/unarchive chats; archived section | Yes | M7 | verify — app-state archive action persisted; archived UI pending |
+| CHAT-04 | Pin chats | Yes | M7 | verify — app-state pin action + local chat_settings pin persisted (F2); UI wiring pending |
+| CHAT-05 | Archive/unarchive chats; archived section | Yes | M7 | verify — app-state archive + local chat_settings archive persisted (F2); UI pending |
 | CHAT-06 | Archive stays archived on new messages (behavior) | Yes | M7 | todo |
-| CHAT-07 | Mute/unmute chat (duration, always) | Yes | M7 | verify — app-state mute action persisted; duration/UI pending |
+| CHAT-07 | Mute/unmute chat (duration, always) | Yes | M7 | verify — app-state mute + local chat_settings mute persisted (F2); duration/UI pending |
 | CHAT-08 | Mark chat read/unread | Yes | M6 | todo |
-| CHAT-09 | Delete chat | Yes | M7 | todo |
-| CHAT-10 | Clear chat (keep chat) | Yes | M7 | todo |
-| CHAT-11 | Global search (chats, contacts, messages) | Yes | M7 | todo |
-| CHAT-12 | Search within chat; jump to message | Yes | M7 | todo |
+| CHAT-09 | Delete chat | Yes | M7 | verify — local delete chat removes messages/settings/chat row (F2) |
+| CHAT-10 | Clear chat (keep chat) | Yes | M7 | verify — local clear_chat deletes messages and returns count (F2) |
+| CHAT-11 | Global search (chats, contacts, messages) | Yes | M7 | verify — local contact + message search (F1/F2); UI search pending |
+| CHAT-12 | Search within chat; jump to message | Yes | M7 | verify — local chat-filtered message search returns hits; jump UI pending |
 | CHAT-13 | Chat list filters (All/Unread/Favorites/Groups/Communities as available) | Rollout | M7 | verify — UI demo local (Todas/Não lidas/Favoritas/Grupos); communities pending |
 | CHAT-14 | Custom Lists/Folders | No (Android/iPhone only) | N/A | n/a |
 | CHAT-15 | Chat drafts | Yes | M6 | todo |
@@ -260,12 +260,12 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| CONTACT-01 | Contact list sync/display | Yes | M6 | todo |
-| CONTACT-02 | Add/save contact | Verify | M7 | verify |
+| CONTACT-01 | Contact list sync/display | Yes | M6 | verify — local contact CRUD/list/search (F1); live sync pending #9 |
+| CONTACT-02 | Add/save contact | Verify | M7 | verify — local save/validation + blocked preservation implemented (F1) |
 | CONTACT-03 | Contact info panel (about, phone, media, links, docs) | Yes | M7 | todo |
 | CONTACT-04 | View profile photo / about / phone number | Yes | M7 | todo |
 | CONTACT-05 | Edit own profile (name, about, photo) | Verify | M12 | verify |
-| CONTACT-06 | Blocked contacts list | Yes | M7 | todo |
+| CONTACT-06 | Blocked contacts list | Yes | M7 | verify — local block/unblock/list/blocked flag persistence (F1) |
 | CONTACT-07 | Business profile view (category, hours, address, website) | Yes | M11 | verify — local profile fields/away/verified + WABinary node; UI panel pending |
 | CONTACT-08 | Favorite contacts / stars | Verify (mobile Lists) | M7 | verify |
 | CONTACT-09 | Contact QR/share contact | Verify | M8 | verify |
@@ -304,7 +304,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | SETTINGS-11 | Screen lock (WhatsApp Web) | Verify/rollout | M12 | verify |
 | SETTINGS-12 | Storage/cache manager, clear cache | Yes/verify | M12 | todo |
 | SETTINGS-13 | Advanced privacy (IP protection/block unknown accounts?) | Verify | M12 | verify |
-| SETTINGS-14 | Proxy settings | WhatSie/browser | M12 | verify — local direct/http/socks5 validation + redacted URL; transport proxy wiring pending |
+| SETTINGS-14 | Proxy settings | WhatSie/browser | M12 | verify — local validation/redaction + `settings --set proxy=...` + vault file for credentials (F3/F5); transport proxy wiring pending |
 | SETTINGS-15 | Chat history sync/settings | Yes (limited Web) | M12 | verify |
 | SETTINGS-16 | Keep messages/kept folder settings | Yes | M7 | todo |
 | SETTINGS-17 | Autostart/minimize-to-tray | WhatSie WS-05 | M12 | verify — local settings + autostart file writer/remover; native tray wiring pending |
@@ -341,7 +341,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | NET-06 | Reconnect/backoff/offline handling | Yes | M5 | todo |
 | NET-07 | Typing/chatstate/presence markers | Yes | M6 | todo |
 | NET-08 | Receipts (delivered/read/played) and retry receipts | Yes | M4/M6 | todo |
-| NET-09 | Message history/DB encryption at rest | Client concern | M13 | todo — relies on 0600 file permissions; at-rest encryption pending |
+| NET-09 | Message history/DB encryption at rest | Client concern | M13 | verify — encrypted secret vault file (F3) for credentials; SQLite history at-rest encryption still pending |
 | NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | todo |
 | NET-11 | Media upload/download/CDN endpoints | Yes | M8 | verify — local mock CDN upload/download manager + descriptors; live endpoints pending #9 |
 | NET-12 | Call signaling and WebRTC transport | Yes | M10 | verify — local WABinary signaling nodes/SDP/call keys; live WebRTC transport pending #9 |
@@ -368,12 +368,12 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |
 | UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — UI demo local keyboard navigation, focus/labels and Scene a11y tree; full desktop audit pending M12 |
 | UX-14 | RTL and localization | WhatsApp Web | M12 | todo |
-| UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe `diagnose` report implemented + secret-hygiene tests; crash log capture pending |
+| UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe diagnose + sanitized crash ring buffer/bug-report JSON (F4); OS crash capture pending |
 | UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | verify — local profile dirs + OS file lock contention tested; CLI `--profile` wiring pending |
 | UX-17 | Autostart/start minimized | WhatSie WS-05 | M12 | verify — local autostart .desktop writer/remover + start_minimized setting; OS registration wiring pending |
 | UX-18 | Link routing (`whatsapp:`, wa.me) | WhatSie WS-16 | M12 | verify — local deep-link parser for wa.me/send/group/channel; OS handler registration pending |
 | UX-19 | Offline/reconnecting UI | WhatsApp Web | M12 | todo |
-| UX-20 | Update check / release channel | Native | M13 | verify — manual update/rollback/checksum checklist + asset verifier implemented; in-app update check pending |
+| UX-20 | Update check / release channel | Native | M13 | verify — offline update manifest compare + `update-check` CLI + checklist/asset verifier (F4/F5); network fetch pending |
 
 ## 4. Known WhatsApp Web limitations / not on linked devices
 

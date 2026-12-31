@@ -1,7 +1,7 @@
 /// Zazap CLI (beta 0.1): version, local mock pairing/login, status and logout.
 namespace zazap
 
-pub const VERSION: str = "0.1.012-12-31-2026"
+pub const VERSION: str = "0.1.013-12-31-2026"
 
 priv fn say(text: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -42,6 +42,10 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  bench-call --dir PATH [--iterations N]  run deterministic call lifecycle/media benchmark")
     let _ = say("  bench-business --dir PATH [--iterations N]  run deterministic business catalog/order benchmark")
     let _ = say("  diagnose                print privacy-safe diagnostics JSON (no content/secrets)")
+    let _ = say("  report-bug [--crash-log PATH]  print privacy-safe bug report JSON")
+    let _ = say("  update-check --manifest PATH  compare version with a local signed-release manifest (no network)")
+    let _ = say("  settings --file PATH [--set KEY=VALUE]  show or update desktop settings prefs")
+    let _ = say("  --profile NAME          use isolated profile DB under the user config dir")
     let _ = say("  status                  show persisted link status")
     let _ = say("  logout                  wipe persisted credentials and sessions")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
@@ -448,6 +452,78 @@ priv fn cmd_diagnose(db_path: str) -> u8 needs { std.sys.Clock, std.sys.Env, std
     0u8
 }
 
+priv fn resolve_profile_db(profile: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let base = match std.sys.config_dir() {
+        .Some(dir) => "${dir}/zazap",
+        .None => ".zazap",
+    }
+    let dir = try { waclient.ensure_profile_dir(base, profile)? } catch { waclient.ClientError { .. } => return .None }
+    .Some(std.path.join(dir, "zazap.db"))
+}
+
+priv fn cmd_settings(file_path: str, set_arg: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if file_path.is_empty() {
+        let _ = say("settings: --file PATH is required")
+        return 2u8
+    }
+    if set_arg.is_empty() {
+        let s = waclient.load_desktop_settings(file_path)
+        let _ = say("settings: ${waclient.format_desktop_summary(s)}")
+        return 0u8
+    }
+    let eq = std.text.find(set_arg, "=") ?? std.u64.MAX
+    if eq == std.u64.MAX || eq == 0u64 {
+        let _ = say("settings: --set expects KEY=VALUE")
+        return 2u8
+    }
+    let key = set_arg[0..eq]
+    let value = set_arg[eq + 1u64..set_arg.len()]
+    let updated = try {
+        waclient.update_desktop_setting(file_path, key, value)?
+    } catch {
+        e => {
+            let _ = say("settings: failed (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    let _ = say("settings: updated ${key} (${waclient.format_desktop_summary(updated)})")
+    0u8
+}
+
+priv fn cmd_report_bug(db_path: str, crash_log_path: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let platform = std.sys.Env.var("OS") ?? "linux"
+    let report = try {
+        waclient.bug_report(db_path, platform, VERSION, now_s(), crash_log_path)?
+    } catch {
+        e => {
+            let _ = say("report-bug: failed (${client_error_name(e.kind)})")
+            return 1u8
+        }
+    }
+    let _ = say(report)
+    0u8
+}
+
+priv fn cmd_update_check(manifest_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if manifest_path.is_empty() {
+        let _ = say("update-check: --manifest PATH is required")
+        return 2u8
+    }
+    let manifest = match waclient.load_update_manifest(manifest_path) {
+        .Some(m) => m,
+        .None => {
+            let _ = say("update-check: invalid or missing manifest")
+            return 1u8
+        }
+    }
+    if wadesk.update_available(VERSION, manifest.version) {
+        let _ = say("update-check: available version=${manifest.version} channel=${manifest.channel} url=${manifest.url} sha256=${manifest.sha256}")
+    } else {
+        let _ = say("update-check: up-to-date version=${VERSION} (manifest ${manifest.version})")
+    }
+    0u8
+}
+
 priv fn cmd_status(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let status = try {
         waclient.link_status(db_path)?
@@ -486,6 +562,12 @@ priv fn cmd_logout(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     let db_path = default_db_path()
+    let explicit_db = false
+    let profile = ""
+    let file_path = ""
+    let set_arg = ""
+    let crash_log_path = ""
+    let manifest_path = ""
     let cmd = ""
     let mock = false
     let code_mode = false
@@ -501,6 +583,32 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         let a = args[i]
         if a == "--db" && i + 1u64 < args.len() {
             db_path = args[i + 1u64].clone()
+            explicit_db = true
+            i += 2u64
+            continue
+        }
+        if a == "--profile" && i + 1u64 < args.len() {
+            profile = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--file" && i + 1u64 < args.len() {
+            file_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--set" && i + 1u64 < args.len() {
+            set_arg = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--crash-log" && i + 1u64 < args.len() {
+            crash_log_path = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
+        if a == "--manifest" && i + 1u64 < args.len() {
+            manifest_path = args[i + 1u64].clone()
             i += 2u64
             continue
         }
@@ -541,8 +649,17 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         print_help()
         return 0u8
     }
+    if !profile.is_empty() && !explicit_db && cmd != "version" && cmd != "" {
+        db_path = match resolve_profile_db(profile) {
+            .Some(p) => p,
+            .None => {
+                let _ = say("profile: invalid name or directory error")
+                return 2u8
+            }
+        }
+    }
     if cmd == "" || cmd == "version" {
-        let _ = say("zazap ${VERSION} (beta 0.1; M13: hardening + release)")
+        let _ = say("zazap ${VERSION} (beta 0.1; follow-up phases F1-F5)")
         return 0u8
     }
     if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
@@ -555,6 +672,9 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     if cmd == "bench-call" { return cmd_bench_call(bench_dir, iterations) }
     if cmd == "bench-business" { return cmd_bench_business(bench_dir, iterations) }
     if cmd == "diagnose" { return cmd_diagnose(db_path) }
+    if cmd == "report-bug" { return cmd_report_bug(db_path, crash_log_path) }
+    if cmd == "update-check" { return cmd_update_check(manifest_path) }
+    if cmd == "settings" { return cmd_settings(file_path, set_arg) }
     if cmd == "status" { return cmd_status(db_path) }
     if cmd == "logout" { return cmd_logout(db_path) }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")

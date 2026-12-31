@@ -1,0 +1,234 @@
+/// Follow-up phases F1/F2: contact sync/blocklist and chat management/search.
+namespace waclient
+
+pub struct ContactSpec {
+    pub jid: str,
+    pub push_name: str,
+    pub about: str,
+    pub phone: str,
+    pub profile_photo_id: str,
+    pub business_jid: str,
+    pub timestamp: i64,
+}
+
+pub struct MessageHit {
+    pub chat_jid: str,
+    pub sender: str,
+    pub timestamp: i64,
+    pub kind: str,
+    pub text: str,
+    pub wire_id: str,
+}
+
+fn cc_err_store(_e: wastore.StoreError) -> ClientError {
+    ClientError { kind: ClientErrorKind.Store }
+}
+
+fn cc_open(path: str) -> wastore.Store needs { std.sys.Fs } fails { ClientError } {
+    try { wastore.Store.open(path)? } catch { e => fail cc_err_store(e) }
+}
+
+fn cc_valid_jid(jid: str) -> bool {
+    !jid.is_empty() && jid.len() <= 128u64 && jid.contains("@")
+}
+
+fn cc_valid_phone(phone: str) -> bool {
+    if phone.len() > 32u64 { return false }
+    for b in std.bytes.of_str(phone) {
+        let ok = (b >= 48u8 && b <= 57u8) || b == 43u8 || b == 32u8 || b == 45u8
+        if !ok { return false }
+    }
+    true
+}
+
+fn cc_contact_clone(c: wastore.ContactRecord) -> wastore.ContactRecord {
+    wastore.ContactRecord {
+        jid: "${c.jid}", push_name: "${c.push_name}", about: "${c.about}", phone: "${c.phone}",
+        profile_photo_id: "${c.profile_photo_id}", business_jid: "${c.business_jid}", blocked: c.blocked, updated_at: c.updated_at,
+    }
+}
+
+/// Upsert a validated contact; preserves existing blocked flag across profile updates.
+pub fn save_contact(db_path: str, spec: ContactSpec) -> wastore.ContactRecord needs { std.sys.Fs } fails { ClientError } {
+    if !cc_valid_jid(spec.jid) || spec.push_name.len() == 0u64 || spec.push_name.len() > 128u64
+        || spec.about.len() > 256u64 || !cc_valid_phone(spec.phone) || spec.profile_photo_id.len() > 128u64
+        || spec.timestamp < 0i64 {
+        fail ClientError { kind: ClientErrorKind.InvalidInput }
+    }
+    if !spec.business_jid.is_empty() && !cc_valid_jid(spec.business_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let mut_blocked = false
+    match (try { wastore.Store.load_contact(mut store, spec.jid)? } catch { e => fail cc_err_store(e) }) {
+        .Some(old) => { mut_blocked = old.blocked }
+        .None => {}
+    }
+    let rec = wastore.ContactRecord {
+        jid: "${spec.jid}", push_name: "${spec.push_name}", about: "${spec.about}", phone: "${spec.phone}",
+        profile_photo_id: "${spec.profile_photo_id}", business_jid: "${spec.business_jid}", blocked: mut_blocked, updated_at: spec.timestamp,
+    }
+    try { wastore.Store.upsert_contact(mut store, rec)? } catch { e => fail cc_err_store(e) }
+    rec
+}
+
+pub fn load_contact(db_path: str, jid: str) -> Option<wastore.ContactRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.load_contact(mut store, jid)? } catch { e => fail cc_err_store(e) }
+}
+
+pub fn list_contacts(db_path: str, only_unblocked: bool) -> Vec<wastore.ContactRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let all = try { wastore.Store.list_contacts(mut store)? } catch { e => fail cc_err_store(e) }
+    let out: Vec<wastore.ContactRecord> = []
+    for i in 0..all.len() {
+        if !only_unblocked || !all[i].blocked { out.push(cc_contact_clone(all[i])) }
+    }
+    out
+}
+
+pub fn block_contact(db_path: str, jid: str, timestamp: i64) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let changed = try { wastore.Store.set_contact_blocked(mut store, jid, true, timestamp)? } catch { e => fail cc_err_store(e) }
+    if !changed { fail ClientError { kind: ClientErrorKind.NotFound } }
+    true
+}
+
+pub fn unblock_contact(db_path: str, jid: str, timestamp: i64) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let changed = try { wastore.Store.set_contact_blocked(mut store, jid, false, timestamp)? } catch { e => fail cc_err_store(e) }
+    if !changed { fail ClientError { kind: ClientErrorKind.NotFound } }
+    true
+}
+
+pub fn is_contact_blocked(db_path: str, jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    match load_contact(db_path, jid)? {
+        .Some(c) => c.blocked,
+        .None => false,
+    }
+}
+
+pub fn delete_contact(db_path: str, jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.delete_contact(mut store, jid)? } catch { e => fail cc_err_store(e) }
+}
+
+/// Case-insensitive substring search across push name/about/phone.
+pub fn search_contacts(db_path: str, query: str) -> Vec<wastore.ContactRecord> needs { std.sys.Fs } fails { ClientError } {
+    if query.len() == 0u64 || query.len() > 128u64 { return [] }
+    let q = std.text.lower(query)
+    let all = list_contacts(db_path, false)?
+    let out: Vec<wastore.ContactRecord> = []
+    for i in 0..all.len() {
+        let c = all[i]
+        if std.text.lower(c.push_name).contains(q) || std.text.lower(c.about).contains(q) || std.text.lower(c.phone).contains(q) {
+            out.push(cc_contact_clone(c))
+            if out.len() >= 50u64 { break }
+        }
+    }
+    out
+}
+
+fn cc_chat_load(mut store: wastore.Store, chat_jid: str) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    match (try { wastore.Store.load_chat_settings(mut store, chat_jid)? } catch { e => fail cc_err_store(e) }) {
+        .Some(c) => c,
+        .None => wastore.ChatSettingsRecord { chat_jid: chat_jid.clone(), pinned: false, archived: false, muted: false, favorite: false, updated_at: 0i64 },
+    }
+}
+
+fn cc_chat_update(db_path: str, chat_jid: str, which: str, value: bool, timestamp: i64) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    if !cc_valid_jid(chat_jid) || timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let old = cc_chat_load(mut store, chat_jid)?
+    let rec = wastore.ChatSettingsRecord {
+        chat_jid: old.chat_jid, pinned: if which == "pin" { value } else { old.pinned },
+        archived: if which == "archive" { value } else { old.archived },
+        muted: if which == "mute" { value } else { old.muted },
+        favorite: if which == "favorite" { value } else { old.favorite }, updated_at: timestamp,
+    }
+    try { wastore.Store.upsert_chat_settings(mut store, rec)? } catch { e => fail cc_err_store(e) }
+    rec
+}
+
+pub fn get_chat_settings(db_path: str, chat_jid: str) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    if !cc_valid_jid(chat_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    cc_chat_load(mut store, chat_jid)?
+}
+
+pub fn pin_chat(db_path: str, chat_jid: str, pinned: bool, timestamp: i64) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    cc_chat_update(db_path, chat_jid, "pin", pinned, timestamp)?
+}
+pub fn archive_chat(db_path: str, chat_jid: str, archived: bool, timestamp: i64) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    cc_chat_update(db_path, chat_jid, "archive", archived, timestamp)?
+}
+pub fn mute_chat(db_path: str, chat_jid: str, muted: bool, timestamp: i64) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    cc_chat_update(db_path, chat_jid, "mute", muted, timestamp)?
+}
+pub fn favorite_chat(db_path: str, chat_jid: str, favorite: bool, timestamp: i64) -> wastore.ChatSettingsRecord needs { std.sys.Fs } fails { ClientError } {
+    cc_chat_update(db_path, chat_jid, "favorite", favorite, timestamp)?
+}
+
+pub fn list_chat_settings(db_path: str) -> Vec<wastore.ChatSettingsRecord> needs { std.sys.Fs } fails { ClientError } {
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.list_chat_settings(mut store)? } catch { e => fail cc_err_store(e) }
+}
+
+pub fn set_chat_unread(db_path: str, chat_jid: str, unread: u32, timestamp: i64) -> bool needs { std.sys.Fs } fails { ClientError } {
+    if !cc_valid_jid(chat_jid) || unread > 9999u32 || timestamp < 0i64 { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.set_chat_unread(mut store, chat_jid, unread, timestamp)? } catch { e => fail cc_err_store(e) }
+    true
+}
+
+pub fn clear_chat(db_path: str, chat_jid: str) -> u64 needs { std.sys.Fs } fails { ClientError } {
+    if !cc_valid_jid(chat_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.delete_messages(mut store, chat_jid)? } catch { e => fail cc_err_store(e) }
+}
+
+pub fn delete_chat(db_path: str, chat_jid: str) -> bool needs { std.sys.Fs } fails { ClientError } {
+    if !cc_valid_jid(chat_jid) { fail ClientError { kind: ClientErrorKind.InvalidInput } }
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    try { wastore.Store.delete_chat(mut store, chat_jid)? } catch { e => fail cc_err_store(e) }
+}
+
+/// Case-insensitive message search globally or within one chat, bounded to 100 hits.
+pub fn search_messages(db_path: str, query: str, chat_filter: str) -> Vec<MessageHit> needs { std.sys.Fs } fails { ClientError } {
+    if query.len() == 0u64 || query.len() > 128u64 { return [] }
+    let q = std.text.lower(query)
+    let store = cc_open(db_path)?
+    defer wastore.Store.close(move store)
+    let msgs = try { wastore.Store.list_all_messages(mut store)? } catch { e => fail cc_err_store(e) }
+    let out: Vec<MessageHit> = []
+    for i in 0..msgs.len() {
+        let m = msgs[i]
+        if !chat_filter.is_empty() && m.chat != chat_filter { continue }
+        let text_opt: Option<str> = .None
+        try {
+            text_opt = .Some(std.bytes.to_str(m.body)?)
+        } catch {
+            std.Malformed { .. } => { text_opt = .None }
+        }
+        match text_opt {
+            .Some(text) => {
+                if std.text.lower(text).contains(q) {
+                    out.push(MessageHit { chat_jid: "${m.chat}", sender: "${m.sender}", timestamp: m.timestamp, kind: "${m.kind}", text, wire_id: "${m.wire_id}" })
+                    if out.len() >= 100u64 { break }
+                }
+            }
+            .None => {}
+        }
+    }
+    out
+}

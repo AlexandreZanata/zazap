@@ -735,3 +735,171 @@ pub fn deep_link_kind_label(k: DeepLinkKind) -> str {
         DeepLinkKind.ChannelInvite => "channel-invite",
     }
 }
+
+// ---------------------------------------------------------------------------
+// F4: crash log sanitization/ring buffer and update manifest comparison
+// ---------------------------------------------------------------------------
+
+@derive(Eq, Show)
+pub struct CrashRecord {
+    pub app_version: str,
+    pub platform: str,
+    pub component: str,
+    pub error_kind: str,
+    pub timestamp: i64,
+}
+
+pub struct UpdateManifest {
+    pub channel: str,
+    pub version: str,
+    pub url: str,
+    pub sha256: str,
+    pub notes: str,
+}
+
+fn desk_safe_token(v: str, max_len: u64, allow_dot_dash: bool) -> bool {
+    if v.len() == 0u64 || v.len() > max_len { return false }
+    for b in std.bytes.of_str(v) {
+        let alnum = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 46u8 || b == 45u8
+        let extra = allow_dot_dash && (b == 47u8 || b == 58u8)
+        if !(alnum || extra) { return false }
+    }
+    true
+}
+
+pub fn validate_crash_record(r: CrashRecord) -> bool {
+    if !desk_safe_token(r.app_version, 64u64, true) { return false }
+    if !desk_safe_token(r.platform, 32u64, false) { return false }
+    if !desk_safe_token(r.component, 64u64, true) { return false }
+    if !desk_safe_token(r.error_kind, 64u64, false) { return false }
+    r.timestamp >= 0i64
+}
+
+pub fn format_crash_record(r: CrashRecord) -> str fails { DeskError } {
+    if !validate_crash_record(r) { fail DeskError { kind: DeskErrorKind.InvalidSettings } }
+    "version=${r.app_version} platform=${r.platform} component=${r.component} error=${r.error_kind} timestamp=${r.timestamp}"
+}
+
+/// Append a validated crash record keeping the newest `max_entries` (1..64).
+pub fn crash_log_add(records: Vec<CrashRecord>, rec: CrashRecord, max_entries: u32) -> Vec<CrashRecord> fails { DeskError } {
+    if !validate_crash_record(rec) || max_entries < 1u32 || max_entries > 64u32 {
+        fail DeskError { kind: DeskErrorKind.InvalidSettings }
+    }
+    let out: Vec<CrashRecord> = []
+    let start = if records.len() >= max_entries.to_u64() { records.len() - max_entries.to_u64() + 1u64 } else { 0u64 }
+    for i in start..records.len() {
+        out.push(CrashRecord {
+            app_version: records[i].app_version.clone(), platform: records[i].platform.clone(),
+            component: records[i].component.clone(), error_kind: records[i].error_kind.clone(),
+            timestamp: records[i].timestamp,
+        })
+    }
+    out.push(CrashRecord {
+        app_version: "${rec.app_version}", platform: "${rec.platform}", component: "${rec.component}",
+        error_kind: "${rec.error_kind}", timestamp: rec.timestamp,
+    })
+    out
+}
+
+pub fn crash_log_encode(records: Vec<CrashRecord>) -> str fails { DeskError } {
+    let lines: Vec<str> = []
+    for i in 0..records.len() {
+        let r = records[i]
+        if !validate_crash_record(r) { fail DeskError { kind: DeskErrorKind.InvalidSettings } }
+        lines.push("${r.app_version}|${r.platform}|${r.component}|${r.error_kind}|${r.timestamp}")
+    }
+    std.text.join(lines, "\n")
+}
+
+fn parse_i64_strict(s: str) -> Option<i64> {
+    let out: Option<i64> = .None
+    try {
+        out = .Some(std.num.parse_i64(s)?)
+    } catch {
+        std.Malformed { .. } => { out = .None }
+        std.Overflow { .. } => { out = .None }
+    }
+    out
+}
+
+pub fn crash_log_decode(text: str) -> Vec<CrashRecord> {
+    let out: Vec<CrashRecord> = []
+    if text.len() == 0u64 || text.len() > 65_536u64 { return out }
+    let lines = std.text.split(text, "\n")
+    for i in 0..lines.len() {
+        if out.len() >= 64u64 { break }
+        let parts = std.text.split(lines[i], "|")
+        if parts.len() != 5u64 { continue }
+        let ts = match parse_i64_strict(parts[4]) { .Some(v) => v, .None => continue }
+        let rec = CrashRecord { app_version: parts[0].clone(), platform: parts[1].clone(), component: parts[2].clone(), error_kind: parts[3].clone(), timestamp: ts }
+        if validate_crash_record(rec) { out.push(rec) }
+    }
+    out
+}
+
+/// Compare dotted/hyphenated numeric versions (e.g. 0.1.012-12-31-2026); returns -1/0/1.
+pub fn compare_versions(a: str, b: str) -> i32 {
+    let pa = std.text.split(a, ".");
+    let pb = std.text.split(b, ".")
+    let n = if pa.len() > pb.len() { pa.len() } else { pb.len() }
+    for i in 0..n {
+        let sa = if i < pa.len() { pa[i].clone() } else { "0" }
+        let sb = if i < pb.len() { pb[i].clone() } else { "0" }
+        let na = try { std.num.parse_u64(sa)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+        let nb = try { std.num.parse_u64(sb)? } catch { std.Malformed { .. } => std.u64.MAX, std.Overflow { .. } => std.u64.MAX }
+        if na < std.u64.MAX && nb < std.u64.MAX {
+            if na < nb { return -1i32 }
+            if na > nb { return 1i32 }
+        } else {
+            if sa < sb { return -1i32 }
+            if sa > sb { return 1i32 }
+        }
+    }
+    0i32
+}
+
+pub fn update_available(current: str, available: str) -> bool {
+    compare_versions(available, current) > 0i32
+}
+
+fn valid_update_channel(c: str) -> bool {
+    c == "stable" || c == "beta" || c == "nightly"
+}
+
+fn valid_sha256_hex(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for b in std.bytes.of_str(s) {
+        let ok = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn parse_update_manifest(text: str) -> Option<UpdateManifest> {
+    if text.len() == 0u64 || text.len() > 4096u64 { return .None }
+    let channel = ""
+    let version = ""
+    let url = ""
+    let sha256 = ""
+    let notes = ""
+    let lines = std.text.split(text, "\n")
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let eq = std.text.find(line, "=") ?? std.u64.MAX
+        if eq == std.u64.MAX { continue }
+        let key = line[0..eq]
+        let val = line[eq + 1u64..line.len()]
+        if key == "channel" { channel = val.clone() }
+        else if key == "version" { version = val.clone() }
+        else if key == "url" { url = val.clone() }
+        else if key == "sha256" { sha256 = val.clone() }
+        else if key == "notes" { notes = val.clone() }
+    }
+    if !valid_update_channel(channel) || !desk_safe_token(version, 64u64, true) { return .None }
+    if !(url.starts_with("https://") && url.len() <= 512u64) { return .None }
+    if !valid_sha256_hex(sha256) || notes.len() > 512u64 { return .None }
+    for b in std.bytes.of_str(url) { if b < 32u8 || b == 127u8 { return .None } }
+    for b in std.bytes.of_str(notes) { if b < 32u8 && b != 9u8 { return .None } }
+    .Some(UpdateManifest { channel, version, url, sha256, notes })
+}

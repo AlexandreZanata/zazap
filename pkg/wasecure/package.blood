@@ -1,0 +1,8 @@
+/// Pure encrypted secret vault (PBKDF2-HMAC-SHA256 + AES-256-GCM) for local secrets such as
+/// proxy credentials, without ambient randomness or filesystem capabilities.
+Package {
+    name: "wasecure"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}
