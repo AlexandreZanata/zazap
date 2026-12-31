@@ -110,7 +110,7 @@ test "credentials, QR URL and pair code are deterministic and verified" {
     assert pair_code(seed_b(), "REF1") != code
 }
 
-priv fn verify_persisted_db(db: str) fails { ClientError } needs { std.sys.Fs } {
+priv fn verify_persisted_db(db: str) needs { std.sys.Fs } fails { ClientError } {
     let store = try {
         wastore.Store.open(db)?
     } catch {
