@@ -1,0 +1,717 @@
+/// Pure image decoding for media thumbnails and the document preview: PNG and JPEG
+/// (baseline and progressive, the form WhatsApp uses for photos). Every read is bounds checked
+/// and malformed input returns a `RasterError`, never a panic.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum RasterErrorKind {
+    /// Not a format this decoder knows, or a variant it does not implement.
+    Unsupported,
+    /// The bytes contradict their own format.
+    Malformed,
+    /// The image is larger than `MAX_RASTER_PIXELS`.
+    TooLarge,
+}
+
+@derive(Copy, Eq, Show)
+pub struct RasterError { pub kind: RasterErrorKind }
+
+pub const MAX_RASTER_PIXELS: u64 = 26_000_000u64
+
+/// Straight (not premultiplied) RGBA pixels, row by row.
+@derive(Eq)
+pub struct Raster {
+    pub w: u64,
+    pub h: u64,
+    pub rgba: Vec<u8>,
+}
+
+fn raster_fail(kind: RasterErrorKind) -> RasterError { RasterError { kind } }
+
+fn rd8(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0u64 } }
+fn rd16(d: [u8], at: u64) -> u64 { (rd8(d, at) << 8u64) | rd8(d, at + 1u64) }
+fn rd32(d: [u8], at: u64) -> u64 { (rd16(d, at) << 16u64) | rd16(d, at + 2u64) }
+
+pub fn is_png(d: [u8]) -> bool { d.len() >= 8u64 && rd32(d, 0u64) == 0x89504e47u64 && rd32(d, 4u64) == 0x0d0a1a0au64 }
+pub fn is_jpeg(d: [u8]) -> bool { d.len() >= 3u64 && rd16(d, 0u64) == 0xffd8u64 && rd8(d, 2u64) == 0xffu64 }
+
+pub fn decode_raster(d: [u8]) -> Raster fails { RasterError } {
+    if is_png(d) { return decode_png(d)? }
+    if is_jpeg(d) { return decode_jpeg(d)? }
+    fail raster_fail(RasterErrorKind.Unsupported)
+}
+
+fn check_size(w: u64, h: u64) fails { RasterError } {
+    if w == 0u64 || h == 0u64 { fail raster_fail(RasterErrorKind.Malformed) }
+    if w > 65_535u64 || h > 65_535u64 || w * h > MAX_RASTER_PIXELS { fail raster_fail(RasterErrorKind.TooLarge) }
+}
+
+// ---------------------------------------------------------------------------------------------
+// PNG
+// ---------------------------------------------------------------------------------------------
+
+fn abs_diff(a: i64, b: i64) -> i64 { if a > b { a - b } else { b - a } }
+
+/// Reverses PNG row filters. `stride` counts the bytes of a row without its filter byte.
+pub fn unfilter_rows(raw: [u8], stride: u64, bpp: u64, rows: u64) -> Vec<u8> fails { RasterError } {
+    if stride == 0u64 || raw.len() < (stride + 1u64) * rows { fail raster_fail(RasterErrorKind.Malformed) }
+    let out: Vec<u8> = std.Vec.zeroed_u8(stride * rows)
+    for y in 0..rows {
+        let src = y * (stride + 1u64)
+        let kind = raw[src]
+        let row = y * stride
+        for x in 0..stride {
+            let cur = raw[src + 1u64 + x].to_i64()
+            let left = if x >= bpp { out[row + x - bpp].to_i64() } else { 0i64 }
+            let up = if y > 0u64 { out[row - stride + x].to_i64() } else { 0i64 }
+            let corner = if x >= bpp && y > 0u64 { out[row - stride + x - bpp].to_i64() } else { 0i64 }
+            let guess = match kind {
+                0u8 => 0i64,
+                1u8 => left,
+                2u8 => up,
+                3u8 => (left + up) / 2i64,
+                4u8 => {
+                    let p = left + up - corner
+                    let pa = abs_diff(p, left)
+                    let pb = abs_diff(p, up)
+                    let pc = abs_diff(p, corner)
+                    if pa <= pb && pa <= pc { left } else if pb <= pc { up } else { corner }
+                }
+                _ => fail raster_fail(RasterErrorKind.Malformed),
+            }
+            out[row + x] = ((cur + guess) & 255i64).to_u8()
+        }
+    }
+    out
+}
+
+fn inflate_or_fail(data: [u8], max_out: u64) -> Vec<u8> fails { RasterError } {
+    let opts = std.compress.deflate.Options { max_out }
+    try { std.compress.deflate.inflate_zlib(data, opts)? } catch { _ => fail raster_fail(RasterErrorKind.Malformed) }
+}
+
+pub fn decode_png(d: [u8]) -> Raster fails { RasterError } {
+    if !is_png(d) || rd32(d, 12u64) != 0x49484452u64 { fail raster_fail(RasterErrorKind.Malformed) }
+    let w = rd32(d, 16u64)
+    let h = rd32(d, 20u64)
+    let depth = rd8(d, 24u64)
+    let color = rd8(d, 25u64)
+    check_size(w, h)?
+    if rd8(d, 28u64) != 0u64 { fail raster_fail(RasterErrorKind.Unsupported) }
+    let channels = match color {
+        0u64 => 1u64,
+        2u64 => 3u64,
+        3u64 => 1u64,
+        4u64 => 2u64,
+        6u64 => 4u64,
+        _ => fail raster_fail(RasterErrorKind.Malformed),
+    }
+    if depth != 8u64 && depth != 16u64 && !((color == 0u64 || color == 3u64) && (depth == 1u64 || depth == 2u64 || depth == 4u64)) {
+        fail raster_fail(RasterErrorKind.Malformed)
+    }
+    let packed: Vec<u8> = []
+    let palette: Vec<u8> = []
+    let alpha: Vec<u8> = []
+    let at = 8u64
+    while at + 12u64 <= d.len() {
+        let len = rd32(d, at)
+        let tag = rd32(d, at + 4u64)
+        let from = at + 8u64
+        if len > d.len() - from { fail raster_fail(RasterErrorKind.Malformed) }
+        let body = d[from..from + len]
+        if tag == 0x49444154u64 { packed.push_bytes(body) }
+        if tag == 0x504c5445u64 { palette.push_bytes(body) }
+        if tag == 0x74524e53u64 { alpha.push_bytes(body) }
+        if tag == 0x49454e44u64 { break }
+        at = from + len + 4u64
+    }
+    let bits = channels * depth
+    let stride = (w * bits + 7u64) / 8u64
+    let raw = inflate_or_fail(packed, (stride + 1u64) * h)?
+    let rows = unfilter_rows(raw, stride, std.num.max<u64>(1u64, bits / 8u64), h)?
+    let out: Vec<u8> = std.Vec.zeroed_u8(w * h * 4u64)
+    let step = depth / 8u64
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4u64
+            let r = 0u8
+            let g = 0u8
+            let b = 0u8
+            let a = 255u8
+            if depth < 8u64 {
+                let bit = x * depth
+                let byte = rows[y * stride + bit / 8u64].to_u64()
+                let v = (byte >> (8u64 - depth - bit % 8u64)) & ((1u64 << depth) - 1u64)
+                if color == 3u64 {
+                    r = rd8(palette, v * 3u64).to_u8()
+                    g = rd8(palette, v * 3u64 + 1u64).to_u8()
+                    b = rd8(palette, v * 3u64 + 2u64).to_u8()
+                    if v < alpha.len() { a = alpha[v] }
+                } else {
+                    r = (v * 255u64 / ((1u64 << depth) - 1u64)).to_u8()
+                    g = r
+                    b = r
+                }
+            } else {
+                let p = y * stride + x * channels * step
+                match color {
+                    3u64 => {
+                        let v = rows[p].to_u64()
+                        r = rd8(palette, v * 3u64).to_u8()
+                        g = rd8(palette, v * 3u64 + 1u64).to_u8()
+                        b = rd8(palette, v * 3u64 + 2u64).to_u8()
+                        if v < alpha.len() { a = alpha[v] }
+                    }
+                    0u64 => { r = rows[p]; g = r; b = r }
+                    4u64 => { r = rows[p]; g = r; b = r; a = rows[p + step] }
+                    _ => {
+                        r = rows[p]
+                        g = rows[p + step]
+                        b = rows[p + 2u64 * step]
+                        if color == 6u64 { a = rows[p + 3u64 * step] }
+                    }
+                }
+            }
+            out[o] = r
+            out[o + 1u64] = g
+            out[o + 2u64] = b
+            out[o + 3u64] = a
+        }
+    }
+    Raster { w, h, rgba: out }
+}
+
+// ---------------------------------------------------------------------------------------------
+// JPEG
+// ---------------------------------------------------------------------------------------------
+
+priv const ZIGZAG: [u8; 64] = [
+    0u8, 1u8, 8u8, 16u8, 9u8, 2u8, 3u8, 10u8, 17u8, 24u8, 32u8, 25u8, 18u8, 11u8, 4u8, 5u8,
+    12u8, 19u8, 26u8, 33u8, 40u8, 48u8, 41u8, 34u8, 27u8, 20u8, 13u8, 6u8, 7u8, 14u8, 21u8, 28u8,
+    35u8, 42u8, 49u8, 56u8, 57u8, 50u8, 43u8, 36u8, 29u8, 22u8, 15u8, 23u8, 30u8, 37u8, 44u8, 51u8,
+    58u8, 59u8, 52u8, 45u8, 38u8, 31u8, 39u8, 46u8, 53u8, 60u8, 61u8, 54u8, 47u8, 55u8, 62u8, 63u8,
+]
+
+/// A canonical Huffman table: `lookup[code of 16 bits]` would be large, so decoding walks lengths.
+priv struct Huff {
+    min_code: [i64; 17],
+    max_code: [i64; 17],
+    first: [u64; 17],
+    symbols: Vec<u8>,
+}
+
+priv fn huff_empty() -> Huff {
+    Huff { min_code: [0i64; 17], max_code: [-1i64; 17], first: [0u64; 17], symbols: [] }
+}
+
+priv struct Comp {
+    id: u64,
+    hs: u64,
+    vs: u64,
+    tq: u64,
+    /// Blocks per row and rows of blocks, padded to whole MCUs.
+    bw: u64,
+    bh: u64,
+    /// Blocks that carry image data, used by single-component scans.
+    cw: u64,
+    ch: u64,
+    dc_tab: u64,
+    ac_tab: u64,
+    pred: i64,
+    coef: Vec<i16>,
+}
+
+@derive(Copy)
+priv struct BitSrc {
+    at: u64,
+    acc: u64,
+    n: u64,
+    /// A marker was reached; further bits read as zero.
+    done: bool,
+}
+
+priv fn bit(d: [u8], mut s: BitSrc) -> u64 {
+    if s.n == 0u64 {
+        let b = 0u64
+        if !s.done {
+            b = rd8(d, s.at)
+            if s.at >= d.len() {
+                s.done = true
+                b = 0u64
+            } else if b == 255u64 {
+                if rd8(d, s.at + 1u64) == 0u64 {
+                    s.at = s.at + 2u64
+                } else {
+                    s.done = true
+                    b = 0u64
+                }
+            } else {
+                s.at = s.at + 1u64
+            }
+        }
+        s.acc = b
+        s.n = 8u64
+    }
+    s.n = s.n - 1u64
+    (s.acc >> s.n) & 1u64
+}
+
+priv fn bits(d: [u8], mut s: BitSrc, n: u64) -> i64 {
+    let v = 0i64
+    for _i in 0..n { v = v * 2i64 + bit(d, mut s).to_i64() }
+    v
+}
+
+/// Reads `n` bits as a signed JPEG magnitude.
+priv fn extend(d: [u8], mut s: BitSrc, n: u64) -> i64 {
+    if n == 0u64 { return 0i64 }
+    let v = bits(d, mut s, n)
+    if v < (1i64 << (n - 1u64).to_i64()) { v - (1i64 << n.to_i64()) + 1i64 } else { v }
+}
+
+priv fn symbol(d: [u8], mut s: BitSrc, h: Huff) -> u64 fails { RasterError } {
+    let code = 0i64
+    for len in 1..17u64 {
+        code = code * 2i64 + bit(d, mut s).to_i64()
+        if h.max_code[len] >= 0i64 && code <= h.max_code[len] && code >= h.min_code[len] {
+            let ix = h.first[len] + (code - h.min_code[len]).to_u64()
+            if ix < h.symbols.len() { return h.symbols[ix].to_u64() }
+        }
+    }
+    if s.done { return 0u64 }
+    fail raster_fail(RasterErrorKind.Malformed)
+}
+
+priv fn read_huffman(d: [u8], from: u64, to: u64, mut dc: Vec<Huff>, mut ac: Vec<Huff>) fails { RasterError } {
+    let at = from
+    while at + 17u64 <= to {
+        let info = rd8(d, at)
+        let id = info & 15u64
+        if id > 3u64 { fail raster_fail(RasterErrorKind.Malformed) }
+        let t = huff_empty()
+        let code = 0i64
+        let total = 0u64
+        for len in 1..17u64 {
+            let n = rd8(d, at + len)
+            t.first[len] = total
+            if n > 0u64 {
+                t.min_code[len] = code
+                t.max_code[len] = code + n.to_i64() - 1i64
+            }
+            code = (code + n.to_i64()) * 2i64
+            total = total + n
+        }
+        at = at + 17u64
+        if at + total > to { fail raster_fail(RasterErrorKind.Malformed) }
+        t.symbols.push_bytes(d[at..at + total])
+        at = at + total
+        if (info >> 4u64) == 0u64 { dc[id] = move t } else { ac[id] = move t }
+    }
+}
+
+/// Scan parameters: spectral band and successive approximation bits.
+@derive(Copy)
+priv struct Scan {
+    ss: u64,
+    se: u64,
+    hi: u64,
+    lo: i64,
+    progressive: bool,
+}
+
+priv fn block(d: [u8], mut s: BitSrc, mut c: Comp, dc: Vec<Huff>, ac: Vec<Huff>, base: u64, sc: Scan, mut eob: u64) fails { RasterError } {
+    if base + 64u64 > c.coef.len() { fail raster_fail(RasterErrorKind.Malformed) }
+    let k = sc.ss
+    if k == 0u64 {
+        if sc.hi == 0u64 {
+            let t = symbol(d, mut s, dc[c.dc_tab])?
+            if t > 15u64 { fail raster_fail(RasterErrorKind.Malformed) }
+            c.pred = std.num.clamp<i64>(c.pred + extend(d, mut s, t), -65_536i64, 65_535i64)
+            c.coef[base] = clamp16(c.pred * (1i64 << sc.lo))
+        } else if bit(d, mut s) == 1u64 {
+            c.coef[base] = clamp16(c.coef[base].to_i64() + (1i64 << sc.lo))
+        }
+        if sc.progressive { return }
+        k = 1u64
+    }
+    if sc.hi == 0u64 {
+        if eob > 0u64 { eob = eob - 1u64; return }
+        while k <= sc.se {
+            let rs = symbol(d, mut s, ac[c.ac_tab])?
+            let r = rs >> 4u64
+            let n = rs & 15u64
+            if n == 0u64 {
+                if r < 15u64 {
+                    if sc.progressive {
+                        eob = (1u64 << r) - 1u64
+                        if r > 0u64 { eob = eob + bits(d, mut s, r).to_u64() }
+                    }
+                    return
+                }
+                k = k + 16u64
+                continue
+            }
+            k = k + r
+            if k > 63u64 { fail raster_fail(RasterErrorKind.Malformed) }
+            c.coef[base + ZIGZAG[k].to_u64()] = clamp16(extend(d, mut s, n) * (1i64 << sc.lo))
+            k = k + 1u64
+        }
+        return
+    }
+    // Refinement of an AC band: known coefficients gain one bit, new ones arrive as +-1.
+    let one = 1i64 << sc.lo
+    if eob == 0u64 {
+        while k <= sc.se {
+            let rs = symbol(d, mut s, ac[c.ac_tab])?
+            let r = rs >> 4u64
+            let n = rs & 15u64
+            let fresh = 0i64
+            if n == 0u64 {
+                if r < 15u64 {
+                    eob = 1u64 << r
+                    if r > 0u64 { eob = eob + bits(d, mut s, r).to_u64() }
+                    break
+                }
+            } else {
+                fresh = if bit(d, mut s) == 1u64 { one } else { -one }
+            }
+            while k <= sc.se {
+                let z = base + ZIGZAG[k].to_u64()
+                k = k + 1u64
+                if c.coef[z] != 0i16 {
+                    refine(d, mut s, mut c, z, one)
+                } else {
+                    if r == 0u64 {
+                        if fresh != 0i64 { c.coef[z] = clamp16(fresh) }
+                        break
+                    }
+                    r = r - 1u64
+                }
+            }
+        }
+    }
+    if eob > 0u64 {
+        while k <= sc.se {
+            let z = base + ZIGZAG[k].to_u64()
+            if c.coef[z] != 0i16 { refine(d, mut s, mut c, z, one) }
+            k = k + 1u64
+        }
+        eob = eob - 1u64
+    }
+}
+
+priv fn refine(d: [u8], mut s: BitSrc, mut c: Comp, z: u64, one: i64) {
+    if bit(d, mut s) == 0u64 { return }
+    let v = c.coef[z].to_i64()
+    let mag = if v < 0i64 { -v } else { v }
+    if (mag / one) % 2i64 == 0i64 {
+        c.coef[z] = clamp16(if v < 0i64 { v - one } else { v + one })
+    }
+}
+
+priv fn clamp16(v: i64) -> i16 { std.num.clamp<i64>(v, -32_768i64, 32_767i64).to_i16() }
+
+/// Consumes a restart marker when one is due and clears the predictors.
+priv fn restart(d: [u8], mut s: BitSrc, mut comps: Vec<Comp>, mut eob: u64) {
+    s.n = 0u64
+    while s.at + 1u64 < d.len() && !(rd8(d, s.at) == 255u64 && rd8(d, s.at + 1u64) >= 0xd0u64 && rd8(d, s.at + 1u64) <= 0xd9u64) {
+        s.at = s.at + 1u64
+    }
+    if rd8(d, s.at + 1u64) <= 0xd7u64 {
+        s.at = s.at + 2u64
+        s.done = false
+    }
+    eob = 0u64
+    for i in 0..comps.len() { comps[i].pred = 0i64 }
+}
+
+priv fn read_scan(d: [u8], from: u64, mut comps: Vec<Comp>, dc: Vec<Huff>, ac: Vec<Huff>, interval: u64, progressive: bool, mcu_w: u64, mcu_h: u64) -> u64 fails { RasterError } {
+    let len = rd16(d, from)
+    let n = rd8(d, from + 2u64)
+    if n == 0u64 || n > 4u64 || len != 6u64 + 2u64 * n { fail raster_fail(RasterErrorKind.Malformed) }
+    let picked: Vec<u64> = []
+    for i in 0..n {
+        let id = rd8(d, from + 3u64 + 2u64 * i)
+        let tabs = rd8(d, from + 4u64 + 2u64 * i)
+        let found = false
+        for c in 0..comps.len() {
+            if comps[c].id == id && !found {
+                comps[c].dc_tab = (tabs >> 4u64) & 3u64
+                comps[c].ac_tab = tabs & 3u64
+                picked.push(c)
+                found = true
+            }
+        }
+        if !found { fail raster_fail(RasterErrorKind.Malformed) }
+    }
+    let p = from + 3u64 + 2u64 * n
+    let ss = rd8(d, p)
+    let se = rd8(d, p + 1u64)
+    let ap = rd8(d, p + 2u64)
+    if ss > 63u64 || se > 63u64 || ss > se || (ap & 15u64) > 13u64 { fail raster_fail(RasterErrorKind.Malformed) }
+    let sc = if progressive {
+        Scan { ss, se, hi: ap >> 4u64, lo: (ap & 15u64).to_i64(), progressive }
+    } else {
+        Scan { ss: 0u64, se: 63u64, hi: 0u64, lo: 0i64, progressive }
+    }
+    if progressive && ss > 0u64 && n != 1u64 { fail raster_fail(RasterErrorKind.Malformed) }
+    let s = BitSrc { at: from + len, acc: 0u64, n: 0u64, done: false }
+    let eob = 0u64
+    for i in 0..comps.len() { comps[i].pred = 0i64 }
+    let left = interval
+    if n == 1u64 {
+        let c = picked[0u64]
+        let cols = comps[c].cw
+        let rows = comps[c].ch
+        for i in 0..cols * rows {
+            if interval > 0u64 && left == 0u64 { restart(d, mut s, mut comps, mut eob); left = interval }
+            let base = ((i / cols) * comps[c].bw + i % cols) * 64u64
+            block(d, mut s, mut comps[c], dc, ac, base, sc, mut eob)?
+            if left > 0u64 { left = left - 1u64 }
+        }
+    } else {
+        for m in 0..mcu_w * mcu_h {
+            if interval > 0u64 && left == 0u64 { restart(d, mut s, mut comps, mut eob); left = interval }
+            for c in picked {
+                for by in 0..comps[c].vs {
+                    for bx in 0..comps[c].hs {
+                        let col = (m % mcu_w) * comps[c].hs + bx
+                        let row = (m / mcu_w) * comps[c].vs + by
+                        let base = (row * comps[c].bw + col) * 64u64
+                        block(d, mut s, mut comps[c], dc, ac, base, sc, mut eob)?
+                    }
+                }
+            }
+            if left > 0u64 { left = left - 1u64 }
+        }
+    }
+    s.at
+}
+
+/// One-dimensional inverse DCT over eight values spaced `step` apart.
+priv fn idct8(mut b: [f32; 64], at: u64, step: u64) {
+    let s0 = b[at]
+    let s1 = b[at + step]
+    let s2 = b[at + 2u64 * step]
+    let s3 = b[at + 3u64 * step]
+    let s4 = b[at + 4u64 * step]
+    let s5 = b[at + 5u64 * step]
+    let s6 = b[at + 6u64 * step]
+    let s7 = b[at + 7u64 * step]
+    // Even part.
+    let e0 = (s0 + s4) * 0.35355339f32
+    let e1 = (s0 - s4) * 0.35355339f32
+    let e2 = s2 * 0.46193977f32 + s6 * 0.19134172f32
+    let e3 = s2 * 0.19134172f32 - s6 * 0.46193977f32
+    let p0 = e0 + e2
+    let p1 = e1 + e3
+    let p2 = e1 - e3
+    let p3 = e0 - e2
+    // Odd part.
+    let o0 = s1 * 0.49039264f32 + s3 * 0.41573481f32 + s5 * 0.27778512f32 + s7 * 0.09754516f32
+    let o1 = s1 * 0.41573481f32 - s3 * 0.09754516f32 - s5 * 0.49039264f32 - s7 * 0.27778512f32
+    let o2 = s1 * 0.27778512f32 - s3 * 0.49039264f32 + s5 * 0.09754516f32 + s7 * 0.41573481f32
+    let o3 = s1 * 0.09754516f32 - s3 * 0.27778512f32 + s5 * 0.41573481f32 - s7 * 0.49039264f32
+    b[at] = p0 + o0
+    b[at + step] = p1 + o1
+    b[at + 2u64 * step] = p2 + o2
+    b[at + 3u64 * step] = p3 + o3
+    b[at + 4u64 * step] = p3 - o3
+    b[at + 5u64 * step] = p2 - o2
+    b[at + 6u64 * step] = p1 - o1
+    b[at + 7u64 * step] = p0 - o0
+}
+
+/// Dequantizes and transforms one component into a plane of `bw * 8` by `bh * 8` samples.
+priv fn plane(c: Comp, quant: Vec<u16>) -> Vec<u8> {
+    let stride = c.bw * 8u64
+    let out: Vec<u8> = std.Vec.zeroed_u8(stride * c.bh * 8u64)
+    let q0 = c.tq * 64u64
+    for i in 0..c.bw * c.bh {
+        let b: [f32; 64] = [0.0f32; 64]
+        for k in 0..64u64 {
+            let v = c.coef[i * 64u64 + k]
+            if v != 0i16 { b[k] = v.to_f32() * quant[q0 + k].to_f32() }
+        }
+        for x in 0..8u64 { idct8(mut b, x, 8u64) }
+        for y in 0..8u64 { idct8(mut b, y * 8u64, 1u64) }
+        let ox = (i % c.bw) * 8u64
+        let oy = (i / c.bw) * 8u64
+        for k in 0..64u64 {
+            out[(oy + k / 8u64) * stride + ox + k % 8u64] = std.f32.clamp(b[k] + 128.5, 0.0, 255.0).to_u8()
+        }
+    }
+    out
+}
+
+pub fn decode_jpeg(d: [u8]) -> Raster fails { RasterError } {
+    if !is_jpeg(d) { fail raster_fail(RasterErrorKind.Malformed) }
+    let quant: Vec<u16> = []
+    for _i in 0..256u64 { quant.push(1u16) }
+    let dc: Vec<Huff> = [huff_empty(), huff_empty(), huff_empty(), huff_empty()]
+    let ac: Vec<Huff> = [huff_empty(), huff_empty(), huff_empty(), huff_empty()]
+    let comps: Vec<Comp> = []
+    let w = 0u64
+    let h = 0u64
+    let mcu_w = 0u64
+    let mcu_h = 0u64
+    let hmax = 1u64
+    let vmax = 1u64
+    let interval = 0u64
+    let progressive = false
+    let adobe_rgb = false
+    let scans = 0u64
+    let at = 2u64
+    while at + 4u64 <= d.len() {
+        if rd8(d, at) != 255u64 { at = at + 1u64; continue }
+        let marker = rd8(d, at + 1u64)
+        if marker == 255u64 { at = at + 1u64; continue }
+        if marker == 0u64 || marker == 1u64 || (marker >= 0xd0u64 && marker <= 0xd8u64) { at = at + 2u64; continue }
+        if marker == 0xd9u64 { break }
+        let body = at + 2u64
+        let len = rd16(d, body)
+        if len < 2u64 || body + len > d.len() { fail raster_fail(RasterErrorKind.Malformed) }
+        let end = body + len
+        match marker {
+            0xdbu64 => {
+                let p = body + 2u64
+                while p + 65u64 <= end {
+                    let info = rd8(d, p)
+                    let id = info & 3u64
+                    let wide = (info >> 4u64) != 0u64
+                    p = p + 1u64
+                    if wide && p + 128u64 > end { fail raster_fail(RasterErrorKind.Malformed) }
+                    for k in 0..64u64 {
+                        let v = if wide { rd16(d, p + 2u64 * k) } else { rd8(d, p + k) }
+                        quant[id * 64u64 + ZIGZAG[k].to_u64()] = v.to_u16()
+                    }
+                    p = p + if wide { 128u64 } else { 64u64 }
+                }
+            }
+            0xc4u64 => read_huffman(d, body + 2u64, end, mut dc, mut ac)?,
+            0xddu64 => interval = rd16(d, body + 2u64),
+            0xeeu64 => {
+                // Adobe marker: transform 0 means the components are already RGB.
+                if len >= 14u64 && rd32(d, body + 2u64) == 0x41646f62u64 { adobe_rgb = rd8(d, body + 13u64) == 0u64 }
+            }
+            0xc0u64 | 0xc1u64 | 0xc2u64 => {
+                if comps.len() > 0u64 { fail raster_fail(RasterErrorKind.Malformed) }
+                progressive = marker == 0xc2u64
+                if rd8(d, body + 2u64) != 8u64 { fail raster_fail(RasterErrorKind.Unsupported) }
+                h = rd16(d, body + 3u64)
+                w = rd16(d, body + 5u64)
+                check_size(w, h)?
+                let n = rd8(d, body + 7u64)
+                if n != 1u64 && n != 3u64 { fail raster_fail(RasterErrorKind.Unsupported) }
+                if len < 8u64 + 3u64 * n { fail raster_fail(RasterErrorKind.Malformed) }
+                for i in 0..n {
+                    let q = body + 8u64 + 3u64 * i
+                    let hs = rd8(d, q + 1u64) >> 4u64
+                    let vs = rd8(d, q + 1u64) & 15u64
+                    if hs == 0u64 || vs == 0u64 || hs > 4u64 || vs > 4u64 || rd8(d, q + 2u64) > 3u64 {
+                        fail raster_fail(RasterErrorKind.Malformed)
+                    }
+                    hmax = std.num.max<u64>(hmax, hs)
+                    vmax = std.num.max<u64>(vmax, vs)
+                    comps.push(Comp {
+                        id: rd8(d, q), hs, vs, tq: rd8(d, q + 2u64),
+                        bw: 0u64, bh: 0u64, cw: 0u64, ch: 0u64, dc_tab: 0u64, ac_tab: 0u64, pred: 0i64, coef: [],
+                    })
+                }
+                mcu_w = (w + 8u64 * hmax - 1u64) / (8u64 * hmax)
+                mcu_h = (h + 8u64 * vmax - 1u64) / (8u64 * vmax)
+                for i in 0..comps.len() {
+                    comps[i].bw = mcu_w * comps[i].hs
+                    comps[i].bh = mcu_h * comps[i].vs
+                    comps[i].cw = ((w * comps[i].hs + hmax - 1u64) / hmax + 7u64) / 8u64
+                    comps[i].ch = ((h * comps[i].vs + vmax - 1u64) / vmax + 7u64) / 8u64
+                    let need = comps[i].bw * comps[i].bh * 64u64
+                    let coef: Vec<i16> = Vec.with_capacity(need)
+                    for _k in 0..need { coef.push(0i16) }
+                    comps[i].coef = move coef
+                }
+            }
+            0xdau64 => {
+                if comps.is_empty() { fail raster_fail(RasterErrorKind.Malformed) }
+                scans = scans + 1u64
+                if scans > 100u64 { fail raster_fail(RasterErrorKind.Malformed) }
+                end = read_scan(d, body, mut comps, dc, ac, interval, progressive, mcu_w, mcu_h)?
+            }
+            // Lossless, hierarchical and arithmetic-coded frames.
+            0xc3u64 | 0xc5u64 | 0xc6u64 | 0xc7u64 | 0xc9u64 | 0xcau64 | 0xcbu64 | 0xcdu64 | 0xceu64 | 0xcfu64 => {
+                fail raster_fail(RasterErrorKind.Unsupported)
+            }
+            _ => {}
+        }
+        at = end
+    }
+    if scans == 0u64 { fail raster_fail(RasterErrorKind.Malformed) }
+    let planes: Vec<Vec<u8>> = []
+    for c in comps { planes.push(plane(c, quant)) }
+    let out: Vec<u8> = std.Vec.zeroed_u8(w * h * 4u64)
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y * w + x) * 4u64
+            let v: [i64; 3] = [0i64; 3]
+            for i in 0..comps.len() {
+                let sx = x * comps[i].hs / hmax
+                let sy = y * comps[i].vs / vmax
+                v[i] = planes[i][sy * comps[i].bw * 8u64 + sx].to_i64()
+            }
+            if comps.len() == 1u64 {
+                v[1u64] = v[0u64]
+                v[2u64] = v[0u64]
+            } else if !adobe_rgb {
+                let yy = v[0u64] * 65_536i64 + 32_768i64
+                let cb = v[1u64] - 128i64
+                let cr = v[2u64] - 128i64
+                v[0u64] = (yy + 91_881i64 * cr) >> 16i64
+                v[1u64] = (yy - 22_554i64 * cb - 46_802i64 * cr) >> 16i64
+                v[2u64] = (yy + 116_130i64 * cb) >> 16i64
+            }
+            for i in 0..3u64 { out[o + i] = std.num.clamp<i64>(v[i], 0i64, 255i64).to_u8() }
+            out[o + 3u64] = 255u8
+        }
+    }
+    Raster { w, h, rgba: out }
+}
+
+/// Box-filters `r` so its longest side is at most `max_side`: thumbnails and screen-sized previews.
+pub fn shrink_raster(r: Raster, max_side: u64) -> Raster {
+    let long = std.num.max<u64>(r.w, r.h)
+    if max_side == 0u64 || long <= max_side { return Raster { w: r.w, h: r.h, rgba: r.rgba.clone() } }
+    let w = std.num.max<u64>(1u64, r.w * max_side / long)
+    let h = std.num.max<u64>(1u64, r.h * max_side / long)
+    let out: Vec<u8> = std.Vec.zeroed_u8(w * h * 4u64)
+    for y in 0..h {
+        let y0 = y * r.h / h
+        let y1 = std.num.max<u64>(y0 + 1u64, (y + 1u64) * r.h / h)
+        for x in 0..w {
+            let x0 = x * r.w / w
+            let x1 = std.num.max<u64>(x0 + 1u64, (x + 1u64) * r.w / w)
+            for c in 0..4u64 {
+                let sum = 0u64
+                for sy in y0..y1 {
+                    for sx in x0..x1 { sum = sum + r.rgba[(sy * r.w + sx) * 4u64 + c].to_u64() }
+                }
+                out[(y * w + x) * 4u64 + c] = (sum / ((y1 - y0) * (x1 - x0))).to_u8()
+            }
+        }
+    }
+    Raster { w, h, rgba: out }
+}
+
+/// The centred part of `r` with the shape `w`:`h`, for thumbnails that fill their frame.
+pub fn crop_raster(r: Raster, w: u64, h: u64) -> Raster {
+    if r.w == 0u64 || r.h == 0u64 || w == 0u64 || h == 0u64 { return r.clone() }
+    let cw = std.num.max<u64>(1u64, std.num.min<u64>(r.w, r.h * w / h))
+    let ch = std.num.max<u64>(1u64, std.num.min<u64>(r.h, r.w * h / w))
+    let x0 = (r.w - cw) / 2u64
+    let y0 = (r.h - ch) / 2u64
+    let out: Vec<u8> = []
+    for y in 0..ch {
+        let o = ((y0 + y) * r.w + x0) * 4u64
+        out.push_bytes(r.rgba[o..o + cw * 4u64])
+    }
+    Raster { w: cw, h: ch, rgba: out }
+}

@@ -1,0 +1,207 @@
+/// Files of the demonstration, built in memory so the preview exercises the real decoders
+/// without shipping documents or touching anyone's data.
+namespace zazap_ui
+
+pub const DEMO_PROPOSAL: u64 = 0u64
+pub const DEMO_PHOTO: u64 = 1u64
+pub const DEMO_NOTES: u64 = 2u64
+pub const DEMO_SHEET: u64 = 3u64
+pub const DEMO_DAMAGED: u64 = 4u64
+
+/// Bytes of a demonstration file; empty for an unknown id.
+pub fn demo_file(id: u64) -> Vec<u8> {
+    match id {
+        0u64 => demo_proposal(),
+        1u64 => encode_png(demo_photo(640u64, 400u64)),
+        2u64 => {
+            let out: Vec<u8> = []
+            out.push_str("Notas da versão\n===============\n\n- Prévia de documentos dentro do aplicativo\n- Ícones redesenhados a partir das referências\n- Lista de conversas com rolagem virtual\n\nPendências\n----------\n\n1. Validar com uma conta real (exige aprovação no celular)\n2. Chamadas dependem do módulo de mídia em tempo real\n")
+            out
+        }
+        3u64 => {
+            // A ZIP local header: enough to be recognised as an office file without a renderer.
+            let out: Vec<u8> = [80u8, 75u8, 3u8, 4u8, 20u8, 0u8, 0u8, 0u8]
+            for _i in 0..56u64 { out.push_byte(0u8) }
+            out
+        }
+        4u64 => {
+            let whole = demo_proposal()
+            let out: Vec<u8> = []
+            out.push_bytes(whole[0u64..120u64])
+            out
+        }
+        _ => [],
+    }
+}
+
+/// Text in WinAnsi with the PDF string escapes.
+fn pdf_text(text: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < text.len() {
+        let c = std.text.scalar_at(text, at)
+        at = at + std.num.max<u64>(1u64, std.text.scalar_len(text.byte(at)))
+        if c == 40u32 || c == 41u32 || c == 92u32 {
+            std.text.push_byte(mut out, 92u8)
+            std.text.push_scalar(mut out, c)
+        } else if c < 127u32 {
+            std.text.push_scalar(mut out, c)
+        } else {
+            let code = if c == 8212u32 { 151u32 } else if c == 8211u32 { 150u32 } else if c == 8226u32 { 149u32 } else if c < 256u32 { c } else { 63u32 }
+            std.text.push(mut out, "\\${code / 64u32}${(code / 8u32) % 8u32}${code % 8u32}")
+        }
+    }
+    out
+}
+
+fn put_text(mut body: str, font: str, size: u64, x: u64, y: u64, text: str) {
+    std.text.push(mut body, "BT /${font} ${size} Tf ${x} ${y} Td (${pdf_text(text)}) Tj ET\n")
+}
+
+/// Assembles a PDF from page contents: Helvetica and Helvetica-Bold, one content stream per page.
+pub fn build_pdf(pages: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let offsets: Vec<u64> = []
+    out.push_str("%PDF-1.4\n")
+    let kids = ""
+    for i in 0..pages.len() { std.text.push(mut kids, "${5u64 + 2u64 * i} 0 R ") }
+    let objects: Vec<str> = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [ ${kids}] /Count ${pages.len()} >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>",
+    ]
+    for i in 0..pages.len() {
+        objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${6u64 + 2u64 * i} 0 R >>")
+        objects.push("<< /Length ${pages[i].len()} >>\nstream\n${pages[i]}\nendstream")
+    }
+    for i in 0..objects.len() {
+        offsets.push(out.len())
+        out.push_str("${i + 1u64} 0 obj\n${objects[i]}\nendobj\n")
+    }
+    let xref = out.len()
+    out.push_str("xref\n0 ${objects.len() + 1u64}\n0000000000 65535 f \n")
+    for at in offsets {
+        let digits = "${at}"
+        let pad = ""
+        for _i in digits.len()..10u64 { std.text.push(mut pad, "0") }
+        out.push_str("${pad}${digits} 00000 n \n")
+    }
+    out.push_str("trailer\n<< /Size ${objects.len() + 1u64} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n")
+    out
+}
+
+fn demo_proposal() -> Vec<u8> {
+    let a = "0.03 0.27 0.21 rg 0 762 595 80 re f\n1 g\n"
+    put_text(mut a, "F2", 24u64, 48u64, 792u64, "Proposta de manutenção")
+    std.text.push(mut a, "0.1 g\n")
+    put_text(mut a, "F1", 12u64, 48u64, 726u64, "Documento de demonstração do Zazap — sem dados reais.")
+    put_text(mut a, "F2", 15u64, 48u64, 684u64, "Resumo")
+    put_text(mut a, "F1", 12u64, 48u64, 662u64, "Revisão semestral de dois equipamentos, com peças e deslocamento incluídos.")
+    put_text(mut a, "F1", 12u64, 48u64, 644u64, "Validade desta proposta: 30 dias.")
+    put_text(mut a, "F2", 15u64, 48u64, 600u64, "Itens")
+    std.text.push(mut a, "0.9 0.94 0.92 rg 48 560 499 24 re f\n0.6 G 0.75 w\n")
+    for i in 0..5u64 { std.text.push(mut a, "48 ${584u64 - 24u64 * i} m 547 ${584u64 - 24u64 * i} l S\n") }
+    std.text.push(mut a, "0.1 g\n")
+    let rows: [(str, str, str); 4] = [
+        ("Descrição", "Qtde.", "Valor"), ("Limpeza completa", "2", "R$ 319,80"), ("Kit de filtros", "2", "R$ 159,00"), ("Deslocamento", "1", "R$ 45,00"),
+    ]
+    for i in 0..rows.len() {
+        let y = 568u64 - 24u64 * i
+        let font = if i == 0u64 { "F2" } else { "F1" }
+        put_text(mut a, font, 11u64, 56u64, y, rows[i].0)
+        put_text(mut a, font, 11u64, 360u64, y, rows[i].1)
+        put_text(mut a, font, 11u64, 460u64, y, rows[i].2)
+    }
+    put_text(mut a, "F2", 13u64, 360u64, 456u64, "Total")
+    put_text(mut a, "F2", 13u64, 460u64, 456u64, "R$ 523,80")
+
+    let b = "0.1 g\n"
+    put_text(mut b, "F2", 18u64, 48u64, 780u64, "Etapas do serviço")
+    let steps: [str; 5] = ["Vistoria e registro fotográfico", "Desmontagem e limpeza", "Troca dos filtros", "Teste de vazão e pressão", "Relatório final ao cliente"]
+    for i in 0..steps.len() {
+        let y = 736u64 - 34u64 * i
+        std.text.push(mut b, "0.02 0.66 0.38 rg 48 ${y - 4u64} 18 18 re f\n1 g\n")
+        put_text(mut b, "F2", 11u64, 54u64, y + 1u64, "${i + 1u64}")
+        std.text.push(mut b, "0.1 g\n")
+        put_text(mut b, "F1", 12u64, 78u64, y, steps[i])
+    }
+    put_text(mut b, "F2", 15u64, 48u64, 540u64, "Vazão medida (L/min)")
+    std.text.push(mut b, "0.6 G 0.75 w 48 340 m 48 510 l S 48 340 m 547 340 l S\n0.02 0.66 0.38 RG 2 w 60 370 m 140 392 l 220 384 l 300 428 l 380 446 l 460 470 l 535 488 l S\n")
+
+    let c = "0.1 g\n"
+    put_text(mut c, "F2", 18u64, 48u64, 780u64, "Condições")
+    put_text(mut c, "F1", 12u64, 48u64, 744u64, "• Pagamento em até duas vezes.")
+    put_text(mut c, "F1", 12u64, 48u64, 722u64, "• Garantia de 90 dias para mão de obra.")
+    put_text(mut c, "F1", 12u64, 48u64, 700u64, "• Agendamento com dois dias úteis de antecedência.")
+    std.text.push(mut c, "0.4 G 0.75 w 48 560 m 260 560 l S 335 560 m 547 560 l S\n")
+    put_text(mut c, "F1", 10u64, 48u64, 544u64, "Prestador")
+    put_text(mut c, "F1", 10u64, 335u64, 544u64, "Cliente")
+    build_pdf([a, b, c])
+}
+
+/// A drawn landscape: sky gradient, sun and two hills.
+pub fn demo_photo(w: u64, h: u64) -> Raster {
+    let out: Vec<u8> = std.Vec.zeroed_u8(w * h * 4u64)
+    for y in 0..h {
+        let fy = y.to_f32() / h.to_f32()
+        for x in 0..w {
+            let fx = x.to_f32() / w.to_f32()
+            let r = 246.0 - 60.0 * fy
+            let g = 190.0 - 40.0 * fy
+            let b = 140.0 + 60.0 * fy
+            let sun = std.f32.hypot((fx - 0.68) * 1.6, fy - 0.42)
+            if sun < 0.13 { r = 255.0; g = 236.0; b = 176.0 } else if sun < 0.3 {
+                let k = (0.3 - sun) / 0.17 * 0.5
+                r = r + (255.0 - r) * k
+                g = g + (226.0 - g) * k
+            }
+            let far = 0.62 - 0.09 * std.f32.sin(fx * 5.2 + 0.6)
+            let near = 0.79 - 0.07 * std.f32.sin(fx * 7.4 + 2.2)
+            if fy > far { r = 86.0; g = 112.0; b = 104.0 }
+            if fy > near { r = 38.0; g = 66.0; b = 56.0 }
+            let o = (y * w + x) * 4u64
+            out[o] = std.f32.clamp(r, 0.0, 255.0).to_u8()
+            out[o + 1u64] = std.f32.clamp(g, 0.0, 255.0).to_u8()
+            out[o + 2u64] = std.f32.clamp(b, 0.0, 255.0).to_u8()
+            out[o + 3u64] = 255u8
+        }
+    }
+    Raster { w, h, rgba: out }
+}
+
+fn push_chunk(mut out: Vec<u8>, tag: str, body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    let covered: Vec<u8> = []
+    covered.push_str(tag)
+    covered.push_bytes(body)
+    out.push_bytes(covered)
+    out.push_u32_be(std.hash.crc32(covered))
+}
+
+/// Encodes a truecolour PNG with the "up" filter, which suits smooth pictures.
+pub fn encode_png(r: Raster) -> Vec<u8> {
+    let raw: Vec<u8> = Vec.with_capacity((r.w * 3u64 + 1u64) * r.h)
+    for y in 0..r.h {
+        raw.push_byte(2u8)
+        for x in 0..r.w {
+            let o = (y * r.w + x) * 4u64
+            for c in 0..3u64 {
+                let up = if y > 0u64 { r.rgba[o - r.w * 4u64 + c].to_i64() } else { 0i64 }
+                raw.push_byte(((r.rgba[o + c].to_i64() - up) & 255i64).to_u8())
+            }
+        }
+    }
+    let packed: Vec<u8> = [0x78u8, 0x9cu8]
+    std.compress.deflate.deflate_level_into(raw, 6u8, mut packed)
+    packed.push_u32_be(std.compress.deflate.adler32(raw))
+    let out: Vec<u8> = [0x89u8, 0x50u8, 0x4eu8, 0x47u8, 0x0du8, 0x0au8, 0x1au8, 0x0au8]
+    let head: Vec<u8> = []
+    head.push_u32_be(r.w.to_u32())
+    head.push_u32_be(r.h.to_u32())
+    head.push_bytes([8u8, 2u8, 0u8, 0u8, 0u8])
+    push_chunk(mut out, "IHDR", head)
+    push_chunk(mut out, "IDAT", packed)
+    push_chunk(mut out, "IEND", [])
+    out
+}

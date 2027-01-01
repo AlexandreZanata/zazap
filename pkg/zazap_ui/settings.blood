@@ -1,0 +1,201 @@
+/// Settings screen model: pages, editable switches and their effect. Values and validation
+/// belong to `wadesk`; `applies_here` says honestly which switches this build already honours.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum SettingsPage {
+    Appearance,
+    General,
+    Notifications,
+    Privacy,
+    Network,
+    Devices,
+}
+
+pub fn all_settings_pages() -> Vec<SettingsPage> {
+    [SettingsPage.Appearance, SettingsPage.General, SettingsPage.Notifications, SettingsPage.Privacy, SettingsPage.Network, SettingsPage.Devices]
+}
+
+pub fn settings_page_key(p: SettingsPage) -> str {
+    match p {
+        SettingsPage.Appearance => "appearance",
+        SettingsPage.General => "general",
+        SettingsPage.Notifications => "notifications",
+        SettingsPage.Privacy => "privacy",
+        SettingsPage.Network => "network",
+        SettingsPage.Devices => "devices",
+    }
+}
+
+pub fn settings_page_from_key(key: str) -> Option<SettingsPage> {
+    for p in all_settings_pages() { if settings_page_key(p) == key { return .Some(p) } }
+    .None
+}
+
+pub fn settings_page_label(p: SettingsPage) -> str {
+    match p {
+        SettingsPage.Appearance => "Aparência",
+        SettingsPage.General => "Idioma e zoom",
+        SettingsPage.Notifications => "Notificações",
+        SettingsPage.Privacy => "Privacidade",
+        SettingsPage.Network => "Rede e proxy",
+        SettingsPage.Devices => "Dispositivos",
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Switch {
+    FollowSystem,
+    MinimalSystem,
+    Notifications,
+    Previews,
+    Sounds,
+    Dnd,
+    Badge,
+    PrivacyBlur,
+    LockOnHide,
+    Spellcheck,
+}
+
+pub fn all_switches() -> Vec<Switch> {
+    [
+        Switch.FollowSystem, Switch.MinimalSystem, Switch.Notifications, Switch.Previews, Switch.Sounds,
+        Switch.Dnd, Switch.Badge, Switch.PrivacyBlur, Switch.LockOnHide, Switch.Spellcheck,
+    ]
+}
+
+pub fn switch_key(k: Switch) -> str {
+    match k {
+        Switch.FollowSystem => "follow-system",
+        Switch.MinimalSystem => "minimal-system",
+        Switch.Notifications => "notifications",
+        Switch.Previews => "previews",
+        Switch.Sounds => "sounds",
+        Switch.Dnd => "dnd",
+        Switch.Badge => "badge",
+        Switch.PrivacyBlur => "privacy-blur",
+        Switch.LockOnHide => "lock-on-hide",
+        Switch.Spellcheck => "spellcheck",
+    }
+}
+
+pub fn switch_title(k: Switch) -> str {
+    match k {
+        Switch.FollowSystem => "Seguir o tema do sistema",
+        Switch.MinimalSystem => "Usar a versão minimalista",
+        Switch.Notifications => "Notificações na área de trabalho",
+        Switch.Previews => "Mostrar o texto da mensagem",
+        Switch.Sounds => "Sons",
+        Switch.Dnd => "Não perturbe",
+        Switch.Badge => "Contador na barra de tarefas",
+        Switch.PrivacyBlur => "Ocultar mensagens",
+        Switch.LockOnHide => "Bloquear ao esconder a janela",
+        Switch.Spellcheck => "Verificação ortográfica",
+    }
+}
+
+pub fn switch_help(k: Switch) -> str {
+    match k {
+        Switch.FollowSystem => "Alterna entre claro e escuro junto com o ambiente de trabalho.",
+        Switch.MinimalSystem => "Aplica os temas em tons de cinza ao seguir o sistema.",
+        Switch.Notifications => "Avisa quando chegar uma mensagem nova.",
+        Switch.Previews => "Desligado, a notificação mostra só o nome de quem enviou.",
+        Switch.Sounds => "Toca um som junto com a notificação.",
+        Switch.Dnd => "Silencia todas as notificações até você desligar.",
+        Switch.Badge => "Mostra quantas conversas têm mensagens não lidas.",
+        Switch.PrivacyBlur => "Cobre nomes e mensagens; passe o ponteiro sobre uma conversa para revelar.",
+        Switch.LockOnHide => "Pede a senha ao voltar para o Zazap.",
+        Switch.Spellcheck => "Sublinha palavras desconhecidas no campo de mensagem.",
+    }
+}
+
+/// Whether the switch changes something in this build. The others are stored for the
+/// desktop integration, which is still pending.
+pub fn applies_here(k: Switch) -> bool {
+    k is Switch.FollowSystem || k is Switch.MinimalSystem || k is Switch.PrivacyBlur
+}
+
+pub fn switch_value(s: wadesk.DesktopSettings, k: Switch) -> bool {
+    match k {
+        Switch.FollowSystem => s.theme is wadesk.ThemeChoice.FollowSystem,
+        Switch.MinimalSystem => s.minimal_system,
+        Switch.Notifications => s.desktop_notifications,
+        Switch.Previews => s.notification_previews,
+        Switch.Sounds => s.notification_sounds,
+        Switch.Dnd => s.dnd,
+        Switch.Badge => s.taskbar_badge,
+        Switch.PrivacyBlur => s.privacy_blur,
+        Switch.LockOnHide => s.lock_on_hide,
+        Switch.Spellcheck => s.spellcheck,
+    }
+}
+
+/// A switch that depends on another one is shown disabled.
+pub fn switch_enabled(s: wadesk.DesktopSettings, k: Switch) -> bool {
+    match k {
+        Switch.MinimalSystem => s.theme is wadesk.ThemeChoice.FollowSystem,
+        Switch.Previews | Switch.Sounds => s.desktop_notifications,
+        _ => true,
+    }
+}
+
+pub fn theme_choice(theme: ThemeId) -> wadesk.ThemeChoice {
+    wadesk.theme_choice_from_key(theme_key(theme)) ?? wadesk.ThemeChoice.ClassicDark
+}
+
+/// Palette in use for the saved choice and the theme the system reports.
+pub fn effective_theme(s: wadesk.DesktopSettings, system: wadesk.SystemTheme) -> ThemeId {
+    theme_from_key(wadesk.resolve_theme(s.theme, system, s.minimal_system)) ?? default_theme()
+}
+
+pub fn toggle_switch(mut s: wadesk.DesktopSettings, k: Switch, current: ThemeId) {
+    match k {
+        Switch.FollowSystem => {
+            // Turning it off keeps the palette on screen.
+            s.theme = if s.theme is wadesk.ThemeChoice.FollowSystem { theme_choice(current) } else { wadesk.ThemeChoice.FollowSystem }
+        }
+        Switch.MinimalSystem => s.minimal_system = !s.minimal_system,
+        Switch.Notifications => s.desktop_notifications = !s.desktop_notifications,
+        Switch.Previews => s.notification_previews = !s.notification_previews,
+        Switch.Sounds => s.notification_sounds = !s.notification_sounds,
+        Switch.Dnd => s.dnd = !s.dnd,
+        Switch.Badge => s.taskbar_badge = !s.taskbar_badge,
+        Switch.PrivacyBlur => s.privacy_blur = !s.privacy_blur,
+        Switch.LockOnHide => s.lock_on_hide = !s.lock_on_hide,
+        Switch.Spellcheck => s.spellcheck = !s.spellcheck,
+    }
+}
+
+pub fn set_proxy_mode(mut s: wadesk.DesktopSettings, mode: wadesk.ProxyMode) {
+    s.proxy.mode = mode
+    if mode is wadesk.ProxyMode.Direct {
+        s.proxy = wadesk.default_proxy()
+    } else if s.proxy.port == 0u16 {
+        s.proxy.port = if mode is wadesk.ProxyMode.Http { 8080u16 } else { 1080u16 }
+    }
+}
+
+pub fn set_proxy_port(mut s: wadesk.DesktopSettings, text: str) {
+    let v = 0u64
+    for b in std.bytes.of_str(text) { if b >= 48u8 && b <= 57u8 && v < 100_000u64 { v = v * 10u64 + (b - 48u8).to_u64() } }
+    s.proxy.port = if v <= 65_535u64 { v.to_u16() } else { 0u16 }
+}
+
+/// Reads the desktop's dark-mode files. Each argument is one file's text, empty when missing:
+/// COSMIC's `is_dark`, GTK's `settings.ini` and KDE's `kdeglobals`, in that order of trust.
+pub fn parse_system_theme(cosmic: str, gtk: str, kde: str) -> Option<wadesk.SystemTheme> {
+    let c = trim_ws(cosmic)
+    if c == "true" { return .Some(wadesk.SystemTheme.Dark) }
+    if c == "false" { return .Some(wadesk.SystemTheme.Light) }
+    for line in gtk.lines() {
+        let t = ascii_lower(line.replace(" ", ""))
+        if t == "gtk-application-prefer-dark-theme=1" || t == "gtk-application-prefer-dark-theme=true" { return .Some(wadesk.SystemTheme.Dark) }
+        if t == "gtk-application-prefer-dark-theme=0" || t == "gtk-application-prefer-dark-theme=false" { return .Some(wadesk.SystemTheme.Light) }
+        if t.starts_with("gtk-theme-name=") && t.ends_with("dark") { return .Some(wadesk.SystemTheme.Dark) }
+    }
+    for line in kde.lines() {
+        let t = ascii_lower(line.replace(" ", ""))
+        if t.starts_with("colorscheme=") { return .Some(if t.contains("dark") { wadesk.SystemTheme.Dark } else { wadesk.SystemTheme.Light }) }
+    }
+    .None
+}

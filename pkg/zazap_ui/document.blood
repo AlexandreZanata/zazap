@@ -1,0 +1,144 @@
+/// Format-neutral page model shown by the document preview, plus plain-text pagination.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum DocFormat { Pdf, Image, Text }
+
+@derive(Copy, Eq, Show)
+pub enum DocErrorKind {
+    /// The format is known but has no renderer here; saving a copy still works.
+    Unsupported,
+    /// The PDF asks for a password.
+    Encrypted,
+    /// The bytes do not form a valid document.
+    Malformed,
+    /// Above `MAX_DOC_BYTES` or the raster limit.
+    TooLarge,
+}
+
+@derive(Copy, Eq, Show)
+pub struct DocError { pub kind: DocErrorKind }
+
+pub const MAX_DOC_BYTES: u64 = 100_663_296u64
+pub const MAX_TEXT_LINES: u64 = 5_000u64
+
+/// One run of text; `x`,`y` is the left end of its baseline, from the page's top left.
+@derive(Eq, Show)
+pub struct DocText {
+    pub x: f32,
+    pub y: f32,
+    pub size: f32,
+    /// Advance width in the source document, 0 when unknown.
+    pub width: f32,
+    pub bold: bool,
+    pub mono: bool,
+    pub color: u32,
+    pub text: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DocShape {
+    Fill { x: f32, y: f32, w: f32, h: f32, color: u32 },
+    Line { x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32 },
+    Tri { x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, color: u32 },
+}
+
+/// A picture placed on a page. `raster` indexes `DocPage.rasters`; `.None` draws a labelled frame.
+@derive(Copy, Eq, Show)
+pub struct DocImage {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub raster: Option<u64>,
+}
+
+pub struct DocPage {
+    pub w: f32,
+    pub h: f32,
+    pub texts: Vec<DocText>,
+    pub shapes: Vec<DocShape>,
+    pub images: Vec<DocImage>,
+    pub rasters: Vec<Raster>,
+    /// Something on the page could not be reproduced; the viewer says so.
+    pub partial: bool,
+}
+
+pub fn empty_page(w: f32, h: f32) -> DocPage {
+    DocPage { w, h, texts: [], shapes: [], images: [], rasters: [], partial: false }
+}
+
+fn doc_fail(kind: DocErrorKind) -> DocError { DocError { kind } }
+
+pub fn doc_error_text(kind: DocErrorKind) -> str {
+    match kind {
+        DocErrorKind.Unsupported => "Este formato não tem prévia. Você ainda pode salvar uma cópia.",
+        DocErrorKind.Encrypted => "Este PDF está protegido por senha.",
+        DocErrorKind.Malformed => "O arquivo está danificado ou incompleto.",
+        DocErrorKind.TooLarge => "O arquivo é grande demais para a prévia.",
+    }
+}
+
+/// Decides the format from the bytes; the declared MIME type only separates text from binary.
+pub fn sniff_format(d: [u8], mime: str) -> Option<DocFormat> {
+    if is_pdf(d) { return .Some(DocFormat.Pdf) }
+    if is_png(d) || is_jpeg(d) { return .Some(DocFormat.Image) }
+    if mime.starts_with("text/") || mime == "application/json" || mime == "application/xml" { return .Some(DocFormat.Text) }
+    .None
+}
+
+/// Valid UTF-8 text without control bytes, cut into display lines.
+pub fn text_lines(d: [u8]) -> (Vec<str>, bool) fails { DocError } {
+    for b in d {
+        if b < 9u8 || (b > 13u8 && b < 32u8) { fail doc_fail(DocErrorKind.Malformed) }
+    }
+    let text = try { std.text.from_utf8_slice(d)? } catch { _ => fail doc_fail(DocErrorKind.Malformed) }
+    let all = text.lines()
+    let out: Vec<str> = []
+    for i in 0..std.num.min<u64>(all.len(), MAX_TEXT_LINES) { out.push(all[i].replace("\t", "    ")) }
+    (out, all.len() > MAX_TEXT_LINES)
+}
+
+priv const TEXT_COLUMNS: u64 = 92u64
+priv const TEXT_ROWS: u64 = 56u64
+const A4_W: f32 = 595.0
+const A4_H: f32 = 842.0
+
+/// Breaks long lines at `TEXT_COLUMNS` characters, so a text file reads like a printed page.
+pub fn wrap_text(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in lines {
+        let from = 0u64
+        let at = 0u64
+        let count = 0u64
+        while at < line.len() {
+            if count == TEXT_COLUMNS { out.push(line[from..at].clone()); from = at; count = 0u64 }
+            at += std.text.scalar_len(line.byte(at))
+            count += 1u64
+        }
+        out.push(line[std.num.min<u64>(from, line.len())..line.len()].clone())
+    }
+    out
+}
+
+pub fn text_page_count(wrapped: [str]) -> u64 { std.num.max<u64>(1u64, (wrapped.len() + TEXT_ROWS - 1u64) / TEXT_ROWS) }
+
+/// Page `ix` of a text document, drawn in the monospaced face.
+pub fn text_page(wrapped: [str], ix: u64) -> DocPage {
+    let p = empty_page(A4_W, A4_H)
+    let from = ix * TEXT_ROWS
+    for i in from..std.num.min<u64>(wrapped.len(), from + TEXT_ROWS) {
+        if !wrapped[i].is_empty() {
+            p.texts.push(DocText { x: 40.0, y: 52.0 + (i - from).to_f32() * 13.4, size: 9.2, width: 0.0, bold: false, mono: true, color: 0x1A1A1Au32, text: wrapped[i].clone() })
+        }
+    }
+    p
+}
+
+/// A picture shown as a one-page document at one point per pixel.
+pub fn image_page(raster: Raster) -> DocPage {
+    let p = empty_page(raster.w.to_f32(), raster.h.to_f32())
+    p.images.push(DocImage { x: 0.0, y: 0.0, w: p.w, h: p.h, raster: .Some(0u64) })
+    p.rasters.push(raster.clone())
+    p
+}

@@ -7,7 +7,10 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
 
 - Native Zazap UI library (`pkg/zazap_ui`) and four-theme demo (`apps/zazap-ui`): classic dark/light and
   minimal light/dark, deterministic Abastevo Dev conversation, Ctrl+K search, filters, drafts, code block
-  copy/insert, settings theme persistence, responsive/narrow layout, virtual history.
+  copy/insert, settings theme persistence, responsive/narrow layout, virtual history. It also has linking,
+  media, document preview (PDF, PNG, JPEG, text), calls, status, channels, communities, business and settings
+  screens, all over local demonstration data. Known limits: real screen readers do not work on Linux yet
+  (`pkg/ui` 0.0.28), and secondary screens are in Portuguese only. See `docs/design/zazap/AUDIT.md`.
 - M3: pure-Blood `wacrypto` (AES-256-CBC/PKCS#7, HMAC/HKDF/encrypt-then-MAC, X25519, XEdDSA) and `wanoise`
   (Noise_XX_25519_AESGCM_SHA256 handshake, transport cipher, 3-byte framing, WA `06 03` header profile).
 - M4: pure-Blood `wasignal` (classic Signal v3 X3DH + Double Ratchet, XEdDSA signed prekeys, skipped-key

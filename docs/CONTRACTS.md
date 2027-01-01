@@ -125,22 +125,63 @@ Invariants tested (`pkg/zazap_ui/zazap_ui_tests.blood`):
 - Accessibility labels exist for all six screen states (`screen_accessible_label`) and the adapter exposes click/field/action labels; focus order is exercised by the Scene keyboard tests.
 - Theme persistence: `prefs_encode(theme)` / `prefs_decode(text)` round-trips all four themes with unknown/empty values falling back to `classic-dark`; the adapter persists via `std.sys.Fs` (`config_dir/zazap/ui.prefs`) and restores on startup unless `--ephemeral` is passed.
 
+### Document preview state machine (`preview.blood::preview_step`)
+
+Universe: **6 phases** — `Closed`, `Loading`, `Ready`, `Unsupported`, `Failed`, `Missing`.
+Events: **7** — `Open`, `Loaded`, `Reject`, `Fail`, `Miss`, `Retry`, `Close`.
+Allowed transitions: **13** of **42** pairs; the remaining **29** return `.Err(InvalidTransition)`.
+
+| Phase \ Event | Open | Loaded | Reject | Fail | Miss | Retry | Close |
+|---|---|---|---|---|---|---|---|
+| `Closed` | Loading | Err | Err | Err | Err | Err | Err |
+| `Loading` | Err | Ready | Unsupported | Failed | Missing | Err | Closed |
+| `Ready` | Err | Err | Err | Err | Missing | Err | Closed |
+| `Unsupported` | Err | Err | Err | Err | Err | Err | Closed |
+| `Failed` | Err | Err | Err | Err | Err | Loading | Closed |
+| `Missing` | Err | Err | Err | Err | Err | Loading | Closed |
+
+Invariants tested (`pkg/zazap_ui/viewer_tests.blood`): both universes complete and distinct; all 42 pairs match an independent oracle; every phase is reachable from `Closed` and can be closed; `Ready` comes only from `Loading`; answers for a file that is no longer open are ignored; page and zoom stay in range (25% to 400%). The phase is never persisted.
+
+### Linking state machine (`link.blood::link_step`)
+
+This drives the linking screens of the local demonstration. It performs no pairing: the network contract is `waclient`'s (§8).
+
+Universe: **7 phases** — `ShowingQr`, `QrExpired`, `EnteringPhone`, `ShowingCode`, `Linking`, `Linked`, `Failed`.
+Events: **9** — `RefreshQr`, `Expire`, `UsePhone`, `UseQr`, `SubmitPhone`, `Confirmed`, `Complete`, `Fail`, `Unlink`.
+Allowed transitions: **17** of **63** pairs; the remaining **46** return `.Err(InvalidTransition)`.
+
+| Phase \ Event | RefreshQr | Expire | UsePhone | UseQr | SubmitPhone | Confirmed | Complete | Fail | Unlink |
+|---|---|---|---|---|---|---|---|---|---|
+| `ShowingQr` | Err | QrExpired | EnteringPhone | Err | Err | Linking | Err | Failed | Err |
+| `QrExpired` | ShowingQr | Err | EnteringPhone | Err | Err | Err | Err | Err | Err |
+| `EnteringPhone` | Err | Err | Err | ShowingQr | ShowingCode | Err | Err | Err | Err |
+| `ShowingCode` | Err | EnteringPhone | Err | ShowingQr | Err | Linking | Err | Failed | Err |
+| `Linking` | Err | Err | Err | Err | Err | Err | Linked | Failed | Err |
+| `Linked` | Err | Err | Err | Err | Err | Err | Err | Err | ShowingQr |
+| `Failed` | ShowingQr | Err | EnteringPhone | Err | Err | Err | Err | Err | Err |
+
+Invariants tested (`pkg/zazap_ui/viewer_tests.blood`): all 63 pairs match an independent oracle; every phase is reachable; `Linked` comes only from `Linking`, so a code on screen never counts as linked; `SubmitPhone` is refused while the number is not 10 to 15 digits; the demonstration QR lacks the timing pattern, so no phone can read it. The phase is never persisted.
+
 ### Pure UI contracts and coverage
 
 | Area | Module | Tested invariants |
 |---|---|---|
-| Themes/tokens | `theme.blood` | Four role-based palettes matching `docs/design/zazap/zazap-tokens.json`; default `classic-dark`; exact colors for canvas/accent/sent/author/keyword/focus; WCAG ≥4.5:1 for text pairs and ≥3:1 for focus/borders/receipts in all four themes; minimal themes neutral on every UI role, with exactly the three exceptions (person avatars natural, bubble author terracotta/peach, TS badge + code syntax colors); group/brand/landscape grayscale in minimal themes |
-| Layout | `layout.blood` | Reference geometry at 793×496 pt / 2× scale (rail 40, sidebar 206, header 44, row 42.5, avatar 32, composer 35 with 10/12 insets), narrow breakpoint 560 pt, responsive 1280×720 / 1920×1080 and 100/125/150% logical scales in adapter tests |
+| Themes/tokens | `theme.blood` | Four role-based palettes matching `docs/design/zazap/zazap-tokens.json` (including `nav`, `onNav`, `hairline` and `danger`); default `classic-dark`; exact colors for canvas/accent/sent/author/keyword/focus; WCAG ≥4.5:1 for text pairs and ≥3:1 for focus/borders/receipts in all four themes; minimal themes neutral on every UI role, with exactly the three exceptions (person avatars natural, bubble author terracotta/peach, TS badge + code syntax colors); group/brand/landscape grayscale in minimal themes |
+| Layout | `layout.blood` | Reference geometry at 793×496 pt / 2× scale (rail 40, sidebar 206, header 44, row 42, avatar 32, composer 35 with 10/12 insets), narrow breakpoint 560 pt, responsive 1280×720 / 1920×1080 and 100/125/150% logical scales in adapter tests |
 | Syntax | `syntax.blood` | Exact TypeScript snippet spans: keyword `function`/`return`, function `autonomia`, types `number`; contiguous coverage; unknown language degrades to plain monospace; `SyntaxCache` reuses spans across theme changes |
 | Data | `data.blood` | Nine deterministic contacts, five Abastevo Dev messages with authors/times/receipts/reaction and the exact code block; demo stays separate from protocol data |
 | Virtualization | `virtual.blood` | `VirtualIndex` binary-search visible window, overscan bound, anchor-preserving prepend/recalculation; 100k messages / 10k chats bounded to visible rows |
 | State behavior | `state.blood` | Filters (Todas/Não lidas/Favoritas/Grupos), search generation cancellation (`apply_search_results` drops stale results), per-conversation drafts, local send appends message + preview, Shift+Enter newline, code insertion, copy request contains only exact code (`CODE_SOURCE`) with no metadata, `CopyResult(false)` shows failure (never “Copiado”), copy success shows “Copiado”, bounded code scroll, virtual message scroll, keyboard selection movement; theme change preserves conversation, selection, draft, focus, reading position and history |
+| Sections and settings | `sections.blood`, `settings.blood`, `strings.blood` | Opening a section resets its selection; archive, star and mute are reversible; calls follow the `wacall` lifecycle and orders the `wabiz` rules; switches, zoom (50 to 200%), proxy and language keep `wadesk` settings valid; every interface string exists in the 7 supported languages |
+| Documents | `document.blood`, `pdf.blood`, `raster.blood`, `media.blood` | Format detection trusts bytes, not names; PDF text, lines, fonts and accents; damaged, truncated, encrypted and hostile PDF, PNG and JPEG input fails with a reason; transfer actions are offered only when the `wamedia` transfer contract accepts them; a file missing from the cache becomes `Missing` |
+| Icons | `scripts/gen_zazap_icons.py` | SVG sources compile to `icon_paths.blood`; unsupported SVG features are errors; `--check` fails when the table or the index is stale |
 | Synthetic scale | `synthetic.blood` | On-demand 10,000 chats / 100,000 messages; materialization test renders <800 scene nodes and ≤20 visible contacts/messages |
 | Native adapter | `apps/zazap-ui/app_tests.blood` | Real `pkg/ui` Scene headless tests: all four themes same geometry/a11y and minimal omits wallpaper node; click chat/filters/settings/theme/back; Ctrl+K search focus/query/filter/Esc clear; composer typing/Shift+Enter/Enter send/code button; copy request + failure/success labels; narrow resize transitions; arrow-key chat navigation with maintained search focus; wheel virtual history scroll; long-text wrapping within chat width; no-results state; theme change while typing preserving draft/chat; responsive resizes; prefs filesystem round-trip |
+| Native screens | `apps/zazap-ui/screen_tests.blood` | 50 states in each theme with no contrast or layout finding; names, roles, selection and delivery in the accessibility tree; Tab order and visible focus; every popup takes the keyboard and Escape returns it to the button that opened it; pointer accuracy at 50, 100 and 200% zoom; preview by keyboard; media cache by plain identifier only; saved copies never replace a file |
 
 Feature progress (local demo vs integrated protocol) is tracked in `README.md` and `docs/RECON.md`; this contract covers presentation/interaction only and does not alter protocol, authentication or network code.
 
-Tests: 21 UI tests (11 core UI + 10 native adapter), workspace total 49/49, 0 lint.
+Tests: 76 UI tests (43 core UI + 33 native adapter), workspace total 187/187, 0 lint.
 
 ## 6. Implemented contract: wacrypto + wanoise (M3)
 

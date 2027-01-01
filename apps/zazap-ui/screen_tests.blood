@@ -1,0 +1,390 @@
+/// Every screen, drawn headless: layout, contrast, names and the work behind previews and files.
+namespace zazap_ui_app
+
+/// One state per screen or dialog, in the words of `--state`.
+priv fn screens() -> Vec<str> {
+    [
+        "", "chat:1", "chat:1,scroll:-200", "chat:2", "chat:3", "chat:4", "chat:5", "chat:7", "filter:unread", "search:zzz",
+        "draft:uma|duas|tres", "draft:oi,send", "menu:main", "menu:chat", "menu:call", "menu:attach", "menu:emoji", "menu:unlink", "menu:message:3",
+        "attach:/nao/existe.pdf", "section:status", "section:status,pick:1", "section:channels,pick:1", "section:communities", "section:calls",
+        "section:business,product:1", "section:starred", "section:archived", "settings:appearance", "settings:general", "settings:notifications",
+        "settings:privacy", "settings:network,proxy", "settings:devices", "link:qr", "link:expired", "link:phone", "link:code", "link:linking",
+        "link:failed", "call:voice", "ring", "call:voice,answer", "call:voice,hangup", "chat:1,preview:3", "chat:5,preview:1", "chat:5,preview:2",
+        "chat:6,preview:1", "privacy", "locale:en",
+    ]
+}
+
+/// The demonstration in a named state, with its document open when the state asks for one.
+priv fn staged(theme: zazap_ui.ThemeId, w: f32, h: f32, state: str) -> Demo needs { std.sys.Fs } {
+    let d = demo_with(zazap_ui.new_state(theme), w, h)
+    sync_view(mut d)
+    let unknown = run_script(mut d, state)
+    assert unknown is .None
+    if d.app.preview.phase is zazap_ui.PreviewPhase.Loading {
+        for ev in open_document(mut d) { zazap_ui.apply(mut d.app, ev) }
+    }
+    d
+}
+
+priv fn look(theme: zazap_ui.ThemeId) -> ui.tokens.Theme {
+    if is_light(theme) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+}
+
+/// Names every state with a finding, so a failure says where to look.
+priv fn audit(theme: zazap_ui.ThemeId) -> str needs { std.sys.Fs } {
+    let bad = ""
+    for state in screens() {
+        let d = staged(theme, 793.0, 496.0, state)
+        let w = drawn(d)
+        let found: Vec<ui.LayoutFinding> = []
+        ui.lint_contrast(w, ui.ContrastConfig { theme: look(theme) }, mut found)
+        if !found.is_empty() { bad.push(" contrast[${state}]=${found.len()}") }
+        let layout = ui.lint_layout(w, ui.LayoutLintConfig { theme: look(theme), min_hit_pt: MIN_TARGET })
+        if !layout.is_empty() { bad.push(" layout[${state}]=${layout.len()}") }
+    }
+    bad
+}
+
+test "every screen keeps readable contrast and a clean layout in the classic dark theme" {
+    provide { std.sys.Host } { assert audit(zazap_ui.ThemeId.ClassicDark) == "" }
+}
+
+test "every screen keeps readable contrast and a clean layout in the classic light theme" {
+    provide { std.sys.Host } { assert audit(zazap_ui.ThemeId.ClassicLight) == "" }
+}
+
+test "every screen keeps readable contrast and a clean layout in the minimal light theme" {
+    provide { std.sys.Host } { assert audit(zazap_ui.ThemeId.MinimalLight) == "" }
+}
+
+test "every screen keeps readable contrast and a clean layout in the minimal dark theme" {
+    provide { std.sys.Host } { assert audit(zazap_ui.ThemeId.MinimalDark) == "" }
+}
+
+/// Collects what a screen reader says on reaching each asked node.
+pub struct Reader { ask: Vec<ui.Id>, said: Vec<str> }
+
+impl ui.engine.Backend for Reader {
+    fn present(mut sh: Reader, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
+        let _ = (decl.len(), shown.live_row_len(), out.hits.len(), kind)
+    }
+    fn access(mut sh: Reader, a: ui.engine.Access) { for id in sh.ask { sh.said.push(a.speak(id)) } }
+    fn fullscreen(mut sh: Reader) { sh.said.clear() }
+    fn projects_paint() -> bool { false }
+}
+
+priv fn spoken(d: Demo, ids: Vec<ui.Id>) -> Vec<str> {
+    let w = ui.Scene.open<Msg>(256, d.win_w, d.win_h)
+    w.prefer(.Instant)
+    let sh = Reader { ask: ids.clone(), said: [] }
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    sh.said
+}
+
+priv fn rail(key: str) -> ui.Id { root_id().child("rail").child(key) }
+priv fn message_list_id() -> ui.Id { root_id().child("chat").child("chat-body").child("chat-content").child("messages").child("message-list") }
+priv fn preview_id() -> ui.Id { ui.key("window").child("layers").child("preview") }
+
+test "a screen reader hears roles, names, selection and delivery" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let said = spoken(d, [rail("nav-chats"), rail("nav-status"), rail("nav-account"), search_field_id(), message_list_id().child("msg-2"), message_list_id().child("msg-5")])
+    assert said == [
+        "Conversas, button, selected", "Status, button", "Conta e dispositivos, button", "Buscar conversas, text field",
+        // `speak` writes one `?` per byte outside ASCII.
+        "Voc??, 15:39, lida: Claro! Me manda o trecho., group", "Ana Souza, 15:42: Boa! Vou abrir o PR., group",
+    ]
+}
+
+test "Tab walks the rail in order and shows the focus ring" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = drawn(d)
+    for key in ["nav-chats", "nav-status", "nav-channels", "nav-communities", "nav-archived", "nav-starred", "nav-settings", "nav-account"] {
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.Tab, mods: ui.Mods {} })
+        assert w.focused() == rail(key) && w.focus_visible()
+    }
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert d.app.screen is zazap_ui.ScreenState.WideSettings && d.app.settings_page is zazap_ui.SettingsPage.Devices
+}
+
+test "the pointer hits what it sees at every zoom the scene applies itself" {
+    for percent in [50u32, 100u32, 200u32] {
+        let d = demo_with(zazap_ui.new_state(zazap_ui.ThemeId.ClassicLight), 1280.0, 900.0)
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Zoom(percent.to_i32() - 100i32))
+        sync_view(mut d)
+        assert d.app.view_w == 1280.0 * 100.0 / percent.to_f32()
+        let w = drawn(d)
+        let r = must(w, rail("nav-settings"))
+        assert r.w == 30.0 * percent.to_f32() / 100.0
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        input_scene(mut d, mut w, .Move { x, y })
+        input_scene(mut d, mut w, .Down { x, y })
+        input_scene(mut d, mut w, .Up { x, y })
+        assert zazap_ui.is_settings(d.app.screen)
+    }
+}
+
+test "a window host that scales the interface leaves nothing for the scene" {
+    let d = demo_with(zazap_ui.new_state(zazap_ui.ThemeId.ClassicLight), 1280.0, 900.0)
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Zoom(50i32))
+    assert zoom_rest(d) == 1.5
+    d.host_zoom = 150u32
+    assert zoom_rest(d) == 1.0
+    sync_view(mut d)
+    assert d.app.view_w == 1280.0 && d.app.view_h == 900.0
+}
+
+test "code wider than its bubble scrolls by columns and never leaves the window" {
+    let d = demo_with(zazap_ui.new_state(zazap_ui.ThemeId.MinimalDark), 360.0, 560.0)
+    sync_view(mut d)
+    let w = drawn(d)
+    let block = message_list_id().child("msg-3").child("recv-body").child("recv-bubble-3").child("code-block")
+    let r = must(w, block)
+    assert r.x >= 0.0 && r.x + r.w <= 360.0
+    let thumb = block.child("code-track").child("thumb")
+    let before = must(w, thumb)
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.CodeScroll(1_000i64))
+    redraw(mut w, d)
+    let after = must(w, thumb)
+    assert after.x > before.x && after.w == before.w
+    let wide = drawn(new_demo(zazap_ui.ThemeId.MinimalDark))
+    assert wide.rect_of(block) is .Some(_) && wide.rect_of(block.child("code-track")) is .None
+}
+
+test "the preview opens a PDF, turns pages with the keyboard and closes with Escape" {
+    provide { std.sys.Host } {
+        let d = staged(zazap_ui.ThemeId.ClassicLight, 793.0, 496.0, "chat:1,preview:3")
+        assert d.app.preview.phase is zazap_ui.PreviewPhase.Ready && d.app.preview.pages == 3u64
+        let w = drawn(d)
+        let _ = must(w, preview_id().child("preview-bar"))
+        assert !d.doc.page.texts.is_empty()
+        let first = d.doc.page.texts[0u64].text.clone()
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.Left, mods: ui.Mods {} })
+        assert d.app.preview.page == 0u64
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.PageDown, mods: ui.Mods {} })
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.Right, mods: ui.Mods {} })
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.Right, mods: ui.Mods {} })
+        assert d.app.preview.page == 2u64
+        let ev = turn_document(mut d)
+        zazap_ui.apply(mut d.app, ev)
+        assert d.doc.page_ix == 2u64 && !(d.doc.page.texts[0u64].text == first) && !d.app.preview.partial
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+        assert d.app.preview.phase is zazap_ui.PreviewPhase.Closed
+        redraw(mut w, d)
+        assert w.rect_of(preview_id()) is .None
+    }
+}
+
+test "every popup takes the keyboard and Escape gives it back to the control that opened it" {
+    let panel = popup_panel_id()
+    let outside = ui.key("window").child("layers").child("popup").child("backdrop")
+    let actions = message_list_id().child("msg-3").child("actions")
+    let unlink = root_id().child("settings").child("settings-scroll-devices").child("settings-column").child("device-actions").child("unlink")
+    for open in [
+        zazap_ui.Overlay.MainMenu, zazap_ui.Overlay.ChatMenu, zazap_ui.Overlay.CallMenu, zazap_ui.Overlay.Attach, zazap_ui.Overlay.Emoji,
+        zazap_ui.Overlay.ConfirmUnlink, zazap_ui.Overlay.MessageMenu(3u64),
+    ] {
+        let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+        if open is zazap_ui.Overlay.ConfirmUnlink { assert run_script(mut d, "settings:devices") is .None }
+        let w = drawn(d)
+        let button = popup_opener(open) ?? if open is zazap_ui.Overlay.ConfirmUnlink { unlink } else { actions }
+        input_scene(mut d, mut w, .Activate { id: button })
+        redraw(mut w, d)
+        assert d.app.overlay == open
+        let box = must(w, panel)
+        let first = w.focused()
+        assert popup_entry(d.app) is .Some(x) && x == first
+        for _ in 0u64..6u64 {
+            let r = must(w, w.focused())
+            let inside = r.x >= box.x && r.y >= box.y && r.x + r.w <= box.x + box.w && r.y + r.h <= box.y + box.h
+            assert inside || w.focused() == outside
+            input_scene(mut d, mut w, .Key { key: ui.KeyIn.Tab, mods: ui.Mods {} })
+        }
+        input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+        redraw(mut w, d)
+        assert d.app.overlay is zazap_ui.Overlay.None
+        if popup_opener(open) is .Some(back) { assert w.focused() == back }
+    }
+}
+
+test "pressing outside a popup closes it and pressing its panel does not" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    assert run_script(mut d, "menu:emoji") is .None
+    let w = drawn(d)
+    let box = must(w, popup_panel_id())
+    input_scene(mut d, mut w, .Down { x: box.x + 2.0, y: box.y + 2.0 })
+    input_scene(mut d, mut w, .Up { x: box.x + 2.0, y: box.y + 2.0 })
+    assert d.app.overlay is zazap_ui.Overlay.Emoji
+    input_scene(mut d, mut w, .Down { x: 700.0, y: 100.0 })
+    input_scene(mut d, mut w, .Up { x: 700.0, y: 100.0 })
+    assert d.app.overlay is zazap_ui.Overlay.None
+}
+
+test "icon strokes are heavier in dark ink than in light ink in every theme" {
+    for t in [zazap_ui.ThemeId.ClassicDark, zazap_ui.ThemeId.ClassicLight, zazap_ui.ThemeId.MinimalLight, zazap_ui.ThemeId.MinimalDark] {
+        let want: f32 = if is_light(t) { 1.18 } else { 0.84 }
+        assert stroke_gain(hue(t, zazap_ui.ColorRole.Text)) == want
+        assert stroke_gain(hue(t, zazap_ui.ColorRole.Muted)) == want
+    }
+}
+
+test "Escape leaves the call screen" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    assert run_script(mut d, "call:voice,hangup") is .None
+    let w = drawn(d)
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert d.app.call.phase is wacall.CallPhase.Idle
+}
+
+test "files the preview cannot show end in an honest state" {
+    provide { std.sys.Host } {
+        let damaged = staged(zazap_ui.ThemeId.ClassicLight, 793.0, 496.0, "chat:5,preview:1")
+        assert damaged.app.preview.phase is zazap_ui.PreviewPhase.Failed
+        let sheet = staged(zazap_ui.ThemeId.ClassicLight, 793.0, 496.0, "chat:5,preview:2")
+        assert sheet.app.preview.phase is zazap_ui.PreviewPhase.Unsupported
+        let gone = staged(zazap_ui.ThemeId.ClassicLight, 793.0, 496.0, "chat:6,preview:1")
+        assert gone.app.preview.phase is zazap_ui.PreviewPhase.Missing
+        for d in [damaged, sheet, gone] { assert drawn(d).rect_of(preview_id().child("preview-bar")) is .None }
+    }
+}
+
+test "the media cache is read by plain identifiers only" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_cache_")?
+        defer std.r#test.TempDir.close(move td)?
+        let dir = std.path.join(td.path(), "cache")
+        assert ensure_dir(dir)
+        std.sys.Fs.write_atomic(std.path.join(dir, "abc.bin"), "na cache")?
+        std.sys.Fs.write_atomic(std.path.join(td.path(), "fora.bin"), "fora")?
+        assert read_cached(dir, "abc") == "na cache"
+        assert read_cached(dir, "../fora") == "" && read_cached(dir, "nada") == "" && read_cached("", "abc") == ""
+        assert cache_path(dir, "..") is .None && cache_path(dir, "a/b") is .None && cache_path(dir, "") is .None
+    }
+}
+
+priv fn read_cached(dir: str, id: str) -> str needs { std.sys.Fs } {
+    let a = zazap_ui.attachment(wamedia.MediaKind.Document, "x.txt", "text/plain", 1u64, zazap_ui.MediaSource.Cache(id.clone()))
+    let out = ""
+    if read_source(a, dir) is Loaded.Bytes(bytes) { for b in bytes { out.push_char(std.text.Char(b.to_u32())) } }
+    out
+}
+
+test "saving a copy numbers new files and never replaces one" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_save_")?
+        defer std.r#test.TempDir.close(move td)?
+        let dir = std.path.join(td.path(), "Downloads")
+        let source = std.path.join(td.path(), "nota.txt")
+        std.sys.Fs.write_atomic(source, "original")?
+        let a = zazap_ui.attachment(wamedia.MediaKind.Document, "nota.txt", "text/plain", 8u64, zazap_ui.MediaSource.File(source))
+        let first = save_copy(a, "", dir)
+        assert first == "Salvo em ${std.path.join(dir, "nota.txt")}"
+        std.sys.Fs.write_atomic(std.path.join(dir, "nota.txt"), "editado depois")?
+        let second = save_copy(a, "", dir)
+        assert second == "Salvo em ${std.path.join(dir, zazap_ui.numbered_name("nota.txt", 2u64))}"
+        assert std.sys.Fs.read_text(std.path.join(dir, "nota.txt"))? == "editado depois"
+        assert save_copy(a, "", "") == "Não encontrei a pasta de downloads."
+        let gone = zazap_ui.attachment(wamedia.MediaKind.Document, "x.txt", "text/plain", 1u64, zazap_ui.MediaSource.Cache("nada"))
+        assert save_copy(gone, td.path(), dir) == "O arquivo não está mais disponível."
+    }
+}
+
+test "attaching checks the file before it reaches the conversation" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_attach_")?
+        defer std.r#test.TempDir.close(move td)?
+        let good = std.path.join(td.path(), "nota.txt")
+        let fake = std.path.join(td.path(), "foto.png")
+        let empty = std.path.join(td.path(), "vazio.txt")
+        std.sys.Fs.write_atomic(good, "Primeira linha\nSegunda linha")?
+        std.sys.Fs.write_atomic(fake, "isto é texto")?
+        std.sys.Fs.write_atomic(empty, "")?
+        for path in [fake, empty, std.path.join(td.path(), "nada.pdf"), std.path.join(td.path(), "programa.exe"), td.path().clone(), "/"] {
+            assert attach_event(path, "") is zazap_ui.AppEvent.AttachFailed(_)
+        }
+        let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+        let before = d.app.chats[0u64].messages.len()
+        let ev = attach_event("~/nota.txt", td.path())
+        zazap_ui.apply(mut d.app, ev)
+        assert d.app.chats[0u64].messages.len() == before + 1u64
+        let m = d.app.chats[0u64].messages[before].clone()
+        assert m.from_me && m.receipt is zazap_ui.Receipt.Pending
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.OpenPreview(m.id))
+        for x in open_document(mut d) { zazap_ui.apply(mut d.app, x) }
+        assert d.app.preview.phase is zazap_ui.PreviewPhase.Ready && d.doc.lines == ["Primeira linha", "Segunda linha"]
+    }
+}
+
+test "pictures get one cropped thumbnail each" {
+    provide { std.sys.Host } {
+        let d = staged(zazap_ui.ThemeId.ClassicDark, 793.0, 496.0, "chat:1")
+        let .Some(x) = next_thumb(d) else { assert false; return }
+        let .Some(r) = thumb_raster(x.1, "") else { assert false; return }
+        assert r.w <= 2u64 * MEDIA_W.to_u64() && r.rgba.len() == r.w * r.h * 4u64
+        let ratio = r.w.to_f32() / r.h.to_f32()
+        assert (ratio - MEDIA_W / zazap_ui.PICTURE_H).abs() < 0.03
+        d.thumbs.push(Thumb { chat: 1u64, msg: x.0, image: ui.ImageId.none() })
+        assert next_thumb(d) is .None
+    }
+}
+
+test "linking by phone shows a code and returns to the conversations" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicLight)
+    let w = drawn(d)
+    assert run_script(mut d, "link:phone") is .None
+    redraw(mut w, d)
+    let _ = must(w, root_id().child("link"))
+    assert w.rect_of(rail("nav-chats")) is .None
+    input_scene(mut d, mut w, .Focus { id: phone_field_id() })
+    input_scene(mut d, mut w, .Commit { text: "12" })
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert d.app.link is zazap_ui.LinkPhase.EnteringPhone
+    input_scene(mut d, mut w, .Commit { text: "5511987654321" })
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
+    assert d.app.link is zazap_ui.LinkPhase.ShowingCode
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.Confirmed))
+    assert d.app.link is zazap_ui.LinkPhase.Linking
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.Complete))
+    assert d.app.link is zazap_ui.LinkPhase.Linked
+    redraw(mut w, d)
+    let _ = must(w, rail("nav-chats"))
+}
+
+test "every preference survives a restart and a damaged file falls back to the defaults" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_prefs_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "ui.prefs")
+        let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+        for ev in [
+            zazap_ui.AppEvent.SetTheme(zazap_ui.ThemeId.MinimalLight), zazap_ui.AppEvent.Toggle(zazap_ui.Switch.PrivacyBlur), zazap_ui.AppEvent.Zoom(25i32),
+            zazap_ui.AppEvent.SetProxyMode(wadesk.ProxyMode.Socks5), zazap_ui.AppEvent.ProxyHost("127.0.0.1"), zazap_ui.AppEvent.ProxyPort("9050"),
+        ] { assert saves(ev); zazap_ui.apply(mut d.app, ev) }
+        assert save_settings(td.path(), path, d.app.settings)
+        let back = load_settings(path)
+        assert back.zoom_percent == 125u32 && back.privacy_blur && back.proxy.host == "127.0.0.1" && back.proxy.port == d.app.settings.proxy.port
+        assert zazap_ui.effective_theme(back, wadesk.SystemTheme.Dark) is zazap_ui.ThemeId.MinimalLight
+        std.sys.Fs.write_atomic(path, "zoom=banana\n\u{0}\u{1}")?
+        let fresh = load_settings(path)
+        assert fresh.zoom_percent == 100u32 && !fresh.privacy_blur
+    }
+}
+
+test "the desktop theme is read from COSMIC, GTK or KDE files" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_look_")?
+        defer std.r#test.TempDir.close(move td)?
+        assert read_system_theme("") is .None && read_system_theme(td.path()) is .None
+        let gtk = std.path.join(td.path(), "gtk-4.0")
+        assert ensure_dir(gtk)
+        std.sys.Fs.write_atomic(std.path.join(gtk, "settings.ini"), "[Settings]\ngtk-application-prefer-dark-theme=1\n")?
+        assert read_system_theme(td.path()) is .Some(wadesk.SystemTheme.Dark)
+    }
+}
+
+test "the capture script refuses a step it does not know" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    assert run_script(mut d, "chat:1,voar") is .Some(x) && x == "voar"
+    assert d.app.active_chat == 1u64
+    for state in screens() { assert run_script(mut d, state) is .None }
+}

@@ -37,6 +37,7 @@ pub fn synthetic_state(theme: ThemeId) -> AppState {
             reaction_emoji: "",
             reaction_count: 0u64,
             receipt: Receipt.Read,
+            media: .None,
         }
         first_msgs.push(m)
     }
@@ -53,26 +54,13 @@ pub fn synthetic_state(theme: ThemeId) -> AppState {
             reaction_emoji: "",
             reaction_count: 0u64,
             receipt: Receipt.None,
+            media: .None,
         }
         chats.push(ChatData { chat_id: i, messages: [msg] })
     }
-    let idx = build_message_index(chats[0u64].messages)
-    AppState {
-        theme,
-        contacts,
-        chats,
-        active_chat: 0u64,
-        filter: Filter.All,
-        search_query: "",
-        drafts: Map.new<u64, str>(),
-        screen: ScreenState.WideChat,
-        focus: FocusArea.None,
-        copy_state: CopyState.Idle,
-        pending_copy: .None,
-        code_scroll: 0i64,
-        search_gen: 0u64,
-        search_results: [],
-        msg_index: idx,
-        msg_scroll: 0u64,
-    }
+    let s = new_state(theme)
+    s.msg_index = build_message_index(chats[0u64].messages, message_text_w(layout_for(s.view_w, s.view_h)))
+    s.contacts = move contacts
+    s.chats = move chats
+    s
 }

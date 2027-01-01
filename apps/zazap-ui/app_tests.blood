@@ -1,27 +1,50 @@
 /// Integration tests for the native Zazap UI adapter (pkg/ui headless Scene).
 namespace zazap_ui_app
 
-priv fn test_draw(d: Demo, mut v: ui.View<Msg>) {
-    screen(d.app, d.win_w, d.win_h, mut v)
+fn test_draw(d: Demo, mut v: ui.View<Msg>) {
+    screen(d, mut v)
 }
 
-priv fn test_on(mut d: Demo, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+fn test_on(mut d: Demo, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     update(mut d, move msg, mut cmds)
     move cmds
 }
 
-priv fn new_demo(theme: zazap_ui.ThemeId) -> Demo {
-    Demo {
-        app: zazap_ui.new_state(theme),
-        win_w: 793.0,
-        win_h: 496.0,
-        prefs_dir: "",
-        prefs_path: "",
-        persist_pending: false,
-    }
+fn new_demo(theme: zazap_ui.ThemeId) -> Demo {
+    demo_with(zazap_ui.new_state(theme), 793.0, 496.0)
 }
 
-priv fn input_scene(mut d: Demo, mut w: ui.Scene<Msg>, ev: ui.Input) {
+/// A theme card on the wide appearance page, two per row.
+fn theme_option_id(t: zazap_ui.ThemeId) -> ui.Id {
+    let all = zazap_ui.all_themes()
+    let row = 0u64
+    for i in 0..all.len() { if all[i] == t { row = i / 2u64 } }
+    root_id().child("settings").child("settings-scroll-appearance").child("settings-column")
+        .child("theme-options").child("theme-row-${row}").child("theme-${zazap_ui.theme_key(t)}")
+}
+
+/// The rectangle of a node that has to be on screen; a missing one fails the test.
+fn must(w: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let r = w.rect_of(id)
+    assert r is .Some(_)
+    r ?? ui.Rect.zero()
+}
+
+fn redraw(mut w: ui.Scene<Msg>, d: Demo) {
+    let sh = ui.Window.headless(.Dark)
+    w.invalidate()
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+}
+
+/// A headless window with the demonstration already drawn.
+fn drawn(d: Demo) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(256, d.win_w, d.win_h)
+    w.prefer(.Instant)
+    redraw(mut w, d)
+    w
+}
+
+fn input_scene(mut d: Demo, mut w: ui.Scene<Msg>, ev: ui.Input) {
     w.input_with(mut d, ev, test_draw, test_on)
 }
 
@@ -35,22 +58,21 @@ test "native scene renders all four themes with identical geometry and a11y tree
     let n0 = w.node_count()
     assert n0 > 60u64
     assert w.a11y_count() > 0u64
-    let root_id = ui.key("root")
-    let chat_id = ui.key("root").child("chat")
-    let sidebar_id = ui.key("root").child("sidebar")
-    let r0 = w.rect_of(root_id) ?? return
-    let c0 = w.rect_of(chat_id) ?? return
-    let s0 = w.rect_of(sidebar_id) ?? return
+    let chat_id = root_id().child("chat")
+    let sidebar_id = root_id().child("sidebar")
+    let r0 = must(w, root_id())
+    let c0 = must(w, chat_id)
+    let s0 = must(w, sidebar_id)
     for t in zazap_ui.all_themes() {
         d.app.theme = t
         w.invalidate()
         let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-        // Minimal themes omit the wallpaper canvas node (zero allocation); layout stays identical.
-        let expected_nodes = if zazap_ui.is_minimal(t) { n0 - 1u64 } else { n0 }
-        assert w.node_count() == expected_nodes
-        let rt = w.rect_of(root_id) ?? return
-        let ct = w.rect_of(chat_id) ?? return
-        let st = w.rect_of(sidebar_id) ?? return
+        // Minimal themes draw no wallpaper and add the rules beside the date; the panes never move.
+        let wall = root_id().child("chat").child("chat-body").child("wallpaper")
+        assert (w.rect_of(wall) is .None) == zazap_ui.is_minimal(t)
+        let rt = must(w, root_id())
+        let ct = must(w, chat_id)
+        let st = must(w, sidebar_id)
         assert rt == r0 && ct == c0 && st == s0
     }
 }
@@ -62,25 +84,25 @@ test "native scene click interactions: chat, filters, settings, theme and back" 
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
 
-    let row1 = ui.key("root").child("sidebar").child("contact-list").child("contact-row-1")
+    let row1 = root_id().child("sidebar").child("contact-list").child("contact-row-1")
     input_scene(mut d, mut w, .Activate { id: row1 })
     assert d.app.active_chat == 1u64
     assert d.app.screen is zazap_ui.ScreenState.WideChat
 
-    let chip_unread = ui.key("root").child("sidebar").child("filters").child("chip-unread")
+    let chip_unread = root_id().child("sidebar").child("filters").child("chip-unread")
     input_scene(mut d, mut w, .Activate { id: chip_unread })
     assert d.app.filter is zazap_ui.Filter.Unread
     assert zazap_ui.filtered_chat_ids(d.app).len() == 2u64
-    let chip_all = ui.key("root").child("sidebar").child("filters").child("chip-all")
+    let chip_all = root_id().child("sidebar").child("filters").child("chip-all")
     input_scene(mut d, mut w, .Activate { id: chip_all })
     assert d.app.filter is zazap_ui.Filter.All
 
-    let gear = ui.key("root").child("rail").child("nav-settings")
+    let gear = root_id().child("rail").child("nav-settings")
     input_scene(mut d, mut w, .Activate { id: gear })
     assert d.app.screen is zazap_ui.ScreenState.WideSettings && d.app.focus is zazap_ui.FocusArea.Settings
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-    let theme_opt = ui.key("root").child("settings").child("theme-options").child("theme-minimal-light")
+    let theme_opt = theme_option_id(zazap_ui.ThemeId.MinimalLight)
     input_scene(mut d, mut w, .Activate { id: theme_opt })
     assert d.app.theme is zazap_ui.ThemeId.MinimalLight
     assert d.persist_pending
@@ -132,7 +154,7 @@ test "native scene composer: typing, Shift+Enter newline, Enter sends, code butt
     assert d.app.chats[0u64].messages.len() == before + 1u64
     assert zazap_ui.current_draft(d.app).is_empty()
 
-    let code_btn = ui.key("root").child("chat").child("chat-body").child("chat-content").child("composer-wrap").child("composer").child("code-btn")
+    let code_btn = root_id().child("chat").child("chat-body").child("chat-content").child("composer-wrap").child("composer").child("code-btn")
     input_scene(mut d, mut w, .Activate { id: code_btn })
     assert zazap_ui.current_draft(d.app) == zazap_ui.CODE_SOURCE
 }
@@ -143,17 +165,17 @@ test "native scene copy button requests exact code without metadata; failure kee
     w.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-    let copy_btn = ui.key("root").child("chat").child("chat-body").child("chat-content")
-        .child("messages").child("message-list").child("msg-3").child("recv-bubble-3")
+    let copy_btn = root_id().child("chat").child("chat-body").child("chat-content")
+        .child("messages").child("message-list").child("msg-3").child("recv-body").child("recv-bubble-3")
         .child("code-block").child("code-head").child("copy")
     input_scene(mut d, mut w, .Activate { id: copy_btn })
     assert d.app.pending_copy is .Some(v) && v == zazap_ui.CODE_SOURCE
     assert d.app.copy_state is zazap_ui.CopyState.Idle
     // Adapter reports clipboard failure -> never show success.
-    let _ = test_on(mut d, Msg.CopyResult(false), ui.Cmds.new<Msg>())
+    let _ = test_on(mut d, act(zazap_ui.AppEvent.CopyResult(false)), ui.Cmds.new<Msg>())
     assert d.app.copy_state is zazap_ui.CopyState.Failed
     // Clipboard success -> Copied.
-    let _ = test_on(mut d, Msg.CopyResult(true), ui.Cmds.new<Msg>())
+    let _ = test_on(mut d, act(zazap_ui.AppEvent.CopyResult(true)), ui.Cmds.new<Msg>())
     assert d.app.copy_state is zazap_ui.CopyState.Copied
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
@@ -165,7 +187,7 @@ test "native scene narrow resize transitions render list/chat/settings panes" {
     w.prefer(.Instant)
     let sh = ui.Window.headless(.Dark)
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-    let _ = test_on(mut d, Msg.Resized(420.0), ui.Cmds.new<Msg>())
+    let _ = test_on(mut d, Msg.Resized(420.0, 720.0), ui.Cmds.new<Msg>())
     assert d.app.screen is zazap_ui.ScreenState.NarrowChat
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
@@ -173,7 +195,7 @@ test "native scene narrow resize transitions render list/chat/settings panes" {
     assert d.app.screen is zazap_ui.ScreenState.NarrowList
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-    let row0 = ui.key("root").child("sidebar").child("contact-list").child("contact-row-0")
+    let row0 = root_id().child("sidebar").child("contact-list").child("contact-row-0")
     input_scene(mut d, mut w, .Activate { id: row0 })
     assert d.app.screen is zazap_ui.ScreenState.NarrowChat
 }
@@ -211,8 +233,8 @@ test "native scene keyboard arrows navigate filtered chats and wheel scrolls his
     input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
 
     // Wheel over the message list advances the virtual history window.
-    let list_id = ui.key("root").child("chat").child("chat-body").child("chat-content").child("messages")
-    let r = w.rect_of(list_id) ?? return
+    let list_id = root_id().child("chat").child("chat-body").child("chat-content").child("messages")
+    let r = must(w, list_id)
     let px = r.x + r.w * 0.5
     let py = r.y + r.h * 0.5
     input_scene(mut d, mut w, .Move { x: px, y: py })
@@ -235,10 +257,10 @@ test "native scene long text, no results, theme change while typing and responsi
     input_scene(mut d, mut w, .Key { key: ui.KeyIn.Enter, mods: ui.Mods {} })
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-    let bubble = ui.key("root").child("chat").child("chat-body").child("chat-content")
-        .child("messages").child("message-list").child("msg-6").child("sent-bubble-6")
-    let chat_rect = w.rect_of(ui.key("root").child("chat")) ?? return
-    let bubble_rect = w.rect_of(bubble) ?? return
+    let bubble = root_id().child("chat").child("chat-body").child("chat-content")
+        .child("messages").child("message-list").child("msg-6").child("sent-body").child("sent-bubble-6")
+    let chat_rect = must(w, root_id().child("chat"))
+    let bubble_rect = must(w, bubble)
     assert bubble_rect.w <= chat_rect.w
     assert bubble_rect.h > 30.0
 
@@ -246,11 +268,11 @@ test "native scene long text, no results, theme change while typing and responsi
     input_scene(mut d, mut w, .Focus { id: composer_field_id() })
     input_scene(mut d, mut w, .Commit { text: "rascunho em andamento" })
     input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
-    let gear = ui.key("root").child("rail").child("nav-settings")
+    let gear = root_id().child("rail").child("nav-settings")
     input_scene(mut d, mut w, .Activate { id: gear })
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-    let opt = ui.key("root").child("settings").child("theme-options").child("theme-minimal-dark")
+    let opt = theme_option_id(zazap_ui.ThemeId.MinimalDark)
     input_scene(mut d, mut w, .Activate { id: opt })
     assert d.app.theme is zazap_ui.ThemeId.MinimalDark
     assert zazap_ui.current_draft(d.app) == "rascunho em andamento"
@@ -267,8 +289,8 @@ test "native scene long text, no results, theme change while typing and responsi
     w.invalidate()
     let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
     assert zazap_ui.filtered_chat_ids(d.app).is_empty()
-    let empty = ui.key("root").child("sidebar").child("contact-list").child("empty")
-    let er = w.rect_of(empty) ?? return
+    let empty = root_id().child("sidebar").child("contact-list").child("empty")
+    let er = must(w, empty)
     assert er.h > 20.0
     input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
 
@@ -281,10 +303,10 @@ test "native scene long text, no results, theme change while typing and responsi
     ]
     for c in cases {
         input_scene(mut d, mut w, .Resize { width: c.0, height: c.1 })
-        let _ = test_on(mut d, Msg.Resized(c.0), ui.Cmds.new<Msg>())
+        let _ = test_on(mut d, Msg.Resized(c.0, c.1), ui.Cmds.new<Msg>())
         w.invalidate()
         let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
-        let root = w.rect_of(ui.key("root")) ?? return
+        let root = must(w, root_id())
         assert root.w == c.0 && root.h == c.1
     }
 }

@@ -1,0 +1,114 @@
+/// Interface text of the main frame in the locales `wadesk` supports. Secondary screens
+/// (settings details, business, calls) are in Portuguese for now; `tr` never returns a blank.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum Str {
+    Chats, Status, Channels, Communities, Archived, Starred, Calls, Business, Settings,
+    SearchChats, NewChat, More, FilterAll, FilterUnread, FilterFavorites, FilterGroups,
+    NoChats, TypeMessage, Attach, Emoji, CodeBlock, VoiceMessage, SendMessage,
+    Today, Copy, Copied, CopyFailed, Back, Close,
+}
+
+pub const STR_COUNT: u64 = 29u64
+
+fn str_index(k: Str) -> u64 {
+    match k {
+        Str.Chats => 0u64, Str.Status => 1u64, Str.Channels => 2u64, Str.Communities => 3u64, Str.Archived => 4u64,
+        Str.Starred => 5u64, Str.Calls => 6u64, Str.Business => 7u64, Str.Settings => 8u64, Str.SearchChats => 9u64,
+        Str.NewChat => 10u64, Str.More => 11u64, Str.FilterAll => 12u64, Str.FilterUnread => 13u64, Str.FilterFavorites => 14u64,
+        Str.FilterGroups => 15u64, Str.NoChats => 16u64, Str.TypeMessage => 17u64, Str.Attach => 18u64, Str.Emoji => 19u64,
+        Str.CodeBlock => 20u64, Str.VoiceMessage => 21u64, Str.SendMessage => 22u64, Str.Today => 23u64, Str.Copy => 24u64,
+        Str.Copied => 25u64, Str.CopyFailed => 26u64, Str.Back => 27u64, Str.Close => 28u64,
+    }
+}
+
+priv const PT: [str; 29] = [
+    "Conversas", "Status", "Canais", "Comunidades", "Arquivadas", "Favoritas", "Chamadas", "Empresa", "Configurações",
+    "Buscar conversas", "Nova conversa", "Mais opções", "Todas", "Não lidas", "Favoritas", "Grupos",
+    "Nenhuma conversa encontrada", "Digite uma mensagem", "Anexar", "Emojis", "Inserir bloco de código", "Mensagem de voz", "Enviar",
+    "Hoje", "Copiar", "Copiado", "Falha ao copiar", "Voltar", "Fechar",
+]
+priv const EN: [str; 29] = [
+    "Chats", "Status", "Channels", "Communities", "Archived", "Starred", "Calls", "Business", "Settings",
+    "Search chats", "New chat", "More options", "All", "Unread", "Favorites", "Groups",
+    "No chats found", "Type a message", "Attach", "Emoji", "Insert code block", "Voice message", "Send",
+    "Today", "Copy", "Copied", "Copy failed", "Back", "Close",
+]
+priv const ES: [str; 29] = [
+    "Chats", "Estados", "Canales", "Comunidades", "Archivados", "Destacados", "Llamadas", "Empresa", "Ajustes",
+    "Buscar chats", "Nuevo chat", "Más opciones", "Todos", "No leídos", "Favoritos", "Grupos",
+    "No se encontraron chats", "Escribe un mensaje", "Adjuntar", "Emojis", "Insertar bloque de código", "Mensaje de voz", "Enviar",
+    "Hoy", "Copiar", "Copiado", "Error al copiar", "Volver", "Cerrar",
+]
+priv const FR: [str; 29] = [
+    "Discussions", "Statuts", "Chaînes", "Communautés", "Archivées", "Importants", "Appels", "Entreprise", "Paramètres",
+    "Rechercher", "Nouvelle discussion", "Plus d'options", "Toutes", "Non lues", "Favoris", "Groupes",
+    "Aucune discussion trouvée", "Écrivez un message", "Joindre", "Émojis", "Insérer un bloc de code", "Message vocal", "Envoyer",
+    "Aujourd'hui", "Copier", "Copié", "Échec de la copie", "Retour", "Fermer",
+]
+priv const DE: [str; 29] = [
+    "Chats", "Status", "Kanäle", "Communitys", "Archiviert", "Markiert", "Anrufe", "Unternehmen", "Einstellungen",
+    "Chats suchen", "Neuer Chat", "Weitere Optionen", "Alle", "Ungelesen", "Favoriten", "Gruppen",
+    "Keine Chats gefunden", "Nachricht schreiben", "Anhängen", "Emojis", "Codeblock einfügen", "Sprachnachricht", "Senden",
+    "Heute", "Kopieren", "Kopiert", "Kopieren fehlgeschlagen", "Zurück", "Schließen",
+]
+priv const IT: [str; 29] = [
+    "Chat", "Stato", "Canali", "Community", "Archiviate", "Importanti", "Chiamate", "Azienda", "Impostazioni",
+    "Cerca chat", "Nuova chat", "Altre opzioni", "Tutte", "Non lette", "Preferite", "Gruppi",
+    "Nessuna chat trovata", "Scrivi un messaggio", "Allega", "Emoji", "Inserisci blocco di codice", "Messaggio vocale", "Invia",
+    "Oggi", "Copia", "Copiato", "Copia non riuscita", "Indietro", "Chiudi",
+]
+priv const RU: [str; 29] = [
+    "Чаты", "Статус", "Каналы", "Сообщества", "Архив", "Избранное", "Звонки", "Бизнес", "Настройки",
+    "Поиск чатов", "Новый чат", "Другие действия", "Все", "Новые", "Важные", "Группы",
+    "Чаты не найдены", "Введите сообщение", "Прикрепить", "Эмодзи", "Вставить блок кода", "Голосовое сообщение", "Отправить",
+    "Сегодня", "Копировать", "Скопировано", "Не удалось скопировать", "Назад", "Закрыть",
+]
+
+/// Text for `k` in a locale produced by `wadesk.resolve_locale`; unknown locales read English.
+pub fn tr(locale: str, k: Str) -> str {
+    let i = str_index(k)
+    match locale {
+        "pt-BR" => PT[i],
+        "es" => ES[i],
+        "fr" => FR[i],
+        "de" => DE[i],
+        "it" => IT[i],
+        "ru" => RU[i],
+        _ => EN[i],
+    }
+}
+
+pub fn locale_name(l: wadesk.LocaleChoice) -> str {
+    match l {
+        wadesk.LocaleChoice.Auto => "Automático",
+        wadesk.LocaleChoice.PtBr => "Português (Brasil)",
+        wadesk.LocaleChoice.En => "English",
+        wadesk.LocaleChoice.Es => "Español",
+        wadesk.LocaleChoice.Fr => "Français",
+        wadesk.LocaleChoice.De => "Deutsch",
+        wadesk.LocaleChoice.It => "Italiano",
+        wadesk.LocaleChoice.Ru => "Русский",
+    }
+}
+
+pub fn all_locale_choices() -> Vec<wadesk.LocaleChoice> {
+    [
+        wadesk.LocaleChoice.Auto, wadesk.LocaleChoice.PtBr, wadesk.LocaleChoice.En, wadesk.LocaleChoice.Es,
+        wadesk.LocaleChoice.Fr, wadesk.LocaleChoice.De, wadesk.LocaleChoice.It, wadesk.LocaleChoice.Ru,
+    ]
+}
+
+/// Right-to-left when the first strong letter is Hebrew or Arabic, as the Unicode bidi rules
+/// choose a paragraph's direction.
+pub fn is_rtl_text(text: str) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        let c = std.text.scalar_at(text, at)
+        if (c >= 0x590u32 && c <= 0x8FFu32) || (c >= 0xFB1Du32 && c <= 0xFDFFu32) || (c >= 0xFE70u32 && c <= 0xFEFFu32) { return true }
+        if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || (c >= 0xC0u32 && c <= 0x58Fu32) || c >= 0x3040u32 { return false }
+        at = at + std.num.max<u64>(1u64, std.text.scalar_len(text.byte(at)))
+    }
+    false
+}

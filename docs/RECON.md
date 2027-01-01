@@ -89,7 +89,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CHAT-12 | Search within chat; jump to message | Yes | M7 | verify — local chat-filtered message search returns hits; jump UI pending |
 | CHAT-13 | Chat list filters (All/Unread/Favorites/Groups/Communities as available) | Rollout | M7 | verify — UI demo local (Todas/Não lidas/Favoritas/Grupos); communities pending |
 | CHAT-14 | Custom Lists/Folders | No (Android/iPhone only) | N/A | n/a |
-| CHAT-15 | Chat drafts | Yes | M6 | todo |
+| CHAT-15 | Chat drafts | Yes | M6 | verify — UI demo per-chat drafts shown in the list; not persisted |
 | CHAT-16 | Chat info/contact info side panel | Yes | M7 | todo |
 | CHAT-17 | Block/unblock contact | Yes | M7 | todo |
 | CHAT-18 | Report contact/business | Yes | M7 | todo |
@@ -111,7 +111,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 |---|---|---|---|---|
 | MSG-01 | 1:1 text messages send/receive | Yes | M6 | verify — local protocol core implemented (Signal prekey/normal envelopes + store); live account pending owner-phone pairing |
 | MSG-02 | Group text messages | Yes | M7 | verify — local sender-key group text core implemented; live account pending #9 |
-| MSG-03 | Emoji picker / emoji insertion | Yes | M6 | todo |
+| MSG-03 | Emoji picker / emoji insertion | Yes | M6 | verify — UI demo picker with 24 emoji the toolkit can draw, in one colour |
 | MSG-04 | Rich text formatting: bold, italic, strikethrough, monospace | Yes | M6 | todo |
 | MSG-05 | Bullet/numbered lists, quotes, inline code, code blocks | Yes | M6 | verify — UI demo local code block render/copy/composer insert; protocol messages pending M6 |
 | MSG-06 | Reply/quote message | Yes | M6 | todo |
@@ -120,7 +120,7 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | MSG-09 | React with emoji | Yes | M6 | todo |
 | MSG-10 | Edit sent message | Yes (web verify) | M6 | verify |
 | MSG-11 | Delete message for me / for everyone | Yes | M6 | todo |
-| MSG-12 | Copy message text | Yes | M6 | todo |
+| MSG-12 | Copy message text | Yes | M6 | verify — UI demo message menu |
 | MSG-13 | Message info (sent/delivered/read/played, group readers) | Yes | M6/M7 | todo |
 | MSG-14 | Delivery/read receipts (outgoing and sending) | Yes | M6 | verify — local protocol core implemented (receipt wire + status/outbox ack); live server pending |
 | MSG-15 | Typing indicators | Yes | M6 | todo |
@@ -358,16 +358,16 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | UX-02 | Native notifications with avatars/preview | WhatSie WS-01 | M12 | verify — local notification decisions/DND/preview policy + contract; OS daemon wiring pending |
 | UX-03 | Tray icon, unread badge, DND/mute | WhatSie WS-02 | M12 | verify — local settings flags/DND model; native tray wiring pending |
 | UX-04 | Dock/taskbar unread badge | WhatSie WS-03 | M12 | verify — local badge setting persisted; native badge wiring pending |
-| UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — local four themes + follow-system resolution in wadesk; UI adapter wiring pending |
-| UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — local zoom adjust/clamp 50–200 + existing UI scaling tests; interactive setting wiring pending |
+| UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — four themes and follow-system wired in the UI (COSMIC/GTK/KDE files, polled); Windows pending |
+| UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — zoom 50–200 wired in settings and Ctrl +/−/0, text redrawn at that size; Windows pending |
 | UX-07 | Smooth scrolling/refresh rate option | WhatSie WS-10 | M12 | todo |
 | UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | verify — local admission pipeline From Drop/Paste sources; native UI wiring M12 |
 | UX-09 | Downloads manager | WhatSie WS-08 | M8/M12 | verify — local download manager records/cache bounds; UI panel M12 |
-| UX-10 | Media viewer/lightbox/zoom | WhatsApp Web | M8 | todo |
-| UX-11 | Full-screen call UI/PiP? | WhatSie/Web | M10/M12 | todo |
+| UX-10 | Media viewer/lightbox/zoom | WhatsApp Web | M8 | verify — local preview of cached PDF, PNG, JPEG and text with pages, zoom and save a copy; video and audio playback unavailable in the toolkit |
+| UX-11 | Full-screen call UI/PiP? | WhatSie/Web | M10/M12 | verify — local call screen over the `wacall` lifecycle; no media or PiP (WebRTC pending) |
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |
-| UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — UI demo local keyboard navigation, focus/labels and Scene a11y tree; full desktop audit pending M12 |
-| UX-14 | RTL and localization | WhatsApp Web | M12 | todo |
+| UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — keyboard, focus, names, target size and contrast audited in the UI demo; real screen readers on Linux blocked by `pkg/ui` 0.0.28, which does not publish AT-SPI |
+| UX-14 | RTL and localization | WhatsApp Web | M12 | verify — main window in 7 languages; secondary screens Portuguese only; RTL text shaping unavailable in the toolkit |
 | UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe diagnose + sanitized crash ring buffer/bug-report JSON (F4); OS crash capture pending |
 | UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | verify — local profile dirs + OS file lock contention tested; CLI `--profile` wiring pending |
 | UX-17 | Autostart/start minimized | WhatSie WS-05 | M12 | verify — local autostart .desktop writer/remover + start_minimized setting; OS registration wiring pending |

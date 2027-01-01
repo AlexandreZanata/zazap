@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+  <title>Ajustar à janela</title>
+  <path d="M8.6 15.6 V11.4 A2.8 2.8 0 0 1 11.4 8.6 H15.6"/>
+  <path d="M28.4 8.6 H32.6 A2.8 2.8 0 0 1 35.4 11.4 V15.6"/>
+  <path d="M35.4 28.4 V32.6 A2.8 2.8 0 0 1 32.6 35.4 H28.4"/>
+  <path d="M15.6 35.4 H11.4 A2.8 2.8 0 0 1 8.6 32.6 V28.4"/>
+  <path d="M16.4 16.4 H27.6 V27.6 H16.4 Z"/>
+</svg>

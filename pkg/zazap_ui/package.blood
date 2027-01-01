@@ -2,4 +2,10 @@ Package {
     name: "zazap_ui"
     version: "0.1.0"
     caps: []
+    deps: [
+        Dep { name: "wabiz", source: .Path { path: "../wabiz" } }
+        Dep { name: "wacall", source: .Path { path: "../wacall" } }
+        Dep { name: "wadesk", source: .Path { path: "../wadesk" } }
+        Dep { name: "wamedia", source: .Path { path: "../wamedia" } }
+    ]
 }

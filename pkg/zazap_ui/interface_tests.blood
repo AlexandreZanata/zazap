@@ -1,0 +1,314 @@
+/// Behaviour of the areas around the conversation: sections, scrolling, layers, settings and text.
+namespace zazap_ui
+
+test "sections open their own list, reset selection and give way to Escape" {
+    for sec in all_sections() {
+        assert section_from_key(section_key(sec)) is .Some(back) && back == sec
+        let s = new_state(ThemeId.ClassicDark)
+        apply(mut s, AppEvent.OpenOverlay(Overlay.MainMenu))
+        apply(mut s, AppEvent.OpenSection(sec))
+        assert s.section == sec && s.overlay is Overlay.None && s.picked == 0u64
+        let rows = section_items(s).len()
+        assert (rows == 0u64) == (sec is Section.Chats || sec is Section.Archived || sec is Section.Starred)
+        apply(mut s, AppEvent.Escape)
+        assert s.section is Section.Chats
+    }
+    assert section_from_key("nada") is .None
+}
+
+test "narrow windows show the section list first and its detail after a pick" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.ResizeNarrow)
+    apply(mut s, AppEvent.OpenSection(Section.Status))
+    assert s.screen is ScreenState.NarrowList
+    apply(mut s, AppEvent.PickItem(1u64))
+    assert s.screen is ScreenState.NarrowChat && s.picked == 1u64 && s.seen_statuses.contains(1u64)
+    apply(mut s, AppEvent.Escape)
+    assert s.screen is ScreenState.NarrowList && s.section is Section.Status
+}
+
+test "archiving moves a chat between lists, starring lists messages and muting is reversible" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.ToggleArchive(4u64))
+    assert filtered_chat_ids(s).len() == 8u64 && !filtered_chat_ids(s).contains(4u64)
+    apply(mut s, AppEvent.OpenSection(Section.Archived))
+    assert filtered_chat_ids(s) == [4u64]
+    apply(mut s, AppEvent.ToggleArchive(4u64))
+    assert filtered_chat_ids(s).is_empty()
+    apply(mut s, AppEvent.OpenSection(Section.Chats))
+    assert filtered_chat_ids(s).len() == 9u64
+    apply(mut s, AppEvent.ToggleStar(3u64))
+    apply(mut s, AppEvent.ToggleStar(99u64))
+    assert s.starred.len() == 1u64 && is_starred(s, 0u64, 3u64)
+    apply(mut s, AppEvent.OpenSection(Section.Starred))
+    assert section_items(s).len() == 1u64 && section_items(s)[0u64].title == "Abastevo Dev"
+    apply(mut s, AppEvent.ToggleStar(3u64))
+    assert s.starred.is_empty()
+    apply(mut s, AppEvent.ToggleMute(1u64))
+    assert is_muted(s, 1u64)
+    apply(mut s, AppEvent.ToggleMute(1u64))
+    assert !is_muted(s, 1u64)
+}
+
+test "history opens at its end, scrolls inside its bounds and follows a sent message" {
+    let s = new_state(ThemeId.ClassicDark)
+    // The five reference messages fit, so there is nothing to scroll.
+    assert max_message_scroll(s) == 0u64
+    apply(mut s, AppEvent.ScrollMessages(500.0))
+    assert s.msg_scroll == 0u64
+    apply(mut s, AppEvent.SelectChat(1u64))
+    let end = max_message_scroll(s)
+    assert end > 0u64 && s.msg_scroll == end
+    apply(mut s, AppEvent.ScrollMessages(-40.0))
+    assert s.msg_scroll == end - 2_560u64
+    apply(mut s, AppEvent.ComposerChanged("Recebido"))
+    apply(mut s, AppEvent.SendDraft)
+    assert s.msg_scroll == max_message_scroll(s) && s.msg_scroll > end
+    // A taller window keeps the end in view.
+    apply(mut s, AppEvent.Viewport(1_280.0, 720.0))
+    assert s.msg_scroll == max_message_scroll(s)
+}
+
+test "the chat list scrolls through ten thousand rows and keyboard selection stays visible" {
+    let s = synthetic_state(ThemeId.ClassicDark)
+    let l = frame(s)
+    apply(mut s, AppEvent.ScrollList(1.0e9))
+    let limit = 10_000.0 * l.row_h - list_view_h(l)
+    assert (s.list_scroll - limit).abs() < 0.1
+    let (first, end) = visible_uniform_range(s.list_scroll, list_view_h(l), l.row_h, 10_000u64, 1u64)
+    assert end == 10_000u64 && end - first < 16u64
+    apply(mut s, AppEvent.ScrollList(-1.0e9))
+    assert s.list_scroll == 0.0
+    for _i in 0..30u64 { apply(mut s, AppEvent.MoveSelection(1i64)) }
+    assert s.active_chat == 30u64
+    let top = 30.0 * l.row_h - s.list_scroll
+    assert top >= 0.0 && top + l.row_h <= list_view_h(l) + 0.01
+    apply(mut s, AppEvent.SearchChanged("Conversa 99"))
+    assert s.list_scroll == 0.0
+}
+
+test "drafts edit their last line, join on backspace and turn fenced code into a block" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.ComposerLine("Veja"))
+    apply(mut s, AppEvent.InsertNewline)
+    apply(mut s, AppEvent.ComposerLine("isto"))
+    assert current_draft(s) == "Veja\nisto" && draft_parts(current_draft(s)) == ("Veja\n", "isto")
+    assert composer_extra(s) > 0.0
+    apply(mut s, AppEvent.ComposerLine(""))
+    apply(mut s, AppEvent.ComposerJoin)
+    assert current_draft(s) == "Veja" && composer_extra(s) == 0.0
+    apply(mut s, AppEvent.ComposerChanged("Olha:\n```ts\nlet a = 1\nlet b = 2\n```"))
+    apply(mut s, AppEvent.SendDraft)
+    let sent = s.chats[0u64].messages[5u64]
+    assert sent.text == "Olha:" && sent.code == "let a = 1\nlet b = 2" && sent.language == CODE_LANGUAGE
+    assert split_code("sem ``` fechamento").1.is_empty()
+    apply(mut s, AppEvent.CopyCode(6u64))
+    assert s.pending_copy is .Some(t) && t == "let a = 1\nlet b = 2"
+}
+
+test "attaching validates input, queues the upload and a failed message can be retried" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.OpenOverlay(Overlay.Attach))
+    apply(mut s, AppEvent.SubmitAttach)
+    assert !s.attach_error.is_empty() && s.pending_attach is .None
+    apply(mut s, AppEvent.AttachPath(" /tmp/nota.pdf "))
+    assert s.attach_error.is_empty()
+    apply(mut s, AppEvent.SubmitAttach)
+    assert s.pending_attach is .Some(p) && p == "/tmp/nota.pdf"
+    let a = attachment(wamedia.MediaKind.Document, "nota.pdf", "application/pdf", 10u64, MediaSource.File("/tmp/nota.pdf"))
+    a.phase = wamedia.TransferPhase.Queued
+    a.upload = true
+    apply(mut s, AppEvent.AttachReady(a))
+    let m = s.chats[0u64].messages[5u64]
+    assert m.from_me && m.receipt is Receipt.Pending && m.media is .Some(_) && s.overlay is Overlay.None
+    assert s.contacts[0u64].preview == "Você: nota.pdf"
+    apply(mut s, AppEvent.SelectChat(4u64))
+    apply(mut s, AppEvent.RetryMessage(3u64))
+    assert (find_message(s, 4u64, 3u64) ?? return).receipt is Receipt.Pending
+}
+
+test "calls follow the wacall contract, land in the history and never claim to be connected alone" {
+    let s = new_state(ThemeId.ClassicDark)
+    let before = s.calls.len()
+    apply(mut s, AppEvent.StartCall(1u64, wacall.CallKind.Video))
+    assert s.call.phase is wacall.CallPhase.Dialing && !s.call.camera_off
+    apply(mut s, AppEvent.Escape)
+    assert s.call.phase is wacall.CallPhase.Dialing
+    apply(mut s, AppEvent.Call(wacall.CallLifecycleEvent.Activated))
+    assert s.call.phase is wacall.CallPhase.Dialing
+    apply(mut s, AppEvent.Call(wacall.CallLifecycleEvent.End))
+    assert s.call.phase is wacall.CallPhase.Ended && s.calls.len() == before + 1u64 && s.calls[0u64].contact == 1u64
+    apply(mut s, AppEvent.Escape)
+    assert s.call.phase is wacall.CallPhase.Idle
+    apply(mut s, AppEvent.Call(wacall.CallLifecycleEvent.ReceiveIncoming))
+    assert s.call.phase is wacall.CallPhase.Ringing && !s.call.outgoing
+    apply(mut s, AppEvent.Call(wacall.CallLifecycleEvent.Timeout))
+    assert s.calls[0u64].result is wacall.CallPhase.Missed
+}
+
+test "orders accept available products only and total with the wabiz rules" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.AddProduct(2u64))
+    assert s.order is wabiz.OrderPhase.Empty && s.cart.is_empty()
+    apply(mut s, AppEvent.AddProduct(0u64))
+    apply(mut s, AppEvent.AddProduct(0u64))
+    apply(mut s, AppEvent.AddProduct(1u64))
+    assert s.order is wabiz.OrderPhase.Cart && cart_total(s) == 65_790u64
+    assert price_label(cart_total(s)) == "R$ 657,90" && price_label(123_456_705u64) == "R$ 1.234.567,05"
+    apply(mut s, AppEvent.Order(wabiz.OrderEvent.PlaceOrder))
+    apply(mut s, AppEvent.AddProduct(0u64))
+    assert s.order is wabiz.OrderPhase.Placed && s.cart.len() == 2u64
+    apply(mut s, AppEvent.Order(wabiz.OrderEvent.Cancel))
+    assert s.cart.is_empty()
+    apply(mut s, AppEvent.Order(wabiz.OrderEvent.Reset))
+    assert s.order is wabiz.OrderPhase.Empty
+}
+
+test "following the system theme, switches, zoom and proxy keep settings valid" {
+    let s = new_state(ThemeId.MinimalDark)
+    apply(mut s, AppEvent.Toggle(Switch.MinimalSystem))
+    assert !s.settings.minimal_system
+    apply(mut s, AppEvent.Toggle(Switch.FollowSystem))
+    apply(mut s, AppEvent.SystemLook(wadesk.SystemTheme.Light, "fr_FR.UTF-8"))
+    assert s.theme is ThemeId.ClassicLight && locale_of(s) == "fr"
+    apply(mut s, AppEvent.Toggle(Switch.MinimalSystem))
+    assert s.theme is ThemeId.MinimalLight
+    apply(mut s, AppEvent.Toggle(Switch.FollowSystem))
+    assert s.theme is ThemeId.MinimalLight && s.settings.theme is wadesk.ThemeChoice.MinimalLight
+    apply(mut s, AppEvent.SystemLook(wadesk.SystemTheme.Dark, "fr"))
+    assert s.theme is ThemeId.MinimalLight
+    for k in all_switches() {
+        let was = switch_value(s.settings, k)
+        if switch_enabled(s.settings, k) {
+            apply(mut s, AppEvent.Toggle(k))
+            assert switch_value(s.settings, k) != was
+            apply(mut s, AppEvent.Toggle(k))
+        }
+        assert switch_value(s.settings, k) == was
+        assert !switch_title(k).is_empty() && !switch_help(k).is_empty()
+    }
+    for _i in 0..20u64 { apply(mut s, AppEvent.Zoom(25i32)) }
+    assert s.settings.zoom_percent == 200u32
+    apply(mut s, AppEvent.ZoomReset)
+    assert s.settings.zoom_percent == 100u32
+    apply(mut s, AppEvent.SetProxyMode(wadesk.ProxyMode.Socks5))
+    assert !wadesk.valid_proxy(s.settings.proxy) && s.settings.proxy.port == 1080u16
+    apply(mut s, AppEvent.ProxyHost("proxy.exemplo.com"))
+    apply(mut s, AppEvent.ProxyPort("9050"))
+    assert wadesk.valid_proxy(s.settings.proxy) && wadesk.validate_settings(s.settings)
+    apply(mut s, AppEvent.ProxyPort("99999"))
+    assert !wadesk.valid_proxy(s.settings.proxy)
+    apply(mut s, AppEvent.SetProxyMode(wadesk.ProxyMode.Direct))
+    assert wadesk.validate_settings(s.settings)
+    for p in all_settings_pages() { assert settings_page_from_key(settings_page_key(p)) is .Some(q) && q == p }
+}
+
+test "system theme detection reads COSMIC, GTK and KDE files and admits when it cannot tell" {
+    assert parse_system_theme("true\n", "gtk-application-prefer-dark-theme=0", "") is .Some(t) && t is wadesk.SystemTheme.Dark
+    assert parse_system_theme("", "[Settings]\ngtk-application-prefer-dark-theme = 1\n", "") is .Some(t) && t is wadesk.SystemTheme.Dark
+    assert parse_system_theme("", "[Settings]\ngtk-application-prefer-dark-theme=false\n", "") is .Some(t) && t is wadesk.SystemTheme.Light
+    assert parse_system_theme("", "", "[General]\nColorScheme=BreezeDark\n") is .Some(t) && t is wadesk.SystemTheme.Dark
+    assert parse_system_theme("", "", "[General]\nColorScheme=BreezeLight\n") is .Some(t) && t is wadesk.SystemTheme.Light
+    assert parse_system_theme("talvez", "", "") is .None
+}
+
+test "every interface string exists in every supported locale" {
+    for locale in wadesk.supported_locales() {
+        for k in [
+            Str.Chats, Str.Status, Str.Channels, Str.Communities, Str.Archived, Str.Starred, Str.Calls, Str.Business, Str.Settings,
+            Str.SearchChats, Str.NewChat, Str.More, Str.FilterAll, Str.FilterUnread, Str.FilterFavorites, Str.FilterGroups,
+            Str.NoChats, Str.TypeMessage, Str.Attach, Str.Emoji, Str.CodeBlock, Str.VoiceMessage, Str.SendMessage,
+            Str.Today, Str.Copy, Str.Copied, Str.CopyFailed, Str.Back, Str.Close,
+        ] { assert !tr(locale, k).is_empty() }
+    }
+    assert tr("pt-BR", Str.SearchChats) == "Buscar conversas" && tr("xx", Str.SearchChats) == "Search chats"
+    assert is_rtl_text("مرحبا! ok") && is_rtl_text("  123 שלום") && !is_rtl_text("Olá مرحبا") && !is_rtl_text("16:00")
+}
+
+test "wrapping estimates grow with text and shrink with room" {
+    assert wrapped_lines("curto", FONT_MESSAGE, 300.0) == 1u64
+    let long = "Separei os pontos para hoje: orçamento, prazo da próxima entrega e quem fica com o suporte durante o feriado."
+    assert wrapped_lines(long, FONT_MESSAGE, 300.0) == 2u64 && wrapped_lines(long, FONT_MESSAGE, 120.0) > 4u64
+    assert wrapped_lines("a\nb\nc", FONT_MESSAGE, 300.0) == 3u64
+    assert wrapped_lines("palavrasemespacoquenaocabeemumalinhacurta", FONT_MESSAGE, 60.0) >= 3u64
+    for w in [320.0f32, 520.0f32, 793.0f32, 1_920.0f32] {
+        let l = layout_for(w, 700.0)
+        assert bubble_max_w(l) <= BUBBLE_MAX_W && bubble_max_w(l) < l.chat_w
+    }
+}
+
+test "simulated transfers advance to completion and stop; attached files never pretend to move" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.SelectChat(1u64))
+    let ticks = 0u64
+    while has_demo_transfer(s) && ticks < 40u64 { apply(mut s, AppEvent.DemoTransferTick); ticks += 1u64 }
+    assert ticks < 40u64 && !has_demo_transfer(s)
+    let a = attachment(wamedia.MediaKind.Document, "nota.pdf", "application/pdf", 10u64, MediaSource.File("/tmp/nota.pdf"))
+    a.phase = wamedia.TransferPhase.Running
+    a.upload = true
+    apply(mut s, AppEvent.AttachReady(a))
+    assert !has_demo_transfer(s)
+}
+
+test "downloads folder follows the desktop's user directories" {
+    assert downloads_dir("# c\nXDG_DOWNLOAD_DIR=\"$$HOME/Transferências\"\n", "/home/a") == "/home/a/Transferências"
+    assert downloads_dir("XDG_DOWNLOAD_DIR=\"/dados/baixados\"", "/home/a") == "/dados/baixados"
+    assert downloads_dir("XDG_DOWNLOAD_DIR=\"relativo\"", "/home/a") == "/home/a/Downloads"
+}
+
+test "text documents paginate, wrap by character and keep blank lines" {
+    let long = ""
+    for _i in 0..100u64 { std.text.push(mut long, "é") }
+    let wrapped = wrap_text([long, "", "fim"])
+    assert wrapped.len() == 4u64 && wrapped[0u64].len() == 184u64 && wrapped[1u64].len() == 16u64 && wrapped[2u64].is_empty()
+    let many: Vec<str> = []
+    for i in 0..57u64 { many.push("linha ${i}") }
+    assert text_page_count(many) == 2u64 && text_page(many, 0u64).texts.len() == 56u64 && text_page(many, 1u64).texts[0u64].text == "linha 56"
+    assert text_page_count([]) == 1u64 && text_page([], 0u64).texts.is_empty()
+    let picture = image_page(demo_photo(40u64, 20u64))
+    assert picture.w == 40.0 && picture.h == 20.0 && picture.images.len() == 1u64
+    let square = crop_raster(demo_photo(40u64, 20u64), 1u64, 1u64)
+    assert square.w == 20u64 && square.h == 20u64 && square.rgba.len() == 1_600u64
+}
+
+/// Word wrapping written the slow, obvious way, as the oracle for the single pass.
+priv fn wrapped_by_words(text: str, size: f32, width: f32) -> u64 {
+    let total = 0u64
+    for line in text.lines() {
+        let used = 0.0f32
+        let rows = 1u64
+        for word in std.text.split(line, " ") {
+            let em = 0u64
+            for b in std.bytes.of_str(word) { em += if b < 0x80u8 { if b >= 32u8 && b < 127u8 { HELVETICA[(b - 32u8).to_u64()].to_u64() } else { 0u64 } } else if b >= 0xC0u8 { 556u64 } else { 0u64 } }
+            let w = em.to_f32() * size / 1000.0
+            let space = 0.278 * size
+            if used > 0.0 && used + space + w > width { rows += 1u64; used = w } else { used = if used > 0.0 { used + space + w } else { w } }
+            if used > width && width > 0.0 {
+                let extra = (used / width).to_u64()
+                rows += extra
+                used = used - width * extra.to_f32()
+            }
+        }
+        total += rows
+    }
+    std.num.max<u64>(1u64, total)
+}
+
+test "wrapping in one pass agrees with wrapping word by word" {
+    let pieces = ["", " ", "\n", "a", "ação", "palavra", "umapalavramuitolongasemespaconenhum", "  ", "\n\n", "fim.", "日本語", "\t"]
+    let seed = 7u64
+    for _ in 0u64..400u64 {
+        let text = ""
+        for _ in 0u64..1u64 + seed % 9u64 {
+            seed = (seed * 1_103_515_245u64 + 12_345u64) % 2_147_483_648u64
+            text = "${text}${pieces[(seed / 65_536u64) % pieces.len()]}"
+        }
+        for width in [0.0f32, 30.0f32, 90.0f32, 300.0f32] { assert wrapped_lines(text, FONT_MESSAGE, width) == wrapped_by_words(text, FONT_MESSAGE, width) }
+    }
+}
+
+test "text search ignores ASCII case and handles the edges" {
+    assert contains_ci("Conversa 12", "conversa") && contains_ci("abcABD", "abd") && contains_ci("x", "")
+    assert contains_ci("aab", "ab") && contains_ci("fim", "fim") && contains_ci("AÇÃO", "Ç")
+    assert !contains_ci("", "a") && !contains_ci("curto", "curtos") && !contains_ci("abc", "ac")
+}

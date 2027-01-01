@@ -1,0 +1,254 @@
+/// Areas outside the conversation list, with the demonstration data they show.
+/// They are orthogonal to `ScreenState`: the shell contract still decides which pane is visible.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum Section {
+    Chats,
+    Status,
+    Channels,
+    Communities,
+    Archived,
+    Starred,
+    Calls,
+    Business,
+}
+
+pub fn all_sections() -> Vec<Section> {
+    [
+        Section.Chats, Section.Status, Section.Channels, Section.Communities,
+        Section.Archived, Section.Starred, Section.Calls, Section.Business,
+    ]
+}
+
+pub fn section_key(s: Section) -> str {
+    match s {
+        Section.Chats => "chats",
+        Section.Status => "status",
+        Section.Channels => "channels",
+        Section.Communities => "communities",
+        Section.Archived => "archived",
+        Section.Starred => "starred",
+        Section.Calls => "calls",
+        Section.Business => "business",
+    }
+}
+
+pub fn section_from_key(key: str) -> Option<Section> {
+    for s in all_sections() { if section_key(s) == key { return .Some(s) } }
+    .None
+}
+
+/// The one floating layer that may be open; `.None` closes it.
+@derive(Copy, Eq, Show)
+pub enum Overlay {
+    None,
+    MainMenu,
+    ChatMenu,
+    CallMenu,
+    Attach,
+    Emoji,
+    /// Actions of one message of the open chat.
+    MessageMenu(u64),
+    ConfirmUnlink,
+}
+
+/// One row of any section list.
+@derive(Eq, Show)
+pub struct ListItem {
+    pub id: u64,
+    pub title: str,
+    pub subtitle: str,
+    pub time: str,
+    pub avatar: AvatarSpec,
+    /// New content the person has not opened.
+    pub fresh: bool,
+    pub alert: bool,
+}
+
+@derive(Eq, Show)
+pub struct StatusItem {
+    pub id: u64,
+    pub name: str,
+    pub time: str,
+    pub pages: Vec<str>,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Eq, Show)
+pub struct Post { pub time: str, pub text: str }
+
+@derive(Eq, Show)
+pub struct ChannelItem {
+    pub id: u64,
+    pub name: str,
+    pub about: str,
+    pub followers: str,
+    pub posts: Vec<Post>,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Eq, Show)
+pub struct CommunityItem {
+    pub id: u64,
+    pub name: str,
+    pub about: str,
+    pub notice: Post,
+    /// Chats of the demonstration that belong to the community.
+    pub groups: Vec<u64>,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Eq, Show)
+pub struct CallItem {
+    pub id: u64,
+    pub contact: u64,
+    pub kind: wacall.CallKind,
+    pub outgoing: bool,
+    /// How the call ended: `Ended`, `Missed` or `Rejected`.
+    pub result: wacall.CallPhase,
+    pub time: str,
+    pub seconds: u64,
+}
+
+@derive(Eq, Show)
+pub struct ProductItem {
+    pub id: u64,
+    pub name: str,
+    pub about: str,
+    pub price_minor: u64,
+    pub phase: wabiz.ProductPhase,
+}
+
+pub fn demo_statuses() -> Vec<StatusItem> {
+    let c = demo_contacts()
+    [
+        StatusItem { id: 0u64, name: "Mariana Costa", time: "Hoje, 14:32", pages: ["Feira de ciências da escola hoje às 18h.", "Levem uma garrafa de água!"], avatar: c[3u64].avatar },
+        StatusItem { id: 1u64, name: "Lucas Martins", time: "Hoje, 11:05", pages: ["Protótipo novo rodando em 60 fps."], avatar: c[1u64].avatar },
+        StatusItem { id: 2u64, name: "Camila Rocha", time: "Ontem, 21:48", pages: ["Bom descanso, até segunda."], avatar: c[7u64].avatar },
+    ]
+}
+
+pub fn demo_channels() -> Vec<ChannelItem> {
+    [
+        ChannelItem {
+            id: 0u64, name: "Novidades do Zazap", about: "Versões, correções e próximos passos do cliente nativo.", followers: "1,2 mil seguidores",
+            posts: [
+                Post { time: "Hoje, 10:00", text: "A prévia de documentos chegou: PDF, imagens e texto abrem dentro do aplicativo." },
+                Post { time: "Ontem, 17:20", text: "Os quatro temas agora seguem o tema do sistema, quando você quiser." },
+            ],
+            avatar: avatar_brand(AvatarGlyph.ZMark, 0x0A0A0Au32, 0xFFFFFFu32),
+        },
+        ChannelItem {
+            id: 1u64, name: "Clima em São Paulo", about: "Previsão diária para a capital.", followers: "84 mil seguidores",
+            posts: [Post { time: "Hoje, 06:00", text: "Manhã com sol e pancadas isoladas no fim da tarde. Máxima de 29 °C." }],
+            avatar: avatar_landscape(0x9CC8E8u32, 0xE7C39Au32, 0x3F5D4Au32, 0xFFE090u32),
+        },
+        ChannelItem {
+            id: 2u64, name: "Dicas de TypeScript", about: "Uma dica curta por dia útil.", followers: "12 mil seguidores",
+            posts: [Post { time: "Ontem, 09:15", text: "Prefira unknown a any nas bordas do sistema e refine o tipo antes de usar." }],
+            avatar: avatar_brand(AvatarGlyph.CodeBrackets, 0x4B2A7Bu32, 0xFFFFFFu32),
+        },
+    ]
+}
+
+pub fn demo_communities() -> Vec<CommunityItem> {
+    [
+        CommunityItem {
+            id: 0u64, name: "Zaflas Tecnologia", about: "Times de produto, design e engenharia.",
+            notice: Post { time: "Hoje, 09:00", text: "Demonstração geral na sexta, às 15h. Tragam as novidades do sprint." },
+            groups: [0u64, 2u64, 6u64], avatar: avatar_group(AvatarGlyph.People, 0x0B3B33u32, 0x55F5AAu32),
+        },
+        CommunityItem {
+            id: 1u64, name: "Condomínio Jardim", about: "Avisos e grupos dos moradores.",
+            notice: Post { time: "Ontem, 19:30", text: "A limpeza da caixa d'água acontece no sábado, das 8h às 12h." },
+            groups: [4u64], avatar: avatar_group(AvatarGlyph.People, 0x3B2A0Bu32, 0xF5C955u32),
+        },
+    ]
+}
+
+pub fn demo_calls() -> Vec<CallItem> {
+    [
+        CallItem { id: 0u64, contact: 3u64, kind: wacall.CallKind.Voice, outgoing: false, result: wacall.CallPhase.Missed, time: "Hoje, 13:12", seconds: 0u64 },
+        CallItem { id: 1u64, contact: 1u64, kind: wacall.CallKind.Video, outgoing: true, result: wacall.CallPhase.Ended, time: "Hoje, 10:40", seconds: 754u64 },
+        CallItem { id: 2u64, contact: 0u64, kind: wacall.CallKind.GroupVoice, outgoing: false, result: wacall.CallPhase.Ended, time: "Ontem, 16:05", seconds: 2_310u64 },
+        CallItem { id: 3u64, contact: 8u64, kind: wacall.CallKind.Voice, outgoing: true, result: wacall.CallPhase.Rejected, time: "Ontem, 09:22", seconds: 0u64 },
+    ]
+}
+
+pub fn demo_products() -> Vec<ProductItem> {
+    [
+        ProductItem { id: 0u64, name: "Instalação residencial", about: "Visita técnica, instalação e teste.", price_minor: 24_900u64, phase: wabiz.ProductPhase.Published },
+        ProductItem { id: 1u64, name: "Manutenção preventiva", about: "Limpeza e revisão semestral.", price_minor: 15_990u64, phase: wabiz.ProductPhase.Published },
+        ProductItem { id: 2u64, name: "Kit de filtros", about: "Conjunto com três filtros laváveis.", price_minor: 7_950u64, phase: wabiz.ProductPhase.OutOfStock },
+        ProductItem { id: 3u64, name: "Sensor de vazão", about: "Compatível com a linha 2026.", price_minor: 31_200u64, phase: wabiz.ProductPhase.Draft },
+    ]
+}
+
+/// Linked devices of the demonstration: name and last activity.
+pub fn demo_devices() -> Vec<(str, str)> {
+    [("Zazap no Linux", "Este dispositivo"), ("Chrome no Windows", "Ativo ontem, 18:02")]
+}
+
+/// `R$ 249,00`: Brazilian presentation of the minor units validated by `wabiz`.
+pub fn price_label(minor: u64) -> str {
+    let cents = minor % 100u64
+    let pad = if cents < 10u64 { "0" } else { "" }
+    let whole = "${minor / 100u64}"
+    let out = ""
+    for i in 0..whole.len() {
+        if i > 0u64 && (whole.len() - i) % 3u64 == 0u64 { std.text.push(mut out, ".") }
+        std.text.push(mut out, whole[i..i + 1u64])
+    }
+    "R$ ${out},${pad}${cents}"
+}
+
+pub fn product_status(p: ProductItem) -> str {
+    match p.phase {
+        wabiz.ProductPhase.Published => "Disponível",
+        wabiz.ProductPhase.OutOfStock => "Sem estoque",
+        wabiz.ProductPhase.Draft => "Rascunho",
+        wabiz.ProductPhase.Hidden => "Oculto",
+        wabiz.ProductPhase.Archived => "Arquivado",
+    }
+}
+
+pub fn order_status(p: wabiz.OrderPhase) -> str {
+    match p {
+        wabiz.OrderPhase.Empty => "Nenhum item",
+        wabiz.OrderPhase.Cart => "Em montagem",
+        wabiz.OrderPhase.Placed => "Pedido enviado",
+        wabiz.OrderPhase.Confirmed => "Pedido confirmado",
+        wabiz.OrderPhase.Completed => "Pedido concluído",
+        wabiz.OrderPhase.Cancelled => "Pedido cancelado",
+    }
+}
+
+pub fn call_result_label(c: CallItem) -> str {
+    let what = if wacall.call_kind_has_video(c.kind) { "Vídeo" } else { "Voz" }
+    match c.result {
+        wacall.CallPhase.Missed => "${what} • Perdida",
+        wacall.CallPhase.Rejected => "${what} • Recusada",
+        _ => "${what} • ${duration_label(c.seconds)}",
+    }
+}
+
+pub fn call_phase_text(p: wacall.CallPhase) -> str {
+    match p {
+        wacall.CallPhase.Idle => "",
+        wacall.CallPhase.Dialing => "Chamando…",
+        wacall.CallPhase.Ringing => "Chamada recebida",
+        wacall.CallPhase.Connecting => "Conectando…",
+        wacall.CallPhase.Active => "Em chamada",
+        wacall.CallPhase.Ended => "Chamada encerrada",
+        wacall.CallPhase.Missed => "Sem resposta",
+        wacall.CallPhase.Rejected => "Chamada recusada",
+    }
+}
+
+pub fn emoji_choices() -> Vec<str> {
+    [
+        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "😉", "😊", "😍", "😘", "😎",
+        "😏", "😐", "😒", "😔", "😢", "😭", "😠", "😱", "😴", "😮", "❤", "☕",
+    ]
+}

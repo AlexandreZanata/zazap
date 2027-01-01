@@ -72,9 +72,12 @@ The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [d
 `pkg/zazap_ui` is a pure (`caps: []`) presentation/state library; `apps/zazap-ui` is its native window adapter over Blood's first-party `pkg/ui` (`ui`, `ui.app`, `ui.tokens`). It does not touch protocol, authentication or network code, and all content is deterministic local demo data.
 
 - Four themes by color role: `classic-dark` (default), `classic-light`, `minimal-light`, `minimal-dark`; switch in **Configurações → Aparência** (persisted via filesystem; `--ephemeral` disables persistence for captures/tests).
-- Reference fidelity: 793×496 logical pt at 2× = 1586×992 px; rail 40, sidebar 206, header 44 pt, contact rows 42.5 pt, avatars 32 pt, composer 35 pt with 10/12 pt insets. Minimal themes are neutral except person avatars, sender name in bubbles and code syntax/TS badge; no wallpaper is allocated.
+- Reference fidelity: 793×496 logical pt at 2× = 1586×992 px; rail 40, sidebar 206, header 44 pt, contact rows 42 pt, avatars 32 pt, composer 35 pt with 10/12 pt insets. Minimal themes are neutral except person avatars, sender name in bubbles and code syntax/TS badge; no wallpaper is allocated.
 - Behavior: Ctrl+K search, filters Todas/Não lidas/Favoritas/Grupos, conversation switching, Up/Down keyboard selection while searching, per-conversation drafts, code-block insertion button, copy of exact code without metadata (label “Copiado” only after clipboard success, “Falha ao copiar” on failure), Enter local send, Shift+Enter newline, Esc closes active layer, narrow window list/chat adaptation, wheel-scrolled virtualized history, long code horizontal wheel scroll, no-results state.
 - Deterministic demo “Abastevo Dev” with 9 contacts, 5 messages/timestamps and the exact `autonomia` TypeScript block; see `pkg/zazap_ui/data.blood`.
+- Screens: linking (QR, phone code, expired, failed), media and file messages with transfer states, **document preview** (PDF, PNG, JPEG and text, with pages, zoom and save a copy), calls and call history, status, channels, communities, archived, starred, business catalogue and order, and six settings pages (appearance and follow-system, language and zoom, notifications, privacy, network, devices). All of it is local demonstration data.
+- Icons: 94 SVG sources in [`docs/design/zazap/icons/`](docs/design/zazap/icons/README.md), compiled to native canvas paths by `scripts/gen_zazap_icons.py`; nothing is parsed at run time.
+- Visual audit, before/after measurements and open differences: [docs/design/zazap/AUDIT.md](docs/design/zazap/AUDIT.md). Two limits to know: real screen readers do not work on Linux yet, because `pkg/ui` 0.0.28 does not publish the accessibility tree, and settings, calls, business, menus and error texts are in Portuguese only.
 - Design references preserved byte-for-byte under `docs/design/zazap/references/`; app-produced captures under `docs/design/zazap/captures/` (never used as assets).
 
 ### Commands
@@ -85,8 +88,13 @@ BLOOD_CC=/tmp/opencode/wgpu-cc blood build --release zazap_ui_app.main -o /tmp/o
 /tmp/opencode/zazap-ui-demo --theme classic-dark --ephemeral
 # Themes: classic-dark | classic-light | minimal-light | minimal-dark
 
-# Reproducible captures (four reference-size themes + responsive/scale checks)
+# Open any screen directly, or a local file in the preview
+/tmp/opencode/zazap-ui-demo --ephemeral --state section:calls
+/tmp/opencode/zazap-ui-demo --ephemeral --open-document /path/to/file.pdf
+
+# Reproducible captures (themes, responsive sizes and every screen), then measure them against the references
 python3 bench/capture_zazap_ui.py --binary /tmp/opencode/zazap-ui-demo --out docs/design/zazap/captures
+python3 bench/compare_zazap_ui.py   # needs Pillow and NumPy; developer tool only
 
 # Synthetic 10k-chat / 100k-message benchmark (3 runs, 30 s idle, raw JSON in bench/results/)
 python3 bench/zazap_ui_bench.py --binary /tmp/opencode/zazap-ui-demo --out bench/results/zazap_ui_linux.json --runs 3 --duration 30 --probes 3
@@ -107,15 +115,17 @@ blood check && blood test && blood lint
 | MSG-05 | Code block render, copy, composer insert; long text wraps/scrolls — implemented | Real message payloads pending M6 |
 | SEARCH-01 | Ctrl+K search over chats/contacts/messages, no-results, stale generation cancellation — implemented | Live search indexing pending M6 |
 | SEARCH-05 | Ctrl+K, next/prev chat arrows, Esc — implemented subset | Full shortcut matrix pending M12 |
-| UX-05 | Four themes + Settings → Aparência + persistence — implemented | Follow-system/shell parity pending M12 |
-| UX-06 | Responsive wide/narrow, 100/125/150% scale validation, HiDPI 2× render — implemented for demo | Interactive zoom setting pending M12 |
-| UX-13 | Keyboard navigation, focus/labels, Scene a11y tree — implemented subset | Full desktop accessibility audit pending M12 |
+| UX-05 | Four themes, follow-system (COSMIC, GTK and KDE files, checked every 5 s) and persistence — implemented | Toolkit has no theme-change signal on Linux |
+| UX-06 | Responsive wide/narrow, interface zoom 50–200% with redrawn text, 100/125/150% scale validation, HiDPI 2× render — implemented | Windows not tested |
+| UX-10 | Document and image preview with pages, zoom and save a copy — implemented for cached files | Live downloads pending #9 |
+| UX-13 | Keyboard navigation, focus, names and contrast audited in 50 states per theme — implemented | Real screen readers on Linux wait for `pkg/ui` to publish the tree |
+| UX-14 | Main window in 7 languages — implemented subset | Secondary screens in Portuguese only; no joined Arabic letters |
 
 ### Tests and contracts
 
-- Workspace tests: **49/49** (11 pure UI + 10 native adapter + 28 prior protocol/CLI), 0 lint findings.
-- UI contract: [docs/CONTRACTS.md](docs/CONTRACTS.md) §5 (shell 6×6 = 36 pairs, 16 valid/20 invalid vs independent oracle; theme contrast/neutrality; syntax cache; virtual index; data; copy/persistence; responsive scales).
-- Visual validation: four reference-size captures, 1280×720, 1920×1080, 125% and 150% logical scale captures in `docs/design/zazap/captures/`; long text, no results, copy failure and theme change while typing covered by adapter tests.
+- Workspace tests: **187/187** (43 pure UI + 33 native adapter + 111 protocol/CLI), 0 lint findings.
+- UI contract: [docs/CONTRACTS.md](docs/CONTRACTS.md) §5 (shell 36 pairs, document preview 42 pairs and linking 63 pairs, each against an independent oracle; theme contrast/neutrality; syntax cache; virtual index; data; copy/persistence; responsive scales).
+- Visual validation: 54 captures in `docs/design/zazap/captures/` (four at reference size, 11 responsive, 39 screens), measured against the references; long text, no results, copy failure and theme change while typing covered by adapter tests.
 - Benchmark details/targets vs results: [docs/BENCHMARK.md](docs/BENCHMARK.md) §7 and raw JSON [`bench/results/zazap_ui_linux.json`](bench/results/zazap_ui_linux.json). Headless synthetic core costs are separated from the real-window renderer (`wgpu-native`) cost.
 
 ## Linux and Windows (Linux validates first)

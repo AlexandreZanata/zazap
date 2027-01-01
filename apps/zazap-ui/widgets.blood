@@ -1,0 +1,174 @@
+/// Shared controls: every one carries a name for screen readers, a hover and focus fill, and a
+/// target of at least 24 points (WCAG 2.2, 2.5.8).
+namespace zazap_ui_app
+
+pub const MIN_TARGET: f32 = 24.0
+
+fn fx(points: f32) -> ui.Sizing { ui.Sizing.Fixed { pt: points } }
+fn insets(l: f32, t: f32, r: f32, b: f32) -> ui.Insets {
+    ui.Insets { left: l, top: t, right: r, bottom: b, specified: true }
+}
+
+fn hue(t: zazap_ui.ThemeId, role: zazap_ui.ColorRole) -> u32 { zazap_ui.color(t, role) }
+fn face(size: f32, weight: u8) -> ui.Font { ui.Font.sized(size, weight) }
+
+/// Text with a fixed line pitch, so wrapped text keeps the rhythm the height estimates assume.
+fn lined(size: f32, weight: u8, pitch: f32) -> ui.Font {
+    ui.Font { line_height: pitch, trim_line_height: false, ..ui.Font.sized(size, weight) }
+}
+
+fn ink(t: zazap_ui.ThemeId, role: zazap_ui.ColorRole, font: ui.Font) -> ui.Style {
+    ui.Style { font, color: .Some(col(hue(t, role))) }
+}
+
+fn label(mut v: ui.View<Msg>, key: str, text: str, t: zazap_ui.ThemeId, role: zazap_ui.ColorRole, size: f32, weight: u8) {
+    v.text(key, text, v.style(ink(t, role, face(size, weight))))
+}
+
+/// Shortens `text` to `width` points with an ellipsis. Rows name themselves with the full text.
+fn fit_text(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if v.measure_text(text, font) <= width { return text.clone() }
+    let lo = 0u64
+    let hi = text.len()
+    while lo < hi {
+        let mid = (lo + hi + 1u64) / 2u64
+        let cut = scalar_start(text, mid)
+        if cut > lo && v.measure_text("${text[0u64..cut]}…", font) <= width { lo = cut } else { hi = if mid > 0u64 { mid - 1u64 } else { 0u64 } }
+    }
+    let cut = scalar_start(text, lo)
+    "${text[0u64..cut]}…"
+}
+
+/// The start of the UTF-8 scalar at or before byte `at`.
+fn scalar_start(text: str, at: u64) -> u64 {
+    let i = std.num.min<u64>(at, text.len())
+    while i > 0u64 && i < text.len() && (text.byte(i) & 0xC0u8) == 0x80u8 { i = i - 1u64 }
+    i
+}
+
+/// Marks the last box as a named button.
+fn as_button(mut v: ui.View<Msg>, name: str, move msg: Msg) {
+    v.on_click(move msg)
+    v.describe_label(name)
+    v.describe_click_label(name)
+}
+
+/// A square button with one icon. `on` keeps the selected fill.
+fn icon_button(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, name: str, side: f32, size: f32, ink_role: zazap_ui.ColorRole, on: bool, move msg: Msg) {
+    let fill = col(hue(t, zazap_ui.ColorRole.Selected))
+    let st = v.style(ui.Style {
+        bg: if on { .Some(fill) } else { .None }, radius: 7.0, hover_bg: .Some(fill), pressed_bg: .Some(fill),
+    })
+    v.col(key, ui.Box { w: fx(side), h: fx(std.num.max<f32>(side, MIN_TARGET)), align: .Center, justify: .Center, style: st }) { mut v =>
+        icon(mut v, "icon", kind, size, hue(t, ink_role))
+    }
+    as_button(mut v, name, move msg)
+}
+
+@derive(Copy, Eq)
+pub enum Tone { Primary, Plain, Danger }
+
+/// A text button, optionally with a leading icon.
+fn text_button(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, text: str, tone: Tone, enabled: bool, move msg: Msg) {
+    let (bg, fg) = match tone {
+        Tone.Primary => (zazap_ui.ColorRole.Accent, zazap_ui.ColorRole.OnAccent),
+        Tone.Plain => (zazap_ui.ColorRole.Field, zazap_ui.ColorRole.Text),
+        Tone.Danger => (zazap_ui.ColorRole.Field, zazap_ui.ColorRole.Danger),
+    }
+    let line = hue(t, if tone is Tone.Danger { zazap_ui.ColorRole.Danger } else { zazap_ui.ColorRole.ControlBorder })
+    let hover = if tone is Tone.Primary { mix(hue(t, bg), hue(t, fg), 0.12) } else { col(hue(t, zazap_ui.ColorRole.Selected)) }
+    let st = v.style(ui.Style {
+        bg: .Some(col(hue(t, bg))), radius: 7.0, border_w: if tone is Tone.Primary { 0.0 } else { 1.0 }, border: .Some(col(line)),
+        hover_bg: .Some(hover), pressed_bg: .Some(hover), opacity: if enabled { 1.0 } else { 0.55 }, group_opacity: true,
+    })
+    v.row(key, ui.Box { w: .Hug, h: fx(28.0), gap: 6.0, align: .Center, justify: .Center, pad: insets(12.0, 0.0, 12.0, 0.0), style: st }) { mut v =>
+        if !(kind is Icon.None) { icon(mut v, "icon", kind, 14.0, hue(t, fg)) }
+        label(mut v, "text", text, t, fg, 10.0, ui.FACE_MEDIUM)
+    }
+    if enabled { as_button(mut v, text, move msg) } else {
+        v.describe_label(text)
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+@derive(Copy)
+pub struct SwitchState { on: bool, enabled: bool }
+
+/// A labelled switch row: title, explanation and the switch itself; the whole row is the target.
+fn switch_row(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, title: str, help: str, state: SwitchState, move msg: Msg) {
+    let on = state.on
+    let enabled = state.enabled
+    let hover = col(hue(t, zazap_ui.ColorRole.Field))
+    let st = v.style(ui.Style { radius: 7.0, hover_bg: .Some(hover), pressed_bg: .Some(hover), opacity: if enabled { 1.0 } else { 0.6 }, group_opacity: true })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, min_h: 40.0, gap: 14.0, align: .Center, pad: insets(10.0, 7.0, 10.0, 7.0), style: st }) { mut v =>
+        v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            v.text("title", title, v.style(ink(t, zazap_ui.ColorRole.Text, lined(10.5, ui.FACE_MEDIUM, 14.0))))
+            v.text("help", help, v.style(ink(t, zazap_ui.ColorRole.Muted, lined(9.0, ui.FACE_REGULAR, 12.5))))
+        }
+        let track = v.style(ui.Style {
+            bg: .Some(col(hue(t, if on { zazap_ui.ColorRole.Accent } else { zazap_ui.ColorRole.Field }))), radius: 9.0,
+            border_w: 1.0, border: .Some(col(hue(t, if on { zazap_ui.ColorRole.Accent } else { zazap_ui.ColorRole.ControlBorder }))),
+        })
+        let knob = v.style(ui.Style { bg: .Some(col(hue(t, if on { zazap_ui.ColorRole.OnAccent } else { zazap_ui.ColorRole.ControlBorder }))), radius: 6.0 })
+        v.row("track", ui.Box { w: fx(32.0), h: fx(18.0), align: .Center, justify: if on { .End } else { .Start }, pad: insets(3.0, 0.0, 3.0, 0.0), style: track }) { mut v =>
+            v.rect("knob", ui.Box { w: fx(12.0), h: fx(12.0), style: knob })
+        }
+        v.decorative()
+    }
+    if enabled { v.on_click(move msg) }
+    v.describe_label("${title}. ${help}")
+    v.describe_switch(on)
+    if !enabled { v.describe(ui.DISABLED, "") }
+}
+
+fn hairline(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, role: zazap_ui.ColorRole) {
+    v.rect(key, ui.Box { w: .Fill, h: fx(0.5), style: v.style(ui.Style { bg: .Some(col(hue(t, role))) }) })
+}
+
+fn vline(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, height: ui.Sizing) {
+    v.rect(key, ui.Box { w: fx(0.5), h: height, style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Divider))) }) })
+}
+
+/// What a field is for, and the example painted while it is empty.
+pub struct FieldWords { name: str, hint: str }
+
+/// Text field without a frame. The toolkit paints its label while the field is empty, so the
+/// label is the hint and the accessible name is set apart; it also insets the text by 8 pt.
+fn plain_field(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, words: FieldWords, value: str, height: f32, size: f32, send: |move str| -> Msg) {
+    let role = if value.is_empty() { zazap_ui.ColorRole.Muted } else { zazap_ui.ColorRole.Text }
+    let spec = ui.FieldSpec {
+        w: .Fill, h: fx(height), font: .Some(face(size, ui.FACE_REGULAR)),
+        style: v.style(ui.Style {
+            font: face(size, ui.FACE_REGULAR), color: .Some(col(hue(t, role))),
+            // Without an explicit fill the toolkit paints its own grey behind the text.
+            bg: .Some(ui.Color.clear()), caret_ink: .Some(col(hue(t, zazap_ui.ColorRole.Focus))),
+        }),
+    }
+    v.field(key, words.hint, value, spec, send)
+    v.describe_label(words.name)
+}
+
+/// A boxed field for forms.
+fn form_field(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, words: FieldWords, value: str, width: ui.Sizing, bad: bool, send: |move str| -> Msg) {
+    let edge = if bad { zazap_ui.ColorRole.Danger } else { zazap_ui.ColorRole.ControlBorder }
+    let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Field))), radius: 7.0, border_w: 1.0, border: .Some(col(hue(t, edge))) })
+    v.row(key, ui.Box { w: width, h: fx(30.0), align: .Center, pad: insets(2.0, 0.0, 2.0, 0.0), style: st }) { mut v =>
+        plain_field(mut v, t, "field", words, value, 24.0, 10.0, send)
+    }
+}
+
+/// Centred message for empty lists and unavailable content.
+fn empty_state(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, title: str, help: str) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, justify: .Center, pad: insets(18.0, 0.0, 18.0, 0.0) }) { mut v =>
+        if !(kind is Icon.None) { icon(mut v, "icon", kind, 30.0, hue(t, zazap_ui.ColorRole.Muted)) }
+        let one = ui.Style { text_align: .Some(ui.TextAlign.Center), ..ink(t, zazap_ui.ColorRole.Text, lined(11.0, ui.FACE_MEDIUM, 15.0)) }
+        v.text("title", title, v.style(one))
+        if !help.is_empty() {
+            let two = ui.Style { text_align: .Some(ui.TextAlign.Center), ..ink(t, zazap_ui.ColorRole.Muted, lined(9.5, ui.FACE_REGULAR, 13.5)) }
+            v.text("help", help, v.style(two))
+        }
+    }
+}
+
+/// Shorthand for the events that only touch the pure state.
+fn act(move ev: zazap_ui.AppEvent) -> Msg { Msg.Do(move ev) }

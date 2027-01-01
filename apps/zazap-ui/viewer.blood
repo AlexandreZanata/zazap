@@ -1,0 +1,236 @@
+/// Document preview: header with file facts, page and zoom controls, the drawn page and
+/// honest loading, unsupported, missing and damaged states.
+namespace zazap_ui_app
+
+pub const VIEWER_HEAD_H: f32 = 48.0
+pub const VIEWER_BAR_H: f32 = 40.0
+
+/// Percent of the page's natural size on screen now.
+fn preview_percent(d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) -> i64 {
+    if !s.preview.fit { return s.preview.zoom }
+    let by_width = zazap_ui.fit_percent(d.doc.page.w, l.width - 32.0)
+    if s.preview.format is zazap_ui.DocFormat.Image {
+        return std.num.min<i64>(by_width, zazap_ui.fit_percent(d.doc.page.h, l.height - VIEWER_HEAD_H - VIEWER_BAR_H - 32.0))
+    }
+    // Text wider than a comfortable line gains nothing from a larger page.
+    std.num.min<i64>(by_width, 125i64)
+}
+
+fn draw_preview(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let st = v.style(ui.Style { bg: .Some(col(zazap_ui.canvas(t))), overlay: true, blocks_input: true })
+    v.col("preview", ui.Box { w: fx(l.width), h: fx(l.height), gap: 0.0, style: st }) { mut v =>
+        preview_head(mut v, s, l)
+        hairline(mut v, t, "head-line", zazap_ui.ColorRole.Divider)
+        let desk = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Code))), clip_children: true })
+        v.col("preview-body", ui.Box { w: .Fill, h: .Fill, style: desk }) { mut v => preview_body(mut v, d, s, l) }
+        if s.preview.phase is zazap_ui.PreviewPhase.Ready {
+            v.on_input(|move e| match e.kind {
+                ui.InputKind.Wheel { dx, dy, precise: _ } => {
+                    let side = if dx != 0.0 { dx } else if e.mods.shift { dy } else { 0.0 }
+                    if side != 0.0 { .Send(act(zazap_ui.AppEvent.PreviewPan(side / 400.0))) } else { .Pass }
+                }
+                _ => .Pass,
+            })
+            hairline(mut v, t, "bar-line", zazap_ui.ColorRole.Divider)
+            preview_bar(mut v, d, s, l)
+            preview_keys(mut v, preview_percent(d, s, l))
+        }
+        escape_key(mut v)
+    }
+    v.describe_dialog()
+    v.describe_label("Prévia de ${preview_name(s)}")
+}
+
+priv fn preview_keys(mut v: ui.View<Msg>, now: i64) {
+    // Ctrl with plus (or the unshifted equals), minus and zero.
+    ctrl(mut v, 61u32, act(zazap_ui.AppEvent.PreviewZoom(25i64, now)))
+    ctrl(mut v, 43u32, act(zazap_ui.AppEvent.PreviewZoom(25i64, now)))
+    ctrl(mut v, 45u32, act(zazap_ui.AppEvent.PreviewZoom(-25i64, now)))
+    ctrl(mut v, 48u32, act(zazap_ui.AppEvent.PreviewFit))
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, act(zazap_ui.AppEvent.PreviewTurn(1i64)))
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, act(zazap_ui.AppEvent.PreviewTurn(-1i64)))
+    v.key(ui.KeyIn.Right, ui.Mods {}, act(zazap_ui.AppEvent.PreviewTurn(1i64)))
+    v.key(ui.KeyIn.Left, ui.Mods {}, act(zazap_ui.AppEvent.PreviewTurn(-1i64)))
+}
+
+priv fn preview_name(s: zazap_ui.AppState) -> str {
+    if s.preview.file.name.is_empty() { zazap_ui.kind_name(s.preview.file.kind) } else { s.preview.file.name.clone() }
+}
+
+priv fn preview_head(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let a = s.preview.file
+    let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))) })
+    v.row("preview-head", ui.Box { w: .Fill, h: fx(VIEWER_HEAD_H), gap: 8.0, align: .Center, style: st, pad: insets(8.0, 0.0, 12.0, 0.0) }) { mut v =>
+        icon_button(mut v, t, "preview-close", Icon.ArrowLeft, "Fechar prévia", 32.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.PreviewClose))
+        icon(mut v, "preview-icon", document_icon(a), 24.0, hue(t, zazap_ui.ColorRole.Text))
+        let wide = l.width >= 460.0
+        let room = l.width - 92.0 - if wide { 134.0 } else { 52.0 }
+        v.col("preview-title", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            label(mut v, "name", fit_name(mut v, preview_name(s), face(11.5, ui.FACE_SEMIBOLD), room), t, zazap_ui.ColorRole.Text, 11.5, ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            let line = if s.preview.notice.is_empty() { zazap_ui.attachment_facts(a) } else { s.preview.notice.clone() }
+            label(mut v, "facts", fit_text(mut v, line, face(9.0, ui.FACE_REGULAR), room), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+            v.describe_live_polite()
+        }
+        let can_save = !(s.preview.phase is zazap_ui.PreviewPhase.Missing || s.preview.phase is zazap_ui.PreviewPhase.Loading)
+        if wide {
+            text_button(mut v, t, "preview-save", Icon.Save, "Salvar cópia", Tone.Plain, can_save, act(zazap_ui.AppEvent.PreviewSave))
+        } else if can_save {
+            icon_button(mut v, t, "preview-save", Icon.Save, "Salvar cópia", 32.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.PreviewSave))
+        }
+    }
+}
+
+priv fn preview_bar(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let p = s.preview
+    let now = preview_percent(d, s, l)
+    let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))) })
+    v.row("preview-bar", ui.Box { w: .Fill, h: fx(VIEWER_BAR_H), gap: 4.0, align: .Center, justify: .Center, style: st, pad: insets(12.0, 0.0, 12.0, 0.0) }) { mut v =>
+        if p.pages > 1u64 {
+            step_button(mut v, t, "page-back", Icon.ChevronLeft, "Página anterior", p.page > 0u64, act(zazap_ui.AppEvent.PreviewTurn(-1i64)))
+            v.row("page-box", ui.Box { w: fx(82.0), h: fx(24.0), align: .Center, justify: .Center }) { mut v =>
+                label(mut v, "page", p.position(), t, zazap_ui.ColorRole.Text, 9.5, ui.FACE_MEDIUM)
+                v.describe_live_polite()
+            }
+            step_button(mut v, t, "page-next", Icon.ChevronRight, "Próxima página", p.page + 1u64 < p.pages, act(zazap_ui.AppEvent.PreviewTurn(1i64)))
+            v.row("bar-gap", ui.Box { w: .Hug, h: fx(24.0), align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v => vline(mut v, t, "line", fx(16.5)) }
+        }
+        step_button(mut v, t, "zoom-out", Icon.ZoomOut, "Diminuir zoom", now > zazap_ui.MIN_DOC_ZOOM, act(zazap_ui.AppEvent.PreviewZoom(-25i64, now)))
+        v.row("zoom-box", ui.Box { w: fx(40.0), h: fx(24.0), align: .Center, justify: .Center }) { mut v =>
+            label(mut v, "zoom", "${now}%", t, zazap_ui.ColorRole.Text, 9.5, ui.FACE_MEDIUM)
+            v.describe_live_polite()
+        }
+        step_button(mut v, t, "zoom-in", Icon.ZoomIn, "Aumentar zoom", now < zazap_ui.MAX_DOC_ZOOM, act(zazap_ui.AppEvent.PreviewZoom(25i64, now)))
+        icon_button(mut v, t, "zoom-fit", Icon.FitPage, "Ajustar à janela", 28.0, 20.0, zazap_ui.ColorRole.Text, p.fit, act(zazap_ui.AppEvent.PreviewFit))
+    }
+}
+
+/// Like `icon_button`, but keeps its place while disabled.
+priv fn step_button(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, name: str, enabled: bool, move msg: Msg) {
+    if enabled { icon_button(mut v, t, key, kind, name, 28.0, 20.0, zazap_ui.ColorRole.Text, false, move msg); return }
+    v.col(key, ui.Box { w: fx(28.0), h: fx(28.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", kind, 20.0, hue(t, zazap_ui.ColorRole.Divider)) }
+    v.describe_label(name)
+    v.describe(ui.DISABLED, "")
+}
+
+priv fn preview_body(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let p = s.preview
+    match p.phase {
+        zazap_ui.PreviewPhase.Closed => {}
+        zazap_ui.PreviewPhase.Loading => {
+            v.col("loading", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+                // A page-shaped placeholder instead of a spinner: nothing jumps when the page arrives.
+                v.col("ghost", ui.Box { w: fx(150.0), h: fx(200.0), gap: 9.0, pad: insets(16.0, 18.0, 16.0, 0.0), style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))), radius: 4.0, border_w: 0.75, border: .Some(col(hue(t, zazap_ui.ColorRole.Divider))) }) }) { mut v =>
+                    let widths = [84.0f32, 118.0f32, 118.0f32, 96.0f32, 118.0f32, 70.0f32]
+                    for i in 0..widths.len() { v.rect("bar-${i}", ui.Box { w: fx(widths[i]), h: fx(6.0), style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Divider))), radius: 3.0 }) }) }
+                }
+                v.decorative()
+                label(mut v, "loading-text", "Abrindo ${preview_name(s)}…", t, zazap_ui.ColorRole.Muted, 10.0, ui.FACE_REGULAR)
+                v.describe_live_polite()
+            }
+        }
+        zazap_ui.PreviewPhase.Ready => {
+            if d.doc.gen != p.gen || d.doc.page_ix != p.page { return }
+            if p.partial || (d.doc.truncated && p.page + 1u64 == p.pages) {
+                let text = if d.doc.truncated { "O arquivo é longo: a prévia mostra só as primeiras linhas." } else { "Parte desta página não pôde ser desenhada. Salve uma cópia para ver o original." }
+                v.row("partial", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, justify: .Center, pad: insets(12.0, 6.0, 12.0, 6.0), style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Selected))) }) }) { mut v =>
+                    icon(mut v, "icon", Icon.Info, 15.0, hue(t, zazap_ui.ColorRole.Text))
+                    label(mut v, "text", text, t, zazap_ui.ColorRole.Text, 9.5, ui.FACE_REGULAR)
+                }
+            }
+            page_view(mut v, d, s, l)
+        }
+        _ => {
+            let kind = if p.phase is zazap_ui.PreviewPhase.Missing { Icon.Download } else if p.phase is zazap_ui.PreviewPhase.Unsupported { Icon.Document } else { Icon.Alert }
+            let title = if p.phase is zazap_ui.PreviewPhase.Missing { "Arquivo fora do cache" } else if p.phase is zazap_ui.PreviewPhase.Unsupported { "Sem prévia para este formato" } else { "Não foi possível abrir" }
+            v.col("problem", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center, pad: insets(24.0, 0.0, 24.0, 0.0) }) { mut v =>
+                v.col("problem-text", ui.Box { w: .Fill, h: fx(96.0), max_w: 360.0 }) { mut v => empty_state(mut v, t, "message", kind, title, p.reason) }
+                v.describe_live_polite()
+                v.row("problem-actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                    if p.phase is zazap_ui.PreviewPhase.Failed { text_button(mut v, t, "again", Icon.Retry, "Tentar novamente", Tone.Primary, true, act(zazap_ui.AppEvent.PreviewRetry)) }
+                    if p.phase is zazap_ui.PreviewPhase.Unsupported { text_button(mut v, t, "save", Icon.Save, "Salvar cópia", Tone.Primary, true, act(zazap_ui.AppEvent.PreviewSave)) }
+                    text_button(mut v, t, "leave", Icon.None, "Voltar à conversa", Tone.Plain, true, act(zazap_ui.AppEvent.PreviewClose))
+                }
+            }
+        }
+    }
+}
+
+/// Strokes per canvas; the toolkit drops anything past 256.
+priv const SHAPE_CHUNK: u64 = 120u64
+
+priv fn page_view(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let k = preview_percent(d, s, l).to_f32() / 100.0
+    let page = d.doc.page
+    let w = page.w * k
+    let h = page.h * k
+    let over = std.num.max<f32>(0.0, w + 32.0 - l.width)
+    // The key changes with the page, so each page starts at its top.
+    v.scroll("page-scroll-${s.preview.gen}-${s.preview.page}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.row("page-row", ui.Box { w: .Fill, h: .Hug, min_h: l.height - VIEWER_HEAD_H - VIEWER_BAR_H - 2.0, align: .Center, justify: .Center, pad: insets(0.0, 16.0, 0.0, 16.0) }) { mut v =>
+            // A spacer on one side slides the centred page; see `PreviewState.pan`.
+            if over > 0.0 && s.preview.pan < 0.5 { v.spacer("pan-left", fx(over * (1.0 - 2.0 * s.preview.pan)), fx(1.0)) }
+            let paper = v.style(ui.Style { bg: .Some(col(0xFFFFFFu32)), clip_children: true, border_w: 0.5, border: .Some(col(hue(s.theme, zazap_ui.ColorRole.Divider))) })
+            v.stack("page", ui.Box { w: fx(w), h: fx(h), align: .Start, justify: .Start, style: paper }) { mut v => page_contents(mut v, d, page, k) }
+            v.describe_label(page_text(page, s.preview.format is zazap_ui.DocFormat.Image, preview_name(s)))
+            if over > 0.0 && s.preview.pan > 0.5 { v.spacer("pan-right", fx(over * (2.0 * s.preview.pan - 1.0)), fx(1.0)) }
+        }
+    }
+}
+
+/// The page as one string, so a screen reader reads it like a paragraph.
+priv fn page_text(page: zazap_ui.DocPage, picture: bool, name: str) -> str {
+    if picture { return "Imagem ${name}" }
+    let parts: Vec<str> = []
+    for x in page.texts { parts.push(x.text.clone()) }
+    if parts.is_empty() { "Página sem texto" } else { std.text.join(parts, " ") }
+}
+
+priv fn page_contents(mut v: ui.View<Msg>, d: Demo, page: zazap_ui.DocPage, k: f32) {
+    let chunks = (page.shapes.len() + SHAPE_CHUNK - 1u64) / SHAPE_CHUNK
+    for c in 0..chunks {
+        v.canvas_static("shapes-${c}", ui.Size { w: page.w * k, h: page.h * k }, |mut ctx| {
+            for i in c * SHAPE_CHUNK..std.num.min<u64>((c + 1u64) * SHAPE_CHUNK, page.shapes.len()) {
+                match page.shapes[i] {
+                    zazap_ui.DocShape.Fill { x, y, w, h, color } => {
+                        // A butt-capped stroke is an anti-aliased rectangle.
+                        let mid = (y + h * 0.5) * k
+                        ctx.line(pt(x * k, mid), pt((x + w) * k, mid), ui.canvas.StrokeStyle { width: h * k, ink: col(color) })
+                    }
+                    zazap_ui.DocShape.Line { x0, y0, x1, y1, width, color } => ctx.line(pt(x0 * k, y0 * k), pt(x1 * k, y1 * k), ui.canvas.StrokeStyle { width: std.num.max<f32>(width * k, 0.5), ink: col(color) }),
+                    zazap_ui.DocShape.Tri { x0, y0, x1, y1, x2, y2, color } => ctx.tri_solid(pt(x0 * k, y0 * k), pt(x1 * k, y1 * k), pt(x2 * k, y2 * k), col(color), 0u32),
+                }
+            }
+        })
+        v.decorative()
+    }
+    for i in 0..page.images.len() {
+        let m = page.images[i]
+        v.row("image-row-${i}", ui.Box { w: .Fill, h: .Fill, pad: insets(m.x * k, m.y * k, 0.0, 0.0) }) { mut v =>
+            let shown = match m.raster { .Some(r) => if r < d.doc.images.len() { Option<ui.ImageId>.Some(d.doc.images[r]) } else { Option<ui.ImageId>.None }, .None => Option<ui.ImageId>.None }
+            match shown {
+                .Some(image) => v.image("image", ui.Size { w: m.w * k, h: m.h * k }, image),
+                .None => v.rect("frame", ui.Box { w: fx(m.w * k), h: fx(m.h * k), style: v.style(ui.Style { bg: .Some(col(0xEDEFEEu32)), border_w: 0.75, border: .Some(col(0xB8BEBBu32)) }) }),
+            }
+            v.decorative()
+        }
+        v.decorative()
+    }
+    for i in 0..page.texts.len() {
+        let x = page.texts[i]
+        let weight = if x.mono { ui.FACE_MONO } else if x.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+        let size = x.size * k
+        let font = face(size, weight)
+        // The installed face is not the document's: shrink a run that would overlap its neighbour.
+        if x.width > 0.0 {
+            let real = v.measure_text(x.text, font)
+            if real > x.width * k * 1.01 && real > 0.0 { font = face(std.num.max<f32>(size * x.width * k / real, 1.0), weight) }
+        }
+        v.text("t-${i}", x.text, v.style(ui.Style { font, color: .Some(col(x.color)), pad: insets(x.x * k, std.num.max<f32>(0.0, x.y * k - size * 0.95), 0.0, 0.0) }))
+        v.decorative()
+    }
+}

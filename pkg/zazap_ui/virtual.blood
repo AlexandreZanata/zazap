@@ -112,23 +112,83 @@ pub fn Anchor.after_prepend(a: Anchor, count: u64) -> Anchor {
     Anchor { index: a.index + count, offset: a.offset }
 }
 
-/// Deterministic estimated height for a message bubble in 1/64-point units.
-pub fn estimate_message_height_units(m: Message) -> u64 {
-    let pt = 33u64
-    if !m.author.is_empty() { pt += 10u64 }
-    if !m.code.is_empty() {
-        pt += 20u64 + 14u64 * m.code.lines().len()
-        if m.reaction_count > 0u64 { pt += 8u64 }
-    } else if m.text.len() > 45u64 {
-        pt += ((m.text.len() - 1u64) / 45u64) * 14u64
-    }
-    pt * 64u64
+/// Vertical rhythm of a bubble in points; the renderer uses the same constants.
+pub const LINE_H: f32 = 14.0
+pub const BUBBLE_PAD_Y: f32 = 7.0
+pub const MESSAGE_GAP: f32 = 10.5
+pub const CODE_LINE_H: f32 = 13.5
+/// Code header, its divider and the block's inner padding.
+pub const CODE_CHROME: f32 = 35.5
+pub const FILE_CARD_H: f32 = 46.0
+pub const AUDIO_CARD_H: f32 = 36.0
+pub const PICTURE_W: f32 = 230.0
+pub const PICTURE_H: f32 = 144.0
+
+/// Average advance of one byte of text in 1/1000 em, from the Helvetica metrics used by the PDF
+/// reader. Continuation bytes add nothing; other non-ASCII letters count as an average one.
+priv fn byte_advance(b: u8) -> u64 {
+    if b < 0x80u8 { if b >= 32u8 && b < 127u8 { HELVETICA[(b - 32u8).to_u64()].to_u64() } else { 0u64 } }
+    else if b >= 0xC0u8 { 556u64 }
+    else { 0u64 }
 }
 
-pub fn build_message_index(messages: [Message]) -> VirtualIndex {
+/// Lines `text` takes when wrapped at word boundaries inside `width` points. One pass without
+/// allocation: opening a long history measures every message.
+pub fn wrapped_lines(text: str, size: f32, width: f32) -> u64 {
+    let bytes = std.bytes.of_str(text)
+    let space = 0.278 * size
+    let total = 0u64
+    let rows = 1u64
+    let used = 0.0f32
+    let em = 0u64
+    for i in 0..bytes.len() + 1u64 {
+        let b = if i < bytes.len() { bytes[i] } else { 10u8 }
+        if b != 32u8 && b != 10u8 { em += byte_advance(b); continue }
+        let w = em.to_f32() * size / 1000.0
+        em = 0u64
+        if used > 0.0 && used + space + w > width { rows += 1u64; used = w } else { used = if used > 0.0 { used + space + w } else { w } }
+        // A word longer than the line breaks inside.
+        if used > width && width > 0.0 {
+            let extra = (used / width).to_u64()
+            rows += extra
+            used = used - width * extra.to_f32()
+        }
+        if b == 10u8 {
+            // A newline at the very end does not open another line.
+            if i < bytes.len() || (i > 0u64 && bytes[i - 1u64] != 10u8) { total += rows }
+            rows = 1u64
+            used = 0.0
+        }
+    }
+    std.num.max<u64>(1u64, total)
+}
+
+pub fn media_height(a: Attachment) -> f32 {
+    match a.kind {
+        wamedia.MediaKind.Image | wamedia.MediaKind.Video => PICTURE_H,
+        wamedia.MediaKind.Audio => AUDIO_CARD_H,
+        wamedia.MediaKind.Document => FILE_CARD_H,
+    }
+}
+
+/// Height of a message row, gap included, in 1/64-point units. `text_w` is the widest text line.
+pub fn estimate_message_height_units(m: Message, text_w: f32) -> u64 {
+    let pt = 2.0 * BUBBLE_PAD_Y + MESSAGE_GAP
+    if !m.author.is_empty() { pt += LINE_H }
+    if m.media is .Some(a) {
+        pt += media_height(a) + 4.0
+        // Without a caption the time sits on its own line.
+        if m.text.is_empty() { pt += LINE_H }
+    }
+    if !m.text.is_empty() { pt += LINE_H * wrapped_lines(m.text, FONT_MESSAGE, text_w).to_f32() }
+    if !m.code.is_empty() { pt += CODE_CHROME + CODE_LINE_H * m.code.lines().len().to_f32() + 20.0 }
+    (pt * 64.0).to_u64()
+}
+
+pub fn build_message_index(messages: [Message], text_w: f32) -> VirtualIndex {
     let v = VirtualIndex.new()
     for m in messages {
-        v.push(estimate_message_height_units(m))
+        v.push(estimate_message_height_units(m, text_w))
     }
     v
 }

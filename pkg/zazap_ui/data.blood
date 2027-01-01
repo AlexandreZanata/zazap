@@ -16,6 +16,9 @@ pub enum AvatarGlyph {
     ZMark,
     CodeBrackets,
     LandscapeSunset,
+    People,
+    Announcement,
+    Store,
 }
 
 @derive(Copy, Eq, Show)
@@ -68,9 +71,24 @@ pub struct Contact {
 @derive(Copy, Eq, Show)
 pub enum Receipt {
     None,
+    /// Written here and still waiting for the network.
+    Pending,
     Sent,
     Delivered,
     Read,
+    Failed,
+}
+
+/// Spoken form of the receipt mark.
+pub fn receipt_label(r: Receipt) -> str {
+    match r {
+        Receipt.None => "",
+        Receipt.Pending => "aguardando envio",
+        Receipt.Sent => "enviada",
+        Receipt.Delivered => "entregue",
+        Receipt.Read => "lida",
+        Receipt.Failed => "não enviada",
+    }
 }
 
 @derive(Eq, Show)
@@ -85,6 +103,7 @@ pub struct Message {
     pub reaction_emoji: str,
     pub reaction_count: u64,
     pub receipt: Receipt,
+    pub media: Option<Attachment>,
 }
 
 @derive(Eq, Show)
@@ -162,7 +181,7 @@ pub fn demo_contacts() -> Vec<Contact> {
         favorite: true,
         is_group: true,
         preview_kind: PreviewKind.Text,
-        avatar: avatar_group(AvatarGlyph.FuelPump, 0x0B3B33u32, 0x55F5AAu32),
+        avatar: avatar_group(AvatarGlyph.FuelPump, 0x081A39u32, 0x55F5AAu32),
     })
     out.push(Contact {
         id: 1u64,
@@ -276,6 +295,8 @@ pub fn author_avatar(name: str) -> AvatarSpec {
         avatar_person(FaceVariant.Ana, 0xE8DCC8u32, 0xE8B99Au32, 0x2E1C14u32, 0xC96B5Bu32, 0x2E1C14u32)
     } else if name == "Clara" {
         avatar_person(FaceVariant.Camila, 0xE8DDF2u32, 0xF1C9A9u32, 0x5B3A25u32, 0xB9566Cu32, 0x5B3A25u32)
+    } else if name == "Mãe" {
+        avatar_person(FaceVariant.Mariana, 0xF3E3D3u32, 0xE3B08Cu32, 0x6B4A35u32, 0x7A5AA6u32, 0x6B4A35u32)
     } else {
         avatar_person(FaceVariant.Lucas, 0xCFE3F2u32, 0xD9A07Au32, 0x2A1D17u32, 0x3E6B8Cu32, 0x2A1D17u32)
     }
@@ -297,6 +318,7 @@ fn incoming(id: u64, author: str, text: str, time: str) -> Message {
         reaction_emoji: "",
         reaction_count: 0u64,
         receipt: Receipt.None,
+        media: .None,
     }
 }
 
@@ -312,7 +334,44 @@ fn outgoing(id: u64, text: str, time: str) -> Message {
         reaction_emoji: "",
         reaction_count: 0u64,
         receipt: Receipt.Read,
+        media: .None,
     }
+}
+
+fn pending(move m: Message) -> Message {
+    m.receipt = Receipt.Pending
+    move m
+}
+
+fn with_media(move m: Message, move a: Attachment) -> Message {
+    m.media = .Some(move a)
+    m
+}
+
+/// An attachment caught in the middle of a transfer.
+fn in_transfer(move a: Attachment, phase: wamedia.TransferPhase, done: u64) -> Attachment {
+    a.phase = phase
+    a.done = done
+    a
+}
+
+fn picture_file(name: str, bytes: u64) -> Attachment {
+    let a = attachment(wamedia.MediaKind.Image, name, "image/png", bytes, MediaSource.Demo(DEMO_PHOTO))
+    a.width = 640u64
+    a.height = 400u64
+    a
+}
+
+fn document_file(name: str, bytes: u64, pages: u64, id: u64) -> Attachment {
+    let a = attachment(wamedia.MediaKind.Document, name, mime_for_name(name), bytes, MediaSource.Demo(id))
+    a.pages = pages
+    a
+}
+
+fn timed_file(kind: wamedia.MediaKind, name: str, bytes: u64, seconds: u64) -> Attachment {
+    let a = attachment(kind, name, mime_for_name(name), bytes, MediaSource.Cache("demo-${name}"))
+    a.seconds = seconds
+    a
 }
 
 pub fn demo_chats() -> Vec<ChatData> {
@@ -332,17 +391,66 @@ pub fn demo_chats() -> Vec<ChatData> {
         reaction_emoji: "👍",
         reaction_count: 1u64,
         receipt: Receipt.None,
+        media: .None,
     })
     ab.push(outgoing(4u64, "Testei com 40 L a 12 km/L. Deu 480 km certinho!", "15:41"))
     ab.push(incoming(5u64, "Ana Souza", "Boa! Vou abrir o PR.", "15:42"))
     out.push(ChatData { chat_id: 0u64, messages: ab })
-    out.push(ChatData { chat_id: 1u64, messages: [incoming(1u64, "", "Te mandei o link", "15:38")] })
-    out.push(ChatData { chat_id: 2u64, messages: [incoming(1u64, "Clara", "Ficou lindo!", "15:21")] })
-    out.push(ChatData { chat_id: 3u64, messages: [incoming(1u64, "", "Áudio • 0:24", "14:55")] })
-    out.push(ChatData { chat_id: 4u64, messages: [incoming(1u64, "Mãe", "Quem vem hoje?", "14:20")] })
-    out.push(ChatData { chat_id: 5u64, messages: [incoming(1u64, "", "Fechou, valeu!", "13:08")] })
-    out.push(ChatData { chat_id: 6u64, messages: [incoming(1u64, "Rafa", "Saiu a nova versão", "12:45")] })
-    out.push(ChatData { chat_id: 7u64, messages: [incoming(1u64, "", "Reunião às 16h?", "11:30")] })
-    out.push(ChatData { chat_id: 8u64, messages: [incoming(1u64, "", "Foto", "Ontem")] })
+    out.push(ChatData { chat_id: 1u64, messages: [
+        incoming(1u64, "", "Bom dia! Fechei a proposta e separei as fotos da visita.", "15:20"),
+        outgoing(2u64, "Perfeito, pode mandar por aqui.", "15:22"),
+        with_media(incoming(3u64, "", "", "15:30"), document_file("Proposta de manutenção.pdf", 4_812u64, 3u64, DEMO_PROPOSAL)),
+        with_media(incoming(4u64, "", "Vista do local no fim da tarde.", "15:33"), picture_file("vista-do-local.png", 201_400u64)),
+        with_media(pending(outgoing(5u64, "", "15:36")), in_transfer(uploading("Medições de campo.xlsx", 2_516_582u64), wamedia.TransferPhase.Running, 1_560_280u64)),
+        incoming(6u64, "", "Te mandei o link", "15:38"),
+    ] })
+    out.push(ChatData { chat_id: 2u64, messages: [
+        with_media(incoming(1u64, "Clara", "", "15:10"), document_file("Notas da versão.txt", 412u64, 0u64, DEMO_NOTES)),
+        with_media(incoming(2u64, "Clara", "Nova tela inicial", "15:12"), in_transfer(picture_file("tela-inicial.png", 3_355_443u64), wamedia.TransferPhase.Paused, 1_308_622u64)),
+        incoming(3u64, "Clara", "Ficou lindo!", "15:21"),
+    ] })
+    out.push(ChatData { chat_id: 3u64, messages: [
+        outgoing(1u64, "Consegue me explicar o caminho?", "14:50"),
+        with_media(incoming(2u64, "", "", "14:55"), timed_file(wamedia.MediaKind.Audio, "audio-1455.ogg", 98_304u64, 24u64)),
+    ] })
+    out.push(ChatData { chat_id: 4u64, messages: [
+        with_media(incoming(1u64, "Pai", "Aniversário da vovó", "13:58"), in_transfer(timed_file(wamedia.MediaKind.Video, "aniversario.mp4", 18_874_368u64, 73u64), wamedia.TransferPhase.Evicted, 0u64)),
+        with_media(incoming(2u64, "Mãe", "", "14:05"), in_transfer(picture_file("mesa.png", 1_887_436u64), wamedia.TransferPhase.Failed, 660_602u64)),
+        failed(outgoing(3u64, "Eu levo a sobremesa.", "14:12")),
+        incoming(4u64, "Mãe", "Quem vem hoje?", "14:20"),
+    ] })
+    out.push(ChatData { chat_id: 5u64, messages: [
+        with_media(incoming(1u64, "", "", "12:58"), document_file("Contrato assinado.pdf", 120u64, 0u64, DEMO_DAMAGED)),
+        with_media(outgoing(2u64, "", "13:02"), document_file("Planilha de custos.xlsx", 64u64, 0u64, DEMO_SHEET)),
+        incoming(3u64, "", "Fechou, valeu!", "13:08"),
+    ] })
+    out.push(ChatData { chat_id: 6u64, messages: [
+        with_media(incoming(1u64, "Rafa", "", "12:40"), cached_file("Guia de migração.pdf", 1_258_291u64, 12u64)),
+        incoming(2u64, "Rafa", "Saiu a nova versão", "12:45"),
+    ] })
+    out.push(ChatData { chat_id: 7u64, messages: [
+        incoming(1u64, "", "Oi! Separei os pontos para hoje: orçamento, prazo da próxima entrega e quem fica com o suporte durante o feriado. Se der tempo, falamos também do material de divulgação.", "11:22"),
+        incoming(2u64, "", "مرحبا! هل الاجتماع في الرابعة؟", "11:28"),
+        incoming(3u64, "", "Reunião às 16h?", "11:30"),
+    ] })
+    out.push(ChatData { chat_id: 8u64, messages: [with_media(incoming(1u64, "", "", "Ontem"), picture_file("por-do-sol.png", 201_400u64))] })
     out
+}
+
+fn uploading(name: str, bytes: u64) -> Attachment {
+    let a = document_file(name, bytes, 0u64, DEMO_SHEET)
+    a.upload = true
+    a
+}
+
+/// Listed as complete, but the demonstration has no cache: opening it shows the "missing" state.
+fn cached_file(name: str, bytes: u64, pages: u64) -> Attachment {
+    let a = attachment(wamedia.MediaKind.Document, name, mime_for_name(name), bytes, MediaSource.Cache("demo-ausente"))
+    a.pages = pages
+    a
+}
+
+fn failed(move m: Message) -> Message {
+    m.receipt = Receipt.Failed
+    m
 }

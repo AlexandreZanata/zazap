@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none" stroke="currentColor" stroke-width="2.02" stroke-linecap="round" stroke-linejoin="round">
+  <title>Áudio</title>
+  <path d="M 15.61 5.47 A 3.27 3.27 0 0 1 18.88 8.74 V 14.54 A 3.27 3.27 0 0 1 12.34 14.54 V 8.74 A 3.27 3.27 0 0 1 15.61 5.47 Z"/>
+  <path d="M 8.39 15.61 A 7.21 7.02 0 0 0 22.82 15.61"/>
+  <path d="M 15.61 22.63 V 27.51" stroke-linecap="butt"/>
+</svg>

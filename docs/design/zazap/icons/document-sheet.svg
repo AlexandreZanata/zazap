@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+  <title>Planilha</title>
+  <path d="M12.6 6.8 H25.4 L34 15.4 V34.2 A3 3 0 0 1 31 37.2 H12.6 A3 3 0 0 1 9.6 34.2 V9.8 A3 3 0 0 1 12.6 6.8 Z"/>
+  <path d="M25.4 6.8 V13 A2.4 2.4 0 0 0 27.8 15.4 H34"/>
+  <path d="M15.4 21 H28.2 V31.4 H15.4 Z M15.4 26.2 H28.2 M21.8 21 V31.4"/>
+</svg>

@@ -5,6 +5,10 @@ Package {
     caps: [.Env, .Fs, .Stdio]
     deps: [
         Dep { name: "zazap_ui", source: .Path { path: "../../pkg/zazap_ui" } }
+        Dep { name: "wabiz", source: .Path { path: "../../pkg/wabiz" } }
+        Dep { name: "wacall", source: .Path { path: "../../pkg/wacall" } }
+        Dep { name: "wadesk", source: .Path { path: "../../pkg/wadesk" } }
+        Dep { name: "wamedia", source: .Path { path: "../../pkg/wamedia" } }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
         Dep { name: "ui.tokens", source: .Blood }

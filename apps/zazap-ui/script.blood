@@ -1,0 +1,108 @@
+/// Puts the demonstration in a named state before its first frame, for captures and manual
+/// review: `chat:1,preview:3,page:1`. Steps run in order through the same events as clicks.
+namespace zazap_ui_app
+
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0u64 }
+
+priv fn signed(text: str) -> i64 {
+    if text.starts_with("-") { 0i64 - number(text[1u64..text.len()]).to_i64() } else { number(text.replace("+", "")).to_i64() }
+}
+
+priv fn overlay_named(name: str, arg: str) -> Option<zazap_ui.Overlay> {
+    match name {
+        "main" => .Some(zazap_ui.Overlay.MainMenu),
+        "chat" => .Some(zazap_ui.Overlay.ChatMenu),
+        "call" => .Some(zazap_ui.Overlay.CallMenu),
+        "attach" => .Some(zazap_ui.Overlay.Attach),
+        "emoji" => .Some(zazap_ui.Overlay.Emoji),
+        "unlink" => .Some(zazap_ui.Overlay.ConfirmUnlink),
+        "message" => .Some(zazap_ui.Overlay.MessageMenu(number(arg))),
+        _ => .None,
+    }
+}
+
+priv fn link_steps(name: str) -> Option<Vec<zazap_ui.LinkEvent>> {
+    match name {
+        "qr" => .Some([zazap_ui.LinkEvent.Unlink]),
+        "expired" => .Some([zazap_ui.LinkEvent.Unlink, zazap_ui.LinkEvent.Expire]),
+        "phone" => .Some([zazap_ui.LinkEvent.Unlink, zazap_ui.LinkEvent.UsePhone]),
+        "code" => .Some([zazap_ui.LinkEvent.Unlink, zazap_ui.LinkEvent.UsePhone, zazap_ui.LinkEvent.SubmitPhone]),
+        "linking" => .Some([zazap_ui.LinkEvent.Unlink, zazap_ui.LinkEvent.Confirmed]),
+        "failed" => .Some([zazap_ui.LinkEvent.Unlink, zazap_ui.LinkEvent.Fail]),
+        _ => .None,
+    }
+}
+
+/// Events for one step, or `.None` when it is unknown.
+fn step_events(app: zazap_ui.AppState, step: str) -> Option<Vec<zazap_ui.AppEvent>> {
+    let parts = std.text.split(step, ":")
+    let name = parts[0u64].clone()
+    let arg = if parts.len() > 1u64 { parts[1u64].clone() } else { "" }
+    let more = if parts.len() > 2u64 { parts[2u64].clone() } else { "" }
+    match name {
+        "chat" => .Some([zazap_ui.AppEvent.SelectChat(number(arg))]),
+        "list" => .Some([zazap_ui.AppEvent.BackToList]),
+        "section" => match zazap_ui.section_from_key(arg) { .Some(x) => .Some([zazap_ui.AppEvent.OpenSection(x)]), .None => .None },
+        "pick" => .Some([zazap_ui.AppEvent.PickItem(number(arg))]),
+        "settings" => match zazap_ui.settings_page_from_key(arg) { .Some(x) => .Some([zazap_ui.AppEvent.OpenSettingsPage(x)]), .None => .None },
+        "menu" => match overlay_named(arg, more) { .Some(x) => .Some([zazap_ui.AppEvent.OpenOverlay(x)]), .None => .None },
+        "preview" => .Some([zazap_ui.AppEvent.OpenPreview(number(arg))]),
+        "filter" => .Some([zazap_ui.AppEvent.SetFilter(match arg { "unread" => zazap_ui.Filter.Unread, "favorites" => zazap_ui.Filter.Favorites, "groups" => zazap_ui.Filter.Groups, _ => zazap_ui.Filter.All })]),
+        "search" => .Some([zazap_ui.AppEvent.SearchChanged(arg)]),
+        "draft" => .Some([zazap_ui.AppEvent.ComposerChanged(arg.replace("|", "\n"))]),
+        "send" => .Some([zazap_ui.AppEvent.SendDraft]),
+        "code" => .Some([zazap_ui.AppEvent.InsertCodeBlock]),
+        "star" => .Some([zazap_ui.AppEvent.ToggleStar(number(arg))]),
+        "archive" => .Some([zazap_ui.AppEvent.ToggleArchive(number(arg))]),
+        "mute" => .Some([zazap_ui.AppEvent.ToggleMute(number(arg))]),
+        "scroll" => .Some([zazap_ui.AppEvent.ScrollMessages(signed(arg).to_f32())]),
+        "scroll-list" => .Some([zazap_ui.AppEvent.ScrollList(signed(arg).to_f32())]),
+        "zoom" => .Some([zazap_ui.AppEvent.Zoom((number(arg).to_i64() - app.settings.zoom_percent.to_i64()).to_i32())]),
+        "locale" => match wadesk.locale_choice_from_key(arg) { .Some(x) => .Some([zazap_ui.AppEvent.SetLocale(x)]), .None => .None },
+        "privacy" => .Some([zazap_ui.AppEvent.Toggle(zazap_ui.Switch.PrivacyBlur)]),
+        "follow-system" => .Some([zazap_ui.AppEvent.Toggle(zazap_ui.Switch.FollowSystem)]),
+        "proxy" => .Some([zazap_ui.AppEvent.SetProxyMode(wadesk.ProxyMode.Socks5)]),
+        "attach" => .Some([zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Attach), zazap_ui.AppEvent.AttachPath(arg), zazap_ui.AppEvent.SubmitAttach]),
+        "call" => .Some([zazap_ui.AppEvent.StartCall(number(more), if arg == "video" { wacall.CallKind.Video } else { wacall.CallKind.Voice })]),
+        "ring" => .Some([zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.ReceiveIncoming)]),
+        "answer" => .Some([zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Connected), zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Activated)]),
+        "hangup" => .Some([zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.End)]),
+        "product" => .Some([zazap_ui.AppEvent.AddProduct(number(arg))]),
+        "link" => match link_steps(arg) {
+            .Some(steps) => {
+                let out: Vec<zazap_ui.AppEvent> = [zazap_ui.AppEvent.LinkPhone("5511987654321")]
+                if arg == "phone" { out = [] }
+                for x in steps { out.push(zazap_ui.AppEvent.Link(x)) }
+                .Some(move out)
+            }
+            .None => .None,
+        },
+        _ => .None,
+    }
+}
+
+/// Runs every step that does not depend on a loaded file; returns the first unknown one.
+fn run_script(mut d: Demo, script: str) -> Option<str> {
+    for raw in std.text.split(script, ",") {
+        if raw.is_empty() { continue }
+        if raw.starts_with("page:") || raw.starts_with("doc-zoom:") { d.later.push(raw.clone()); continue }
+        match step_events(d.app, raw) {
+            .Some(events) => for ev in events { zazap_ui.apply(mut d.app, ev) },
+            .None => return .Some(raw.clone()),
+        }
+        sync_view(mut d)
+    }
+    .None
+}
+
+/// Steps that act on the document, run once it is on screen.
+fn run_later(mut d: Demo) -> bool {
+    if d.later.is_empty() || !(d.app.preview.phase is zazap_ui.PreviewPhase.Ready) { return false }
+    let steps = std.mem.take(mut d.later)
+    for raw in steps {
+        let parts = std.text.split(raw, ":")
+        let n = if parts.len() > 1u64 { signed(parts[1u64]) } else { 0i64 }
+        if raw.starts_with("page:") { zazap_ui.apply(mut d.app, zazap_ui.AppEvent.PreviewTurn(n)) } else { zazap_ui.apply(mut d.app, zazap_ui.AppEvent.PreviewZoom(n, 100i64)) }
+    }
+    true
+}
