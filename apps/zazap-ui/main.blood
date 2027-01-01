@@ -10,6 +10,12 @@ pub enum Msg {
     Resized(f32, f32),
     DemoTick,
     LookTick,
+    /// Something arrived from the desktop; the bytes are read after the turn.
+    Desk,
+    /// The window's close button.
+    CloseWindow,
+    /// Nobody used the app for the time chosen in the settings; checked against the clock.
+    Idle,
 }
 
 pub struct Demo {
@@ -27,6 +33,9 @@ pub struct Demo {
     pub home: str,
     pub doc: OpenDoc,
     pub thumbs: Vec<Thumb>,
+    pub photos: Vec<Photo>,
+    /// Faces of other scripts and emoji pictures, loaded as the text on screen needs them.
+    pub glyphs: Glyphs,
     /// Uploaded pictures no longer on screen.
     pub stale: Vec<ui.ImageId>,
     /// Script steps waiting for the document.
@@ -34,14 +43,46 @@ pub struct Demo {
     pub ticking: bool,
     pub look_pending: bool,
     pub watching: bool,
+    pub desk: platform.Desk,
+    /// Descriptors of the open desktop connections.
+    pub fds: Vec<i32>,
+    /// Closed to the tray: the app keeps running without a visible window.
+    pub hidden: bool,
+    pub quit: bool,
+    /// Something was used in this turn, and when that last happened.
+    pub used: bool,
+    pub used_ns: u64,
+    pub idle_due: bool,
+    /// The desktop announces theme changes itself, so files are not read again.
+    pub look_signal: bool,
+    pub lock_path: str,
+    pub passcode: Option<zazap_ui.Passcode>,
+    /// Conversations with a notice still on screen.
+    pub told: Vec<u64>,
+    /// File being saved and conversation that asked for files, while the system's dialog is open.
+    pub saving: Option<zazap_ui.Attachment>,
+    pub dialog_chat: Option<u64>,
+    /// `AppState.account` of the files and pictures kept here.
+    pub account: u64,
+    pub was_locked: bool,
+    /// The app itself is reporting something, so it does not count as use.
+    pub reporting: bool,
+    /// When to look for a lost desktop connection again.
+    pub retry_ns: Option<u64>,
+    pub badge: u64,
+    pub tray_shown: bool,
+    /// Messages a script wants to arrive once the desktop is listening.
+    pub arrivals: Vec<zazap_ui.AppEvent>,
+    pub voice: VoiceDesk,
 }
 
 /// A demonstration without files or saved preferences.
 pub fn demo_with(move app: zazap_ui.AppState, width: f32, height: f32) -> Demo {
     Demo {
         app: move app, win_w: width, win_h: height, host_zoom: 100u32, prefs_dir: "", prefs_path: "", persist_pending: false,
-        cache_dir: "", config_dir: "", home: "", doc: empty_doc(), thumbs: [], stale: [], later: [],
-        ticking: false, look_pending: false, watching: false,
+        cache_dir: "", config_dir: "", home: "", doc: empty_doc(), thumbs: [], photos: [], glyphs: no_glyphs(), stale: [], later: [],
+        ticking: false, look_pending: false, watching: false, desk: platform.new_desk(), fds: [],
+        hidden: false, quit: false, used: false, used_ns: 0u64, idle_due: false, look_signal: false, lock_path: "", passcode: .None, told: [], saving: .None, dialog_chat: .None, account: 0u64, was_locked: false, reporting: false, retry_ns: .None, badge: 0u64, tray_shown: false, arrivals: [], voice: no_voice(),
     }
 }
 
@@ -52,8 +93,23 @@ priv fn is_light(theme: zazap_ui.ThemeId) -> bool {
 priv fn shell(d: Demo, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     let spec = ui.app.WindowSpec.standard(d.win_w, d.win_h)
     spec.theme = if is_light(d.app.theme) { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
-    sh.window_with(ui.app.MAIN, "Zazap", spec)
+    spec.kind = .Standard { initial_size: ui.Size { w: d.win_w, h: d.win_h }, visible: !d.hidden }
+    sh.window_with(ui.app.MAIN, zazap_ui.window_title(d.app), spec)
     sh.on_change(|info| Msg.Resized(info.w, info.h))
+    if d.tray_shown { sh.on_close(Msg.CloseWindow) }
+    for fd in d.fds { sh.fd(fd, Msg.Desk) }
+    if idle_ns(d) is .Some(wait) { sh.at("idle", d.used_ns + wait, Msg.Idle) }
+    if d.retry_ns is .Some(at) { sh.at("desk-retry", at, Msg.Desk) }
+    // Keeps the place and the clock moving even when the sound server says nothing.
+    if zazap_ui.is_sounding(d.app.player.phase) || zazap_ui.is_taping(d.app.tape.phase) { sh.every("voice", std.time.millis(100i64), Msg.Desk) }
+    if d.app.lock.phase is wadesk.LockState.LockedOut { sh.every("lock-wait", std.time.seconds(1i64), act(zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Second))) }
+}
+
+/// How long without use before the screen locks, when there is a passcode to lock with.
+priv fn idle_ns(d: Demo) -> Option<u64> {
+    let seconds = d.app.settings.lock_after_idle_seconds
+    if seconds == 0u32 || !(d.app.lock.phase is wadesk.LockState.Unlocked) { return .None }
+    .Some(seconds.to_u64() * 1_000_000_000u64)
 }
 
 priv fn draw(_wid: ui.app.Main, d: Demo, mut v: ui.View<Msg>) { screen(d, mut v) }
@@ -73,6 +129,7 @@ priv fn saves(ev: zazap_ui.AppEvent) -> bool {
     match ev {
         zazap_ui.AppEvent.SetTheme(_) | zazap_ui.AppEvent.Toggle(_) | zazap_ui.AppEvent.SetLocale(_) | zazap_ui.AppEvent.Zoom(_) => true,
         zazap_ui.AppEvent.ZoomReset | zazap_ui.AppEvent.SetProxyMode(_) | zazap_ui.AppEvent.ProxyHost(_) | zazap_ui.AppEvent.ProxyPort(_) => true,
+        zazap_ui.AppEvent.SetIdleLock(_) => true,
         _ => false,
     }
 }
@@ -83,6 +140,9 @@ priv fn focus_after(app: zazap_ui.AppState, ev: zazap_ui.AppEvent) -> Option<ui.
         zazap_ui.AppEvent.OpenSearch => .Some(search_field_id()),
         zazap_ui.AppEvent.SendDraft | zazap_ui.AppEvent.InsertNewline | zazap_ui.AppEvent.InsertCodeBlock | zazap_ui.AppEvent.InsertText(_) | zazap_ui.AppEvent.ComposerJoin => .Some(composer_field_id()),
         zazap_ui.AppEvent.OpenOverlay(_) => popup_entry(app),
+        zazap_ui.AppEvent.ComposerLine(_) => if app.overlay is zazap_ui.Overlay.Attach { popup_entry(app) } else { .None },
+        zazap_ui.AppEvent.Voice(v) => voice_focus(app, v),
+        zazap_ui.AppEvent.Lock(_) | zazap_ui.AppEvent.Away => if app.lock.phase is wadesk.LockState.Locked { .Some(lock_field_id()) } else { .None },
         zazap_ui.AppEvent.Link(_) => if app.link is zazap_ui.LinkPhase.EnteringPhone { .Some(phone_field_id()) } else { .None },
         _ => .None,
     }
@@ -90,15 +150,22 @@ priv fn focus_after(app: zazap_ui.AppState, ev: zazap_ui.AppEvent) -> Option<ui.
 
 priv fn update(mut d: Demo, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        Msg.None => {}
+        Msg.None | Msg.Desk => {}
         Msg.Do(ev) => {
             let open = d.app.overlay
+            let waiting = ev is zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Second)
+            if !waiting && !d.reporting { d.used = true }
             zazap_ui.apply(mut d.app, ev)
             if saves(ev) { d.persist_pending = true }
             if focus_after(d.app, ev) is .Some(id) { cmds.focus(id) }
             if ev is zazap_ui.AppEvent.Escape && d.app.overlay is zazap_ui.Overlay.None && popup_opener(open) is .Some(id) { cmds.focus(id) }
         }
+        Msg.CloseWindow => {
+            if d.tray_shown { d.hidden = true; zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Away) } else { d.quit = true }
+        }
+        Msg.Idle => d.idle_due = true,
         Msg.OpenChat(id) => {
+            d.used = true
             zazap_ui.apply(mut d.app, zazap_ui.AppEvent.OpenSection(zazap_ui.Section.Chats))
             zazap_ui.apply(mut d.app, zazap_ui.AppEvent.SelectChat(id))
         }
@@ -111,8 +178,9 @@ priv fn update(mut d: Demo, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         d.ticking = true
         cmds.after(std.time.millis(250i64), Msg.DemoTick)
     }
-    // The desktop offers no change signal to this toolkit, so its theme is read again while followed.
-    if !d.watching && d.app.settings.theme is wadesk.ThemeChoice.FollowSystem {
+    if d.quit { cmds.quit() }
+    // Without a theme signal from the desktop its files are read again while followed.
+    if !d.watching && !d.look_signal && d.app.settings.theme is wadesk.ThemeChoice.FollowSystem {
         d.watching = true
         cmds.after(std.time.seconds(5i64), Msg.LookTick)
     }
@@ -162,10 +230,12 @@ priv fn load_settings(path: str) -> wadesk.DesktopSettings needs { std.sys.Fs } 
 }
 
 priv fn report(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, move ev: zazap_ui.AppEvent) needs { ui.WindowHost } {
+    d.reporting = true
     let _ = r.send(mut d, ui.app.MAIN, Msg.Do(move ev), update)
+    d.reporting = false
 }
 
-priv fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, raster: zazap_ui.Raster) -> ui.ImageId needs { ui.WindowHost } {
+fn upload(mut r: ui.app.Runner<ui.app.Main, Msg>, raster: zazap_ui.Raster) -> ui.ImageId needs { ui.WindowHost } {
     let id = ui.ImageId.none()
     let _ = r.with_window(ui.app.MAIN, |mut sh| { id = sh.upload_image(raster.rgba, raster.w, raster.h) })
     id
@@ -192,9 +262,26 @@ priv fn apply_zoom(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool 
     true
 }
 
+priv fn downloads(d: Demo) -> str needs { std.sys.Fs } {
+    if d.home.is_empty() { "" } else { zazap_ui.downloads_dir(read_small(std.path.join(d.config_dir, "user-dirs.dirs")), d.home) }
+}
+
+/// Drops what this side kept of an account that left: recordings, pictures, notices and dialogs.
+fn forget_files(mut d: Demo) {
+    d.account = d.app.account
+    d.voice = no_voice()
+    for p in std.mem.take(mut d.photos) { if !p.image.is_none() { d.stale.push(p.image) } }
+    for p in std.mem.take(mut d.thumbs) { if !p.image.is_none() { d.stale.push(p.image) } }
+    withdraw_notices(mut d)
+    d.saving = .None
+    d.dialog_chat = .None
+}
+
 /// Does the work the pure state asked for. Returns true when the window needs another frame.
-priv fn service(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost, std.sys.Fs } {
+priv fn service(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Random } {
     let busy = apply_zoom(mut d, mut r)
+    if lock_work(mut d) { busy = true }
+    if d.account != d.app.account { forget_files(mut d); busy = true }
     if d.persist_pending {
         d.persist_pending = false
         let _ = save_settings(d.prefs_dir, d.prefs_path, d.app.settings)
@@ -220,9 +307,8 @@ priv fn service(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool nee
         report(mut d, mut r, move ev)
         busy = true
     }
-    if d.app.save_requested {
-        let dir = if d.home.is_empty() { "" } else { zazap_ui.downloads_dir(read_small(std.path.join(d.config_dir, "user-dirs.dirs")), d.home) }
-        let text = save_copy(d.app.preview.file, d.cache_dir, dir)
+    if d.app.save_requested && !d.app.desktop.dialogs {
+        let text = save_copy(d.app, d.app.preview.file, d.cache_dir, downloads(d))
         report(mut d, mut r, zazap_ui.AppEvent.PreviewSaved(text))
         busy = true
     }
@@ -245,6 +331,10 @@ priv fn service(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool nee
     }
     for id in d.stale { let _ = r.with_window(ui.app.MAIN, |mut sh| sh.release_image(id)) }
     d.stale = []
+    let rows = zazap_ui.rows_in_view(d.app)
+    if load_glyphs(mut d, mut r, rows) { busy = true }
+    if load_photos(mut d, mut r, rows) { busy = true }
+    if scan_levels(mut d) { busy = true }
     // One picture per turn, so a chat full of photos still answers input.
     if next_thumb(d) is .Some(x) {
         let image = ui.ImageId.none()
@@ -252,7 +342,8 @@ priv fn service(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) -> bool nee
         d.thumbs.push(Thumb { chat: d.app.active_chat, msg: x.0, image })
         busy = true
     }
-    if busy { let _ = r.send(mut d, ui.app.MAIN, Msg.None, update) }
+    // Work that changes nothing on screen would otherwise wait for the next input.
+    if busy { let _ = r.send(mut d, ui.app.MAIN, Msg.None, update); r.wake_now() }
     busy
 }
 
@@ -263,7 +354,7 @@ priv fn show_page(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { u
     d.doc.images = ids
 }
 
-priv fn run_app(mut d: Demo, capture_path: str, startup_probe_path: str, start_ns: u64) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+priv fn run_app(mut d: Demo, capture_path: str, startup_probe_path: str, start_ns: u64) -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix } {
     let capturing = !capture_path.is_empty()
     let r = if capturing {
         ui.app.Runner.open_headless<ui.app.Main, Msg>(ui.BackingScale.Retina2x)
@@ -271,6 +362,8 @@ priv fn run_app(mut d: Demo, capture_path: str, startup_probe_path: str, start_n
         ui.app.Runner.open<ui.app.Main, Msg>()
     }
     defer r.close()
+    let links = no_links()
+    defer { links.close() }
     let opened = false
     let clean = true
     defer { if !clean { r.abort_turn() } }
@@ -288,6 +381,7 @@ priv fn run_app(mut d: Demo, capture_path: str, startup_probe_path: str, start_n
             }
         }
         let busy = service(mut d, mut r)
+        if !capturing { serve_desktop(mut d, mut links, mut r) }
         if capturing && !busy {
             // Every file is open and every picture uploaded: this frame is final.
             let saved = false
@@ -479,7 +573,7 @@ priv fn write_startup_probe(path: str, start_ns: u64) needs { std.sys.Fs, std.sy
     if !ok { std.sys.Stdio.eprintln("zazap-ui: failed to write startup probe to ${path}") }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix } {
     let start_ns = std.perf.now_ns()
     let args = std.os.args()
     let theme = zazap_ui.default_theme()
@@ -561,6 +655,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     demo.config_dir = config_dir
     demo.home = std.sys.home_dir() ?? ""
     demo.cache_dir = cache_dir
+    if !demo.prefs_dir.is_empty() {
+        demo.lock_path = "${demo.prefs_dir}/lock"
+        match load_lock(demo.lock_path) {
+            SavedLock.Missing => {}
+            // A file that cannot be read still means "locked": only giving the session up opens it.
+            SavedLock.Damaged => zazap_ui.start_locked(mut demo.app.lock, 0u32),
+            SavedLock.Saved(p) => { zazap_ui.start_locked(mut demo.app.lock, p.fails); demo.passcode = .Some(move p) }
+        }
+    }
     if !ephemeral {
         demo.app.settings = load_settings(demo.prefs_path)
         if theme_arg { demo.app.settings.theme = zazap_ui.theme_choice(theme) }

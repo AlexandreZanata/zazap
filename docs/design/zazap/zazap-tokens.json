@@ -33,11 +33,12 @@
       "code": 12
     },
     "fontSize": {
-      "brand": 32,
-      "chatTitle": 26,
-      "contact": 20,
-      "preview": 17,
-      "message": 21,
+      "brand": 35,
+      "chatTitle": 27,
+      "contact": 20.6,
+      "preview": 17.3,
+      "message": 21.5,
+      "search": 19.8,
       "meta": 16,
       "code": 19,
       "subtitle": 19
@@ -125,7 +126,7 @@
         "focus": "#006A38",
         "codeBadge": "#0967CB",
         "onCodeBadge": "#FFFFFF",
-        "nav": "#04A860",
+        "nav": "#04AA65",
         "onNav": "#FFFFFF",
         "hairline": "#E5EAE9",
         "danger": "#B3261E"

@@ -7,6 +7,7 @@ pub const DEMO_PHOTO: u64 = 1u64
 pub const DEMO_NOTES: u64 = 2u64
 pub const DEMO_SHEET: u64 = 3u64
 pub const DEMO_DAMAGED: u64 = 4u64
+pub const DEMO_VOICE: u64 = 5u64
 
 /// Bytes of a demonstration file; empty for an unknown id.
 pub fn demo_file(id: u64) -> Vec<u8> {
@@ -30,8 +31,48 @@ pub fn demo_file(id: u64) -> Vec<u8> {
             out.push_bytes(whole[0u64..120u64])
             out
         }
+        5u64 => demo_voice(),
         _ => [],
     }
+}
+
+/// Seconds of `demo_voice`.
+const DEMO_VOICE_S: u64 = 24u64
+
+/// One turn of the voice for a vowel with these two resonances, in Hz.
+fn vowel_turn(low: f32, high: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(512u64, 0.0f32)
+    for k in 1..24u64 {
+        let hz = 150.0 * k.to_f32()
+        let a = (hz - low) / 130.0
+        let b = (hz - high) / 220.0
+        let gain = (1.0 / (1.0 + a * a) + 0.5 / (1.0 + b * b) + 0.02) * 2600.0
+        for i in 0..512u64 { out[i] = out[i] + gain * std.f32.sin(6.2831855 * (i * k % 512u64).to_f32() / 512.0) }
+    }
+    out
+}
+
+/// A hummed phrase without words, made by this program: nobody was recorded.
+fn demo_voice() -> Vec<u8> {
+    let vowels = [vowel_turn(700.0, 1200.0), vowel_turn(400.0, 2000.0), vowel_turn(300.0, 2300.0), vowel_turn(450.0, 850.0), vowel_turn(330.0, 700.0)]
+    let tape = waaudio.record_voice()
+    let turn = 0.0f32
+    // Syllables of a fifth of a second in phrases of uneven strength, with a breath after ten.
+    let strength = [0.9f32, 0.35f32, 0.7f32, 0.15f32, 1.0f32, 0.5f32, 0.25f32, 0.6f32]
+    for syllable in 0..5u64 * DEMO_VOICE_S {
+        let sound: Vec<f32> = []
+        let vowel = (syllable * 7u64 + syllable / 3u64) % 5u64
+        let loud = if syllable % 12u64 > 9u64 { 0.0f32 } else { strength[(syllable / 2u64) % 8u64] }
+        let hz = 118.0 + 9.0 * ((syllable * 3u64) % 7u64).to_f32()
+        for i in 0..9600u64 {
+            let x = i.to_f32() / 9600.0
+            turn += (hz + 14.0 * x) * 512.0 / 48000.0
+            if turn >= 512.0 { turn -= 512.0 }
+            sound.push(loud * 4.0 * x * (1.0 - x) * vowels[vowel][turn.to_u64()])
+        }
+        tape.add(sound)
+    }
+    tape.finish(1u64).bytes
 }
 
 /// Text in WinAnsi with the PDF string escapes.

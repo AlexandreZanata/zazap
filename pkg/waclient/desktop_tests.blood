@@ -102,3 +102,71 @@ test "diagnostics report is privacy-safe, schema-aware and file-persistable" {
         assert saved.contains(r1)
     }
 }
+
+/// What is wrong with the proxy of a settings file, after writing `text` to it when there is any.
+priv fn proxy_problem(path: str, text: str) -> Option<ClientErrorKind> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !text.is_empty() { std.sys.write_text(path, text)? }
+    try { let _ = live_proxy(path, "")?; .None } catch { ClientError { kind } => .Some(kind) }
+}
+
+test "a real connection takes the proxy of a settings file or nothing" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_proxy_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "s.conf")
+        assert proxy_problem(path, "")? == .Some(ClientErrorKind.NotFound)
+        let s = wadesk.default_settings()
+        s.proxy = wadesk.ProxyConfig { mode: wadesk.ProxyMode.Socks5, host: "127.0.0.1", port: 9050u16, username: "ana", password: "typed-in-the-window" }
+        save_desktop_settings(path, s)?
+        // The file never holds the password, and its placeholder is never sent as one.
+        assert proxy_problem(path, "")? == .Some(ClientErrorKind.InvalidState)
+        let p = live_proxy(path, "given-now")?
+        assert p.mode is wadesk.ProxyMode.Socks5 && p.username == "ana" && p.password == "given-now"
+        assert proxy_problem(path, "proxy_mode=SOCKS5\nproxy_host=127.0.0.1\nproxy_port=9050\n")? == .Some(ClientErrorKind.InvalidInput)
+        assert proxy_problem(path, "zoom=100\n")? == .Some(ClientErrorKind.InvalidInput)
+    }
+}
+
+/// True when `needle` is somewhere in the file.
+priv fn file_holds(path: str, needle: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.sys.Fs.read(path)?
+    for i in 0..data.len() { if i + needle.len() <= data.len() && data[i] == needle[0] { if data[i..i + needle.len()] == needle { return true } } }
+    false
+}
+
+test "logging out leaves no key in the file, and two programs never share a device" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_gone_")?
+        defer std.r#test.TempDir.close(move td)?
+        let db = std.path.join(td.path(), "a.db")
+        let creds = generate_credentials(desk_seed(7u8), 0i64)?
+        let auth = build_auth_record(creds, AccountProfile { jid: "5511912345678:12@s.whatsapp.net", lid: "", platform: "android", push_name: "Ana" })
+        {
+            let store = wastore.Store.open(db)?
+            defer wastore.Store.close(move store)
+            store.register_auth_atomic(auth, one_time_keys(desk_seed(7u8), 1u32, 30u32))?
+        }
+        let secrets = [auth.identity_private.clone(), auth.noise_private.clone(), auth.signed_pre_key_private.clone()]
+        for k in secrets { assert file_holds(db, k)? }
+        // Zeros first, so the blocks the file leaves behind hold nothing either.
+        let copy = std.path.join(td.path(), "b.db")
+        std.sys.Fs.write(copy, std.sys.Fs.read(db)?)?
+        std.sys.Fs.link_os(std.path.OsPath.from_str(copy), std.path.OsPath.from_str("${copy}.other"))?
+        wastore.shred(copy)?
+        assert !std.sys.Fs.exists(copy)? && std.sys.Fs.read("${copy}.other")?.len() > 0u64
+        for b in std.sys.Fs.read("${copy}.other")? { assert b == 0u8 }
+        // While somebody uses it, nobody else starts a link or erases it.
+        let held = acquire_profile_lock(database_lock(db))? ?? { assert false; return }
+        let spot = LiveSpot.whatsapp(wadesk.default_proxy(), WEB_VERSION)
+        match move try LiveLink.start(db, spot) {
+            .Ok(l) => { provide { tls.Unaudited } { l.close() }; assert false }
+            .Err(e) => assert e.kind is ClientErrorKind.Busy,
+        }
+        assert (try logout_account(db)) is .Err(ClientError { kind: ClientErrorKind.Busy })
+        release_profile_lock(move held)
+        assert logout_account(db)? && !std.sys.Fs.exists(db)?
+        assert link_status(db)? is .None
+        // Nothing beside it kept a copy.
+        for left in std.sys.Fs.list(td.path())? { for k in secrets { assert !file_holds(std.path.join(td.path(), left.name), k)? } }
+    }
+}

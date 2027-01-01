@@ -1,0 +1,171 @@
+/// Mixed scripts, directions and emoji, with a ruler where every character is ten wide.
+namespace zazap_ui
+
+priv fn ruler(text: str, _script: Script, emoji: bool) -> f32 { if emoji { 20.0 } else { code_points(text).len().to_f32() * 10.0 } }
+
+priv fn shown(r: RichText) -> str {
+    let out = ""
+    for l in r.lines {
+        for p in l.pieces { out.push(if p.emoji { "<${p.text}>" } else { "[${std.text.trim(p.text)}]" }) }
+        out.push("/")
+    }
+    out
+}
+
+test "ordinary text takes the short path and everything else does not" {
+    for t in ["", "Olá, tudo bem?", "Preço: 10 € – já!", "Привет, как дела?", "“aspas” … ok", "c++ <b>", "linha\noutra"] { assert is_plain(t) }
+    for t in ["oi 😀", "مرحبا", "שלום", "こんにちは", "1️⃣", "❤️", "नमस्ते", "☕"] { assert !is_plain(t) }
+    // Typographic marks that only a selector turns into emoji stay text.
+    assert is_plain("© 2026 ™ ✔")
+}
+
+test "emoji keep their skin tone, family, flag and keycap together" {
+    let whole = ["😀", "👍🏽", "👨‍👩‍👧‍👦", "🇧🇷", "🏳️‍🌈", "1️⃣", "❤️", "❤️‍🔥", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "👩🏻‍💻", "🤷🏾‍♂️", "☕", "#⃣"]
+    for e in whole {
+        let cps = code_points(e)
+        assert emoji_length(cps, 0u64) == cps.len()
+    }
+    let two = code_points("🇧🇷🇵🇹")
+    assert emoji_length(two, 0u64) == 2u64 && emoji_length(two, 2u64) == 2u64
+    for t in ["1", "#", "a", "é", "❤", "☕\u{FE0E}"] { assert emoji_length(code_points(t), 0u64) == 0u64 }
+    let found: Vec<str> = []
+    emoji_in("oi 😀 e 👍🏽, 😀 de novo", mut found)
+    assert found == ["😀", "👍🏽"]
+}
+
+test "mixed directions are drawn in the order the eye reads" {
+    assert shown(rich_layout("oi 😀 tudo", 1000.0, ruler)) == "[oi]<😀>[tudo]/"
+    // A Latin sentence with an Arabic word keeps it in place, whole.
+    assert shown(rich_layout("disse مرحبا ontem", 1000.0, ruler)) == "[disse][مرحبا][ontem]/"
+    // Syriac, Thaana, N'Ko and Adlam read right to left too: the shaper puts their letters in order.
+    for word in ["ܫܠܡܐ", "ދިވެހި", "ߒߞߏ", "𞤀𞤣𞤤𞤢𞤥"] { assert shown(rich_layout("a ${word} b", 1000.0, ruler)) == "[a][${word}][b]/" }
+    // In an Arabic sentence the first word is at the right and the number reads left to right.
+    let r = rich_layout("سعر 120 فقط", 1000.0, ruler)
+    assert r.rtl && shown(r) == "[فقط][120][سعر]/"
+    assert r.lines[0u64].pieces[2u64].x == 70.0 && r.w == 110.0
+    // The closing mark of a right-to-left sentence ends up at its left.
+    assert shown(rich_layout("שלום!", 1000.0, ruler)) == "[!][שלום]/"
+    // Brackets keep facing their content, drawn by the window's own font.
+    assert shown(rich_layout("שלום (עולם)", 1000.0, ruler)) == "[(][עולם][)][שלום]/"
+}
+
+test "lines break at blanks, drop them at the edge and never pass the width" {
+    let r = rich_layout("um 😀 dois tres", 75.0, ruler)
+    assert shown(r) == "[um]<😀>/[dois]/[tres]/"
+    for w in 20..200u64 {
+        for t in ["ab مرحبا بك 😀😀 cd1234567890", "שלום (hello) עולם", "日本語のテキスト🇧🇷", "👨‍👩‍👧‍👦👨‍👩‍👧‍👦 x"] {
+            let laid = rich_layout(t, w.to_f32(), ruler)
+            for l in laid.lines {
+                assert l.w <= w.to_f32()
+                let x = -1.0f32
+                for p in l.pieces { assert p.x > x && p.x + p.w <= l.w + 0.01; x = p.x }
+            }
+            // Nothing is lost: the same letters are there, whatever the width.
+            let count = 0u64
+            for l in laid.lines { for p in l.pieces { count += code_points(p.text.replace(" ", "")).len() } }
+            assert count == code_points(t.replace(" ", "")).len()
+        }
+    }
+    assert rich_layout("", 50.0, ruler).lines.len() == 0u64
+    assert rich_layout("😀\n\n😀", 50.0, ruler).lines.len() == 3u64
+}
+
+test "one line ends in an ellipsis and never cuts an emoji" {
+    assert shown(rich_single("oi 😀", 100.0, ruler)) == "[oi]<😀>/"
+    let r = rich_single("família 👨‍👩‍👧‍👦 aqui", 105.0, ruler)
+    assert r.w <= 105.0
+    assert shown(r) == "[família …]/" || shown(r) == "[família]<👨‍👩‍👧‍👦>[…]/"
+    for w in 10..180u64 { assert rich_single("família 👨‍👩‍👧‍👦 aqui مرحبا", w.to_f32(), ruler).w <= std.num.max<f32>(w.to_f32(), 10.0) }
+}
+
+test "every script group has a family to try except the window's own" {
+    for s in all_scripts() {
+        assert all_scripts()[script_index(s)] == s
+        assert script_families(s).is_empty() == (s is Script.Other || s is Script.Common)
+    }
+    let found: Vec<Script> = []
+    scripts_in("oi مرحبا 日本", mut found)
+    assert found == [Script.Arabic, Script.Cjk]
+}
+
+// ---- A font made here, with three characters, one ligature and one picture each ----
+
+priv fn be16(mut v: Vec<u8>, x: u64) { v.push((x >> 8u64).to_u8()); v.push((x & 255u64).to_u8()) }
+priv fn be32(mut v: Vec<u8>, x: u64) { be16(mut v, x >> 16u64); be16(mut v, x & 65535u64) }
+
+priv fn tiny_cmap() -> Vec<u8> {
+    let v: Vec<u8> = []
+    for x in [0u64, 1u64, 3u64, 10u64] { be16(mut v, x) }
+    be32(mut v, 12u64)
+    for x in [12u64, 0u64] { be16(mut v, x) }
+    for x in [40u64, 0u64, 2u64, 0x1F3FDu64, 0x1F3FDu64, 2u64, 0x1F44Du64, 0x1F44Du64, 1u64] { be32(mut v, x) }
+    v
+}
+
+priv fn tiny_gsub() -> Vec<u8> {
+    let v: Vec<u8> = []
+    // Header, one lookup of type 4, one subtable: 1 followed by 2 becomes 3.
+    for x in [1u64, 0u64, 0u64, 0u64, 10u64, 1u64, 4u64, 4u64, 0u64, 1u64, 8u64] { be16(mut v, x) }
+    for x in [1u64, 8u64, 1u64, 14u64, 1u64, 1u64, 1u64, 1u64, 4u64, 3u64, 2u64, 2u64] { be16(mut v, x) }
+    v
+}
+
+priv fn tiny_cblc() -> Vec<u8> {
+    let v: Vec<u8> = []
+    for x in [0x30000u64, 1u64, 56u64, 0u64, 1u64, 0u64] { be32(mut v, x) }
+    for _i in 0..28u64 { v.push(0u8) }
+    for b in [109u8, 109u8, 32u8, 1u8] { v.push(b) }
+    be16(mut v, 1u64)
+    be16(mut v, 3u64)
+    be32(mut v, 8u64)
+    be16(mut v, 1u64)
+    be16(mut v, 17u64)
+    for x in [4u64, 0u64, 100u64, 250u64, 260u64] { be32(mut v, x) }
+    v
+}
+
+test "the emoji font reader finds pictures and joins sequences" {
+    let f = emoji_font(tiny_cmap(), tiny_gsub(), tiny_cblc(), FontSlice { at: 1000u64, len: 400u64 }) ?? return
+    assert emoji_glyph(f, "👍") == .Some(1u64)
+    assert emoji_glyph(f, "👍\u{FE0F}") == .Some(1u64)
+    assert emoji_glyph(f, "👍🏽") == .Some(3u64)
+    assert emoji_glyph(f, "😀") is .None && emoji_glyph(f, "🏽👍") is .None && emoji_glyph(f, "") is .None
+    assert emoji_place(f, 1u64) == .Some(FontSlice { at: 1004u64, len: 100u64 })
+    assert emoji_place(f, 3u64) == .Some(FontSlice { at: 1254u64, len: 10u64 })
+    assert emoji_place(f, 4u64) is .None && emoji_place(f, 0u64) is .None
+    // The last picture would end past the table.
+    let short = emoji_font(tiny_cmap(), tiny_gsub(), tiny_cblc(), FontSlice { at: 0u64, len: 255u64 }) ?? return
+    assert emoji_place(short, 3u64) is .None && emoji_place(short, 1u64) is .Some(_)
+}
+
+test "a damaged font gives no picture and never faults" {
+    assert emoji_tables([]) is .None && emoji_tables([0u8, 1u8, 0u8, 0u8, 255u8, 255u8]) is .None
+    let seed = 1u64
+    for round in 0..400u64 {
+        let tables = [tiny_cmap(), tiny_gsub(), tiny_cblc()]
+        for _k in 0..4u64 {
+            seed = (seed * 1_103_515_245u64 + 12_345u64) % 2_147_483_648u64
+            let t = (seed >> 8u64) % 3u64
+            let at = (seed >> 12u64) % tables[t].len()
+            tables[t][at] = (seed >> 20u64 & 255u64).to_u8()
+        }
+        if round % 3u64 == 0u64 { tables[round % 9u64 / 3u64].truncate(round % 40u64) }
+        if emoji_font(tables[0u64].clone(), tables[1u64].clone(), tables[2u64].clone(), FontSlice { at: 0u64, len: 300u64 }) is .Some(f) {
+            for e in ["👍", "👍🏽", "😀"] { if emoji_glyph(f, e) is .Some(g) { let _ = emoji_place(f, g) } }
+            for g in 0..6u64 { if emoji_place(f, g) is .Some(s) { assert s.at + s.len <= 300u64 } }
+        }
+    }
+}
+
+test "a clear pixel does not darken its neighbour when a picture shrinks" {
+    assert shrink_raster(Raster { w: 2u64, h: 1u64, rgba: [255u8, 0u8, 0u8, 255u8, 0u8, 0u8, 0u8, 0u8] }, 1u64).rgba == [255u8, 0u8, 0u8, 127u8]
+    assert shrink_raster(Raster { w: 2u64, h: 1u64, rgba: [10u8, 20u8, 30u8, 255u8, 20u8, 40u8, 61u8, 255u8] }, 1u64).rgba == [15u8, 30u8, 45u8, 255u8]
+}
+
+test "emoji made of several characters stay whole in right-to-left text" {
+    for e in ["❤️", "👍🏽", "🇧🇷", "👨‍👩‍👧‍👦", "1️⃣"] {
+        let seen = false
+        for line in rich_layout("שלום ${e} (טוב)", 1000.0, ruler).lines { for p in line.pieces { if p.emoji { assert p.text == e; seen = true } } }
+        assert seen
+    }
+}

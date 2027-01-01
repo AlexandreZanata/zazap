@@ -1,0 +1,113 @@
+/// SRTP (RFC 3711) with AES-128 in counter mode and an 80-bit HMAC-SHA1 seal, the profile every
+/// implementation must have. One `SrtpStream` for each direction of each sound.
+namespace wartc
+
+pub const SEAL_BYTES: u64 = 10u64
+/// Packets one master key may seal (2^48, the whole packet index).
+priv const LAST_INDEX: u64 = 0xFFFF_FFFF_FFFFu64
+/// How far back a late packet is still told apart from a repeated one.
+pub const WINDOW: u64 = 64u64
+
+pub struct SrtpStream {
+    priv cipher: wacrypto.Aes128,
+    priv salt: [u8; 14],
+    priv auth: Vec<u8>,
+    /// Highest packet index so far: times the 16-bit number went around, then the number.
+    priv top: Option<u64>,
+    /// One bit for each of the last `WINDOW` packets; the lowest is `top`.
+    priv seen: u64,
+}
+
+/// Key stream of AES in counter mode from a 16-byte start whose last two bytes count blocks.
+fn key_stream(cipher: wacrypto.Aes128, start: [u8; 16], count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let block = start
+    let low = be(start, 14u64, 2u64)
+    let n = 0u64
+    while out.len() < count {
+        let at = (low + n) & 0xFFFFu64
+        block[14] = (at >> 8u64).to_u8()
+        block[15] = (at & 255u64).to_u8()
+        for b in cipher.encrypt_block(block) { if out.len() < count { out.push_byte(b) } }
+        n += 1u64
+    }
+    out
+}
+
+fn derived(master: wacrypto.Aes128, salt: [u8; 14], label: u8, count: u64) -> Vec<u8> {
+    let start = [0u8; 16]
+    for i in 0..14u64 { start[i] = salt[i] }
+    start[7] = start[7] ^ label
+    key_stream(master, start, count)
+}
+
+/// Keys for one direction, from the 16-byte master key and 14-byte salt both sides agreed on.
+pub fn SrtpStream.new(key: [u8; 16], salt: [u8; 14]) -> SrtpStream {
+    let master = wacrypto.Aes128.new(key)
+    let (k, s) = (derived(master, salt, 0u8, 16u64), derived(master, salt, 2u8, 14u64))
+    let (key2, salt2) = ([0u8; 16], [0u8; 14])
+    for i in 0..16u64 { key2[i] = k[i] }
+    for i in 0..14u64 { salt2[i] = s[i] }
+    SrtpStream { cipher: wacrypto.Aes128.new(key2), salt: salt2, auth: derived(master, salt, 1u8, 20u64), top: .None, seen: 0u64 }
+}
+
+/// Packet index for a 16-bit number, choosing the turn that puts it nearest to the last one.
+fn index_of(top: Option<u64>, sequence: u64) -> u64 {
+    let last = top ?? return sequence
+    let (turn, low) = (last >> 16u64, last & 0xFFFFu64)
+    if low < 32_768u64 { if sequence > low + 32_768u64 && turn > 0u64 { (turn - 1u64) * 65_536u64 + sequence } else { turn * 65_536u64 + sequence } }
+    else if sequence + 32_768u64 < low { (turn + 1u64) * 65_536u64 + sequence } else { turn * 65_536u64 + sequence }
+}
+
+/// Sound in and out of its cover: the same operation both ways.
+priv fn covered(s: SrtpStream, data: [u8], start: u64, end: u64, index: u64) -> Vec<u8> {
+    let iv = [0u8; 16]
+    for i in 0..14u64 { iv[i] = s.salt[i] }
+    for i in 0..4u64 { iv[4u64 + i] = iv[4u64 + i] ^ data[8u64 + i] }
+    for i in 0..6u64 { iv[8u64 + i] = iv[8u64 + i] ^ ((index >> ((5u64 - i) * 8u64)) & 255u64).to_u8() }
+    let stream = key_stream(s.cipher, iv, end - start)
+    let out: Vec<u8> = []
+    out.push_bytes(data[0u64..start])
+    for i in start..end { out.push_byte(data[i] ^ stream[i - start]) }
+    out
+}
+
+priv fn seal_of(s: SrtpStream, body: [u8], index: u64) -> Vec<u8> {
+    let text: Vec<u8> = []
+    text.push_bytes(body)
+    text.push_u32_be((index >> 16u64).to_u32())
+    let whole = [0u8; 20]
+    std.crypto.hmac_sha1_into(s.auth, text, mut whole)
+    whole[0u64..SEAL_BYTES].to_vec()
+}
+
+/// Hides the payload and seals the whole packet.
+pub fn SrtpStream.protect(mut s: SrtpStream, packet: [u8]) -> Vec<u8> fails { RtcFault } {
+    let start = rtp_payload_start(packet)?
+    let index = index_of(s.top, be(packet, 2u64, 2u64))
+    if index > LAST_INDEX { fail RtcFault.WornOut }
+    // The same number twice would repeat the key stream and give both sounds away.
+    if s.top is .Some(t) { if index <= t { fail RtcFault.Repeated } }
+    let out = covered(s, packet, start, packet.len(), index)
+    out.push_bytes(seal_of(s, out, index))
+    s.top = .Some(index)
+    out
+}
+
+/// Checks the seal before anything else, then uncovers the payload.
+pub fn SrtpStream.unprotect(mut s: SrtpStream, packet: [u8]) -> Vec<u8> fails { RtcFault } {
+    if packet.len() < SEAL_BYTES { fail RtcFault.Malformed }
+    let end = packet.len() - SEAL_BYTES
+    let start = rtp_payload_start(packet[0u64..end])?
+    let index = index_of(s.top, be(packet, 2u64, 2u64))
+    if index > LAST_INDEX { fail RtcFault.WornOut }
+    if s.top is .Some(t) { if index <= t && (t - index >= WINDOW || (s.seen >> (t - index)) & 1u64 != 0u64) { fail RtcFault.Repeated } }
+    if !std.crypto.ct_eq(seal_of(s, packet[0u64..end], index), packet[end..packet.len()]) { fail RtcFault.Forged }
+    let last = s.top ?? index
+    if index > last || s.top is .None {
+        let step = index - last
+        s.seen = if step >= WINDOW { 1u64 } else { (s.seen << step) | 1u64 }
+        s.top = .Some(index)
+    } else { s.seen = s.seen | (1u64 << (last - index)) }
+    covered(s, packet, start, end, index)
+}

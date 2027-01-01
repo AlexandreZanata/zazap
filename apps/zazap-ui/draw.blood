@@ -29,21 +29,25 @@ priv fn window(d: Demo, s: zazap_ui.AppState, mut v: ui.View<Msg>) {
     let l = zazap_ui.frame(s)
     let bg = window_style(mut v, d, .Some(col(zazap_ui.canvas(s.theme))))
     let linked = s.link is zazap_ui.LinkPhase.Linked
+    if zazap_ui.is_locked(s.lock) {
+        v.stack("window", ui.Box { w: fx(l.width), h: fx(l.height) }) { mut v => draw_locked(mut v, s, l); v.describe_locale(zazap_ui.locale_of(s)) }
+        return
+    }
     v.stack("window", ui.Box { w: fx(l.width), h: fx(l.height) }) { mut v =>
         v.row("root", ui.Box { w: fx(l.width), h: fx(l.height), gap: 0.0, style: bg }) { mut v =>
             if !linked {
                 link_screen(mut v, s, l)
             } else {
                 if !l.narrow {
-                    draw_rail(mut v, s, l)
+                    draw_rail(mut v, d, s, l)
                     vline(mut v, s.theme, "rail-line", .Fill)
                 }
                 if zazap_ui.is_settings(s.screen) {
                     draw_settings(mut v, s, l)
                 } else if l.narrow {
-                    if s.screen is zazap_ui.ScreenState.NarrowChat { draw_detail(mut v, d, s, l) } else { draw_sidebar(mut v, s, l) }
+                    if s.screen is zazap_ui.ScreenState.NarrowChat { draw_detail(mut v, d, s, l) } else { draw_sidebar(mut v, d, s, l) }
                 } else {
-                    draw_sidebar(mut v, s, l)
+                    draw_sidebar(mut v, d, s, l)
                     vline(mut v, s.theme, "side-line", .Fill)
                     draw_detail(mut v, d, s, l)
                 }
@@ -57,7 +61,7 @@ priv fn window(d: Demo, s: zazap_ui.AppState, mut v: ui.View<Msg>) {
 
 /// The pane beside the list: a conversation or the picked row of another section.
 priv fn draw_detail(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
-    if zazap_ui.shows_chat(s.section) { draw_chat(mut v, d, s, l) } else { draw_panel(mut v, s, l) }
+    if zazap_ui.shows_chat(s.section) { draw_chat(mut v, d, s, l) } else { draw_panel(mut v, d, s, l) }
 }
 
 /// Escape for a modal layer. Keys bound outside a full-window modal never reach it, so each one
@@ -82,16 +86,16 @@ priv fn shortcuts(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLa
     v.key(ui.KeyIn.PageUp, ui.Mods {}, act(zazap_ui.AppEvent.ScrollMessages(0.0 - page)))
 }
 
-fn section_str(sec: zazap_ui.Section) -> zazap_ui.Str {
+fn section_str(sec: zazap_ui.Section) -> str {
     match sec {
-        zazap_ui.Section.Chats => zazap_ui.Str.Chats,
-        zazap_ui.Section.Status => zazap_ui.Str.Status,
-        zazap_ui.Section.Channels => zazap_ui.Str.Channels,
-        zazap_ui.Section.Communities => zazap_ui.Str.Communities,
-        zazap_ui.Section.Archived => zazap_ui.Str.Archived,
-        zazap_ui.Section.Starred => zazap_ui.Str.Starred,
-        zazap_ui.Section.Calls => zazap_ui.Str.Calls,
-        zazap_ui.Section.Business => zazap_ui.Str.Business,
+        zazap_ui.Section.Chats => "Conversas",
+        zazap_ui.Section.Status => "Status",
+        zazap_ui.Section.Channels => "Canais",
+        zazap_ui.Section.Communities => "Comunidades",
+        zazap_ui.Section.Archived => "Arquivadas",
+        zazap_ui.Section.Starred => "Favoritas",
+        zazap_ui.Section.Calls => "Chamadas",
+        zazap_ui.Section.Business => "Empresa",
     }
 }
 
@@ -109,7 +113,10 @@ fn section_icon(sec: zazap_ui.Section) -> Icon {
 }
 
 fn section_name(s: zazap_ui.AppState, sec: zazap_ui.Section) -> str { zazap_ui.tr(zazap_ui.locale_of(s), section_str(sec)) }
-fn say(s: zazap_ui.AppState, k: zazap_ui.Str) -> str { zazap_ui.tr(zazap_ui.locale_of(s), k) }
+/// Interface text in the chosen language.
+fn say(s: zazap_ui.AppState, text: str) -> str { zazap_ui.tr(zazap_ui.locale_of(s), text) }
+/// The same, with values for `{0}`, `{1}`…
+fn say_with(s: zazap_ui.AppState, text: str, values: [str]) -> str { zazap_ui.tr_with(zazap_ui.locale_of(s), text, values) }
 
 /// Rail tiles from the top, with the gap above each one.
 pub const RAIL_TOP: f32 = 9.0
@@ -117,7 +124,7 @@ pub const RAIL_TILE: f32 = 30.0
 /// Below this height the profile picture leaves the rail so every section stays reachable.
 pub const RAIL_FULL_H: f32 = 366.0
 
-priv fn draw_rail(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn draw_rail(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Rail))) })
     let in_settings = zazap_ui.is_settings(s.screen)
@@ -138,13 +145,13 @@ priv fn draw_rail(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLa
         v.spacer("gap-star", fx(0.0), fx(1.5))
         rail_tile(mut v, t, "nav-starred", Icon.Star, section_name(s, zazap_ui.Section.Starred), s.section is zazap_ui.Section.Starred && !in_settings, act(zazap_ui.AppEvent.OpenSection(zazap_ui.Section.Starred)))
         v.spacer("rail-gap", fx(0.0), .Fill)
-        rail_tile(mut v, t, "nav-settings", Icon.Settings, say(s, zazap_ui.Str.Settings), in_settings, act(if in_settings { zazap_ui.AppEvent.CloseSettings } else { zazap_ui.AppEvent.OpenSettings }))
+        rail_tile(mut v, t, "nav-settings", Icon.Settings, say(s, "Configurações"), in_settings, act(if in_settings { zazap_ui.AppEvent.CloseSettings } else { zazap_ui.AppEvent.OpenSettings }))
         if l.height >= RAIL_FULL_H {
             v.spacer("gap-profile", fx(0.0), fx(11.0))
             v.col("nav-account", ui.Box { w: fx(31.0), h: fx(31.0), style: v.style(ui.Style { radius: 15.5, hover_opacity: .Some(0.85) }) }) { mut v =>
-                avatar(mut v, "rail-profile", zazap_ui.profile_avatar(), t, 31.0)
+                portrait(mut v, d, "rail-profile", zazap_ui.MY_PHOTO, zazap_ui.profile_avatar(), 31.0)
             }
-            as_button(mut v, "Conta e dispositivos", act(zazap_ui.AppEvent.OpenSettingsPage(zazap_ui.SettingsPage.Devices)))
+            as_button(mut v, say(s, "Conta e dispositivos"), act(zazap_ui.AppEvent.OpenSettingsPage(zazap_ui.SettingsPage.Devices)))
             v.spacer("rail-bottom", fx(0.0), fx(20.5))
         } else {
             v.spacer("rail-bottom", fx(0.0), fx(8.0))
@@ -165,21 +172,21 @@ priv fn rail_tile(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon
     if on { v.describe(ui.SELECTED, "") }
 }
 
-priv fn draw_sidebar(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn draw_sidebar(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     let chats = zazap_ui.shows_chat(s.section) && !(s.section is zazap_ui.Section.Starred)
     let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))) })
     v.col("sidebar", ui.Box { w: fx(l.sidebar_w - if l.narrow { 0.0 } else { 0.5 }), h: .Fill, gap: 0.0, style: st }) { mut v =>
         v.row("brand-row", ui.Box { w: .Fill, h: fx(39.5), align: .Center, pad: insets(10.0, 0.0, 4.5, 0.0) }) { mut v =>
             if l.narrow && !(s.section is zazap_ui.Section.Chats) {
-                icon_button(mut v, t, "section-back", Icon.ArrowLeft, say(s, zazap_ui.Str.Back), 28.0, 20.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.OpenSection(zazap_ui.Section.Chats)))
+                icon_button(mut v, t, "section-back", Icon.ArrowLeft, say(s, "Voltar"), 28.0, 20.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.OpenSection(zazap_ui.Section.Chats)))
             }
             let main = s.section is zazap_ui.Section.Chats
             label(mut v, "brand", if main { "Zazap" } else { section_name(s, s.section) }, t, zazap_ui.ColorRole.Text, if main { zazap_ui.FONT_BRAND } else { 14.0 }, ui.FACE_BOLD)
             v.describe_heading()
             v.spacer("brand-space", .Fill, fx(1.0))
-            icon_button(mut v, t, "compose", Icon.Compose, say(s, zazap_ui.Str.NewChat), 26.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.OpenSearch))
-            icon_button(mut v, t, "more", Icon.MoreHorizontal, say(s, zazap_ui.Str.More), 26.0, 22.0, zazap_ui.ColorRole.Text, s.overlay is zazap_ui.Overlay.MainMenu, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.MainMenu)))
+            icon_button(mut v, t, "compose", Icon.Compose, say(s, "Nova conversa"), 26.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.OpenSearch))
+            icon_button(mut v, t, "more", Icon.MoreHorizontal, say(s, "Mais opções"), 26.0, 22.0, zazap_ui.ColorRole.Text, s.overlay is zazap_ui.Overlay.MainMenu, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.MainMenu)))
             v.describe(if s.overlay is zazap_ui.Overlay.MainMenu { ui.EXPANDED } else { 0u8 }, "")
         }
         v.spacer("search-top", fx(0.0), fx(2.5))
@@ -191,18 +198,18 @@ priv fn draw_sidebar(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fram
             }
         }
         v.spacer("list-top", fx(0.0), fx(10.5))
-        if chats { draw_chat_list(mut v, s, l) } else { draw_section_list(mut v, s, l) }
+        if chats { draw_chat_list(mut v, d, s, l) } else { draw_section_list(mut v, d, s, l) }
     }
 }
 
 priv fn section_caption(s: zazap_ui.AppState) -> str {
     match s.section {
-        zazap_ui.Section.Status => "Somem depois de 24 horas",
-        zazap_ui.Section.Channels => "Atualizações de quem você segue",
-        zazap_ui.Section.Communities => "Grupos reunidos por assunto",
-        zazap_ui.Section.Starred => "Mensagens marcadas com estrela",
-        zazap_ui.Section.Calls => "Histórico deste dispositivo",
-        zazap_ui.Section.Business => "Catálogo e pedido",
+        zazap_ui.Section.Status => say(s, "Somem depois de 24 horas"),
+        zazap_ui.Section.Channels => say(s, "Atualizações de quem você segue"),
+        zazap_ui.Section.Communities => say(s, "Grupos reunidos por assunto"),
+        zazap_ui.Section.Starred => say(s, "Mensagens marcadas com estrela"),
+        zazap_ui.Section.Calls => say(s, "Histórico deste dispositivo"),
+        zazap_ui.Section.Business => say(s, "Catálogo e pedido"),
         _ => "",
     }
 }
@@ -216,17 +223,17 @@ priv fn draw_search_box(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.F
         v.row("search-input", ui.Box { w: .Fill, h: fx(24.5), align: .Center, gap: 0.0, style: st, pad: insets(9.5, 0.0, 5.0, 0.0) }) { mut v =>
             // The field insets its text by 8 pt, so the icon overhangs a narrower slot.
             v.row("search-icon", ui.Box { w: fx(11.0), h: fx(19.0), align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", Icon.Search, 19.0, hue(t, zazap_ui.ColorRole.Text)) }
-            plain_field(mut v, t, "search-field", FieldWords { name: say(s, zazap_ui.Str.SearchChats), hint: say(s, zazap_ui.Str.SearchChats) }, s.search_query, 24.0, 9.5, { move text => act(zazap_ui.AppEvent.SearchChanged(move text)) })
+            plain_field(mut v, t, "search-field", FieldWords { name: say(s, "Buscar conversas"), hint: say(s, "Buscar conversas") }, s.search_query, 24.0, zazap_ui.FONT_SEARCH, { move text => act(zazap_ui.AppEvent.SearchChanged(move text)) })
             v.on_key(ui.KeyIn.Down, ui.Mods {}, act(zazap_ui.AppEvent.MoveSelection(1i64)))
             v.on_key(ui.KeyIn.Up, ui.Mods {}, act(zazap_ui.AppEvent.MoveSelection(-1i64)))
             if s.search_query.is_empty() {
                 let cap = v.style(ui.Style { radius: 4.0, border_w: 0.75, border: .Some(mix(hue(t, zazap_ui.ColorRole.Field), hue(t, zazap_ui.ColorRole.ControlBorder), 0.7)) })
                 v.row("keycap", ui.Box { w: fx(30.0), h: fx(14.5), style: cap, align: .Center, justify: .Center }) { mut v =>
-                    label(mut v, "keycap-text", "Ctrl K", t, zazap_ui.ColorRole.Text, 8.25, ui.FACE_REGULAR)
+                    label(mut v, "keycap-text", say(s, "Ctrl K"), t, zazap_ui.ColorRole.Text, 8.25, ui.FACE_REGULAR)
                 }
                 v.decorative()
             } else {
-                icon_button(mut v, t, "search-clear", Icon.Close, "Limpar busca", 24.0, 14.0, zazap_ui.ColorRole.Muted, false, act(zazap_ui.AppEvent.SearchChanged("")))
+                icon_button(mut v, t, "search-clear", Icon.Close, say(s, "Limpar busca"), 24.0, 14.0, zazap_ui.ColorRole.Muted, false, act(zazap_ui.AppEvent.SearchChanged("")))
             }
         }
     }
@@ -235,7 +242,7 @@ priv fn draw_search_box(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.F
 priv fn draw_filters(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let filters = [zazap_ui.Filter.All, zazap_ui.Filter.Unread, zazap_ui.Filter.Favorites, zazap_ui.Filter.Groups]
     let keys = ["all", "unread", "fav", "groups"]
-    let names = [say(s, zazap_ui.Str.FilterAll), say(s, zazap_ui.Str.FilterUnread), say(s, zazap_ui.Str.FilterFavorites), say(s, zazap_ui.Str.FilterGroups)]
+    let names = [say(s, "Todas"), say(s, "Não lidas"), say(s, "Favoritas##conversas"), say(s, "Grupos")]
     let size = 9.0f32
     let words = 0.0f32
     for n in names { words += v.measure_text(n, face(size, ui.FACE_MEDIUM)) }
@@ -265,7 +272,7 @@ priv fn filter_chip(mut v: ui.View<Msg>, s: zazap_ui.AppState, key: str, name: s
             label(mut v, "label", name, t, if on { zazap_ui.ColorRole.OnActive } else { zazap_ui.ColorRole.Text }, size, ui.FACE_MEDIUM)
         }
     }
-    as_button(mut v, "Filtrar: ${name}", act(zazap_ui.AppEvent.SetFilter(filter)))
+    as_button(mut v, say_with(s, "Filtrar: {0}", [name.clone()]), act(zazap_ui.AppEvent.SetFilter(filter)))
     if on { v.describe(ui.SELECTED, "") }
 }
 
@@ -276,7 +283,7 @@ priv fn on_wheel_list(mut v: ui.View<Msg>) {
     })
 }
 
-priv fn draw_chat_list(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn draw_chat_list(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let ids = zazap_ui.filtered_chat_ids(s)
     let room = ui.Box { w: .Fill, h: .Fill, pad: insets(4.0, 0.0, 0.0, 0.0) }
     if ids.is_empty() {
@@ -284,8 +291,8 @@ priv fn draw_chat_list(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fr
             let searching = !s.search_query.is_empty()
             let archive = s.section is zazap_ui.Section.Archived && !searching
             empty_state(mut v, s.theme, "empty", if archive { Icon.Archive } else { Icon.Search },
-                if archive { "Nenhuma conversa arquivada" } else { say(s, zazap_ui.Str.NoChats) },
-                if archive { "Arquive uma conversa pelo menu dela." } else if searching { "Tente outro nome, palavra ou arquivo." } else { "Mude o filtro para ver outras conversas." })
+                if archive { say(s, "Nenhuma conversa arquivada") } else { say(s, "Nenhuma conversa encontrada") },
+                if archive { say(s, "Arquive uma conversa pelo menu dela.") } else if searching { say(s, "Tente outro nome, palavra ou arquivo.") } else { say(s, "Mude o filtro para ver outras conversas.") })
             v.describe_live_polite()
         }
         return
@@ -296,7 +303,7 @@ priv fn draw_chat_list(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fr
         for i in first..end {
             if zazap_ui.contact_index(s, ids[i]) is .Some(ci) {
                 let next_on = i + 1u64 < ids.len() && ids[i + 1u64] == s.active_chat
-                chat_row(mut v, s, l, s.contacts[ci], next_on || i + 1u64 == ids.len())
+                chat_row(mut v, d, s, l, s.contacts[ci], next_on || i + 1u64 == ids.len())
             }
         }
     }
@@ -311,12 +318,12 @@ priv fn row_fill(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, on: bool) -> ui.Style
     v.style(ui.Style { bg: if on { .Some(fill) } else { .None }, radius: 5.0, hover_bg: .Some(hover), pressed_bg: .Some(fill) })
 }
 
-priv fn row_lead(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, on: bool, look: zazap_ui.AvatarSpec) {
+priv fn row_lead(mut v: ui.View<Msg>, d: Demo, t: zazap_ui.ThemeId, on: bool, photo: str, look: zazap_ui.AvatarSpec) {
     if on {
         v.rect("selected-indicator", ui.Box { w: fx(2.25), h: .Fill, style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Accent))), radius: 1.0 }) })
     } else { v.spacer("indicator-space", fx(2.25), fx(1.0)) }
     v.spacer("lead-gap", fx(3.5), fx(1.0))
-    avatar(mut v, "avatar", look, t, 34.5)
+    portrait(mut v, d, "avatar", photo, look, 34.5)
     v.spacer("avatar-gap", fx(9.25), fx(1.0))
 }
 
@@ -335,7 +342,7 @@ fn redaction(mut v: ui.View<Msg>, c: ui.Color, key: str, width: f32, height: f32
 /// Camera or microphone before a preview line.
 const MARK_SIZE: f32 = 16.0
 
-priv fn chat_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, c: zazap_ui.Contact, last: bool) {
+priv fn chat_row(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, c: zazap_ui.Contact, last: bool) {
     let t = s.theme
     let on = c.id == s.active_chat && !l.narrow
     let key = "contact-row-${c.id}"
@@ -345,20 +352,21 @@ priv fn chat_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLay
     let text_w = row_w - 49.5 - 6.5
     let muted = zazap_ui.is_muted(s, c.id)
     let draft = if on { "" } else { zazap_ui.draft_of(s, c.id) }
-    let preview = if draft.is_empty() { c.preview.clone() } else { "Rascunho: ${draft.replace("\n", " ")}" }
+    let preview = if draft.is_empty() { zazap_ui.preview_line(s, c) } else { say_with(s, "Rascunho: {0}", [draft.replace("\n", " ")]) }
+    let when = zazap_ui.tr_when(zazap_ui.locale_of(s), c.time)
     let fill = row_fill(mut v, t, on)
     v.stack(key, ui.Box { w: fx(row_w), h: fx(l.row_h), style: fill }) { mut v =>
         v.row("row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            row_lead(mut v, t, on, c.avatar)
+            row_lead(mut v, d, t, on, zazap_ui.photo_name(c.id), c.avatar)
             v.col("contact-main", ui.Box { w: fx(text_w), h: fx(30.0), gap: 0.0 }) { mut v =>
                 let time_font = face(zazap_ui.FONT_META, ui.FACE_REGULAR)
-                let time_w = v.measure_text(c.time, time_font)
+                let time_w = v.measure_text(when, time_font)
                 v.row("name-row", ui.Box { w: .Fill, h: fx(14.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                     let room = text_w - time_w - 5.0
                     if hidden { redaction(mut v, mix(hue(t, zazap_ui.ColorRole.Panel), hue(t, zazap_ui.ColorRole.Text), 0.22), "name-hidden", std.num.min<f32>(room, 72.0), 8.0) } else {
-                        label(mut v, "name", fit_text(mut v, c.name, face(zazap_ui.FONT_CONTACT, ui.FACE_BOLD), room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_CONTACT, ui.FACE_BOLD)
+                        user_label(mut v, d.glyphs, "name", c.name, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_CONTACT, ui.FACE_BOLD), room)
                     }
-                    label(mut v, "time", c.time, t, zazap_ui.ColorRole.Text, zazap_ui.FONT_META, ui.FACE_REGULAR)
+                    label(mut v, "time", when, t, zazap_ui.ColorRole.Text, zazap_ui.FONT_META, ui.FACE_REGULAR)
                 }
                 v.row("preview-row", ui.Box { w: .Fill, h: fx(14.0), align: .Center, justify: .SpaceBetween }) { mut v =>
                     let mark = if c.preview_kind is zazap_ui.PreviewKind.Audio { Icon.MicSmall } else if c.preview_kind is zazap_ui.PreviewKind.Photo { Icon.Camera } else { Icon.None }
@@ -366,8 +374,7 @@ priv fn chat_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLay
                     v.row("preview-words", ui.Box { w: .Hug, h: fx(14.0), gap: 2.0, align: .Center }) { mut v =>
                         if hidden { redaction(mut v, mix(hue(t, zazap_ui.ColorRole.Panel), hue(t, zazap_ui.ColorRole.Text), 0.22), "preview-hidden", std.num.min<f32>(room, 104.0), 7.0) } else {
                             if !(mark is Icon.None) && draft.is_empty() { icon(mut v, "mark", mark, MARK_SIZE, hue(t, zazap_ui.ColorRole.Text)) }
-                            let font = face(zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR)
-                            label(mut v, "preview", fit_text(mut v, preview, font, room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR)
+                            user_label(mut v, d.glyphs, "preview", preview, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR), room)
                         }
                     }
                     v.row("preview-marks", ui.Box { w: .Hug, h: fx(16.0), gap: 2.0, align: .Center }) { mut v =>
@@ -383,10 +390,10 @@ priv fn chat_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLay
         if !on && !last { row_hairline(mut v, t) }
     }
     v.on_click(act(zazap_ui.AppEvent.SelectChat(c.id)))
-    let extra = if c.unread == 1u64 { ", 1 mensagem não lida" } else if c.unread > 1u64 { ", ${c.unread} mensagens não lidas" } else { "" }
-    let flags = "${if c.pinned { ", fixada" } else { "" }}${if muted { ", silenciada" } else { "" }}"
-    v.describe_label(if hidden { "${c.name}${extra}${flags}" } else { "${c.name}, ${preview}, ${c.time}${extra}${flags}" })
-    v.describe_click_label("Abrir conversa")
+    let extra = if c.unread > 0u64 { ", ${zazap_ui.tr_count(zazap_ui.locale_of(s), c.unread, "{0} mensagem não lida", "{0} mensagens não lidas")}" } else { "" }
+    let flags = "${if c.pinned { ", ${say(s, "fixada")}" } else { "" }}${if muted { ", ${say(s, "silenciada")}" } else { "" }}"
+    v.describe_label(if hidden { "${c.name}${extra}${flags}" } else { "${c.name}, ${preview}, ${when}${extra}${flags}" })
+    v.describe_click_label(say(s, "Abrir conversa"))
     if on { v.describe(ui.SELECTED, "") }
 }
 
@@ -399,27 +406,27 @@ priv fn unread_badge(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, n: u64) {
 }
 
 /// Status, channels, communities, starred messages, calls and catalogue share one list shape.
-priv fn draw_section_list(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn draw_section_list(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let items = zazap_ui.section_items(s)
     let t = s.theme
     if items.is_empty() {
         let searching = !s.search_query.is_empty()
         empty_state(mut v, t, "contact-list", if searching { Icon.Search } else { section_icon(s.section) },
-            if searching { "Nada encontrado" } else if s.section is zazap_ui.Section.Starred { "Nenhuma mensagem favorita" } else { "Nada por aqui ainda" },
-            if searching { "Tente outra palavra." } else if s.section is zazap_ui.Section.Starred { "Use a estrela no menu de uma mensagem para guardá-la aqui." } else { "" })
+            if searching { say(s, "Nada encontrado") } else if s.section is zazap_ui.Section.Starred { say(s, "Nenhuma mensagem favorita") } else { say(s, "Nada por aqui ainda") },
+            if searching { say(s, "Tente outra palavra.") } else if s.section is zazap_ui.Section.Starred { say(s, "Use a estrela no menu de uma mensagem para guardá-la aqui.") } else { "" })
         v.describe_live_polite()
         return
     }
     let (first, end) = zazap_ui.visible_uniform_range(s.list_scroll, zazap_ui.list_view_h(l), l.row_h, items.len(), 1u64)
     let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * l.row_h - s.list_scroll, sticky: .None, count: items.len() }
     v.list("contact-list", ui.Box { w: .Fill, h: .Fill, pad: insets(4.0, 0.0, 0.0, 0.0) }, at) { mut v =>
-        for i in first..end { section_row(mut v, s, l, items[i], i + 1u64 == items.len()) }
+        for i in first..end { section_row(mut v, d, s, l, items[i], i + 1u64 == items.len()) }
     }
     on_wheel_list(mut v)
     v.describe_label(section_name(s, s.section))
 }
 
-priv fn section_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, x: zazap_ui.ListItem, last: bool) {
+priv fn section_row(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, x: zazap_ui.ListItem, last: bool) {
     let t = s.theme
     let on = x.id == s.picked && !l.narrow && !(s.section is zazap_ui.Section.Starred)
     let row_w = l.sidebar_w - if l.narrow { 8.0 } else { 7.5 }
@@ -428,18 +435,18 @@ priv fn section_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Frame
     let msg = if s.section is zazap_ui.Section.Starred { act(zazap_ui.AppEvent.OpenStarred(s.starred[x.id].0, s.starred[x.id].1)) } else { act(zazap_ui.AppEvent.PickItem(x.id)) }
     v.stack("item-row-${x.id}", ui.Box { w: fx(row_w), h: fx(l.row_h), style: fill }) { mut v =>
         v.row("row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
-            row_lead(mut v, t, on, x.avatar)
+            row_lead(mut v, d, t, on, x.photo, x.avatar)
             v.col("words", ui.Box { w: fx(text_w), h: fx(28.0) }) { mut v =>
                 let time_w = if x.time.is_empty() { 0.0 } else { v.measure_text(x.time, face(zazap_ui.FONT_META, ui.FACE_REGULAR)) + 5.0 }
                 v.row("top", ui.Box { w: .Fill, h: fx(14.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                    label(mut v, "title", fit_text(mut v, x.title, face(zazap_ui.FONT_CONTACT, ui.FACE_BOLD), text_w - time_w), t, if x.alert { zazap_ui.ColorRole.Danger } else { zazap_ui.ColorRole.Text }, zazap_ui.FONT_CONTACT, ui.FACE_BOLD)
+                    user_label(mut v, d.glyphs, "title", x.title, user_look(t, if x.alert { zazap_ui.ColorRole.Danger } else { zazap_ui.ColorRole.Text }, zazap_ui.FONT_CONTACT, ui.FACE_BOLD), text_w - time_w)
                     if !x.time.is_empty() { label(mut v, "time", x.time, t, zazap_ui.ColorRole.Text, zazap_ui.FONT_META, ui.FACE_REGULAR) }
                 }
                 v.row("bottom", ui.Box { w: .Fill, h: fx(14.0), gap: 4.0, align: .Center }) { mut v =>
                     if x.fresh { v.rect("fresh", ui.Box { w: fx(6.0), h: fx(6.0), style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Accent))), radius: 3.0 }) }) }
                     if x.alert { icon(mut v, "missed", Icon.CallMissed, 13.0, hue(t, zazap_ui.ColorRole.Danger)) }
                     let room = text_w - if x.fresh { 10.0 } else { 0.0 } - if x.alert { 17.0 } else { 0.0 }
-                    label(mut v, "subtitle", fit_text(mut v, x.subtitle, face(zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR), room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR)
+                    user_label(mut v, d.glyphs, "subtitle", x.subtitle, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR), room)
                 }
             }
         }
@@ -447,6 +454,6 @@ priv fn section_row(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Frame
     }
     v.on_click(move msg)
     v.describe_label("${x.title}, ${x.subtitle}${if x.time.is_empty() { "" } else { ", ${x.time}" }}")
-    v.describe_click_label("Abrir")
+    v.describe_click_label(say(s, "Abrir"))
     if on { v.describe(ui.SELECTED, "") }
 }

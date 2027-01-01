@@ -1,0 +1,344 @@
+/// QR codes for showing on a screen: byte mode, error correction level L, the smallest of the 40
+/// sizes that fits. Nothing here keeps or prints what the code says.
+namespace waqr
+
+/// Most bytes one code can hold.
+pub const MAX_BYTES: u64 = 2_953u64
+/// Light squares a reader needs around the code.
+pub const QUIET: u64 = 4u64
+
+/// Error correction bytes of each block, by version.
+priv const CHECK_BYTES: [u8; 40] = [
+    7u8, 10u8, 15u8, 20u8, 26u8, 18u8, 20u8, 24u8, 30u8, 18u8, 20u8, 24u8, 26u8, 30u8, 22u8, 24u8, 28u8, 30u8, 28u8, 28u8,
+    28u8, 28u8, 30u8, 30u8, 26u8, 28u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8, 30u8,
+]
+/// How many blocks the data is split into, by version.
+priv const BLOCKS: [u8; 40] = [
+    1u8, 1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 2u8, 2u8, 4u8, 4u8, 4u8, 4u8, 4u8, 6u8, 6u8, 6u8, 6u8, 7u8, 8u8,
+    8u8, 9u8, 9u8, 10u8, 12u8, 12u8, 12u8, 13u8, 14u8, 15u8, 16u8, 17u8, 18u8, 19u8, 19u8, 20u8, 21u8, 22u8, 24u8, 25u8,
+]
+
+pub struct QrCode {
+    /// Squares on each side, without the light border.
+    pub size: u64,
+    /// 1 to 40.
+    pub version: u64,
+    priv cells: Vec<bool>,
+}
+
+/// True for a dark square. Everything outside the code is light.
+pub fn QrCode.dark(q: QrCode, x: u64, y: u64) -> bool { x < q.size && y < q.size && q.cells[y * q.size + x] }
+
+/// Squares that hold data and error correction in a version.
+priv fn raw_bytes(version: u64) -> u64 {
+    let bits = (16u64 * version + 128u64) * version + 64u64
+    if version >= 2u64 {
+        let marks = version / 7u64 + 2u64
+        bits -= (25u64 * marks - 10u64) * marks - 55u64
+        if version >= 7u64 { bits -= 36u64 }
+    }
+    bits / 8u64
+}
+
+priv fn data_bytes(version: u64) -> u64 { raw_bytes(version) - CHECK_BYTES[version - 1u64].to_u64() * BLOCKS[version - 1u64].to_u64() }
+
+priv fn length_bits(version: u64) -> u64 { if version < 10u64 { 8u64 } else { 16u64 } }
+
+/// Smallest version that holds `count` bytes.
+pub fn version_for(count: u64) -> Option<u64> {
+    for v in 1..41u64 { if 4u64 + length_bits(v) + count * 8u64 <= data_bytes(v) * 8u64 { return .Some(v) } }
+    .None
+}
+
+// ---- Error correction ----
+
+/// Product in the field of 256 elements that QR codes use.
+priv fn times(a: u8, b: u8) -> u8 {
+    let z = 0u64
+    for i in 0..8u64 {
+        z = (z << 1u64) ^ (if z & 128u64 != 0u64 { 0x11Du64 } else { 0u64 })
+        if (b.to_u64() >> (7u64 - i)) & 1u64 != 0u64 { z = z ^ a.to_u64() }
+    }
+    (z & 255u64).to_u8()
+}
+
+priv fn divisor(degree: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..degree { out.push_byte(if i + 1u64 == degree { 1u8 } else { 0u8 }) }
+    let root = 1u8
+    for _ in 0..degree {
+        for j in 0..degree {
+            out[j] = times(out[j], root)
+            if j + 1u64 < degree { out[j] = out[j] ^ out[j + 1u64] }
+        }
+        root = times(root, 2u8)
+    }
+    out
+}
+
+priv fn remainder(data: [u8], by: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..by.len() { out.push_byte(0u8) }
+    for b in data {
+        let factor = b ^ out[0]
+        for i in 0..by.len() { out[i] = (if i + 1u64 < by.len() { out[i + 1u64] } else { 0u8 }) ^ times(by[i], factor) }
+    }
+    out
+}
+
+/// Splits the data in blocks, adds the correction of each and mixes them as the standard asks.
+priv fn with_correction(data: [u8], version: u64) -> Vec<u8> {
+    let (blocks, check, raw) = (BLOCKS[version - 1u64].to_u64(), CHECK_BYTES[version - 1u64].to_u64(), raw_bytes(version))
+    let short_blocks = blocks - raw % blocks
+    let short_data = raw / blocks - check
+    let by = divisor(check)
+    let parts: Vec<Vec<u8>> = []
+    let checks: Vec<Vec<u8>> = []
+    let at = 0u64
+    for i in 0..blocks {
+        let n = short_data + (if i < short_blocks { 0u64 } else { 1u64 })
+        let piece: Vec<u8> = []
+        piece.push_bytes(data[at..at + n])
+        at += n
+        checks.push(remainder(piece, by))
+        parts.push(move piece)
+    }
+    let out: Vec<u8> = []
+    for i in 0..short_data + 1u64 { for p in parts { if i < p.len() { out.push_byte(p[i]) } } }
+    for i in 0..check { for c in checks { out.push_byte(c[i]) } }
+    out
+}
+
+priv fn packed(data: [u8], version: u64) -> Vec<u8> {
+    // Mode "bytes" (4 bits), length, the bytes, and up to 4 closing zero bits: everything after
+    // the length sits half a byte off, which is what the shifting below does.
+    let out: Vec<u8> = []
+    let n = data.len()
+    let head: Vec<u8> = []
+    if length_bits(version) == 16u64 { head.push_byte((n >> 8u64).to_u8()) }
+    head.push_byte((n & 255u64).to_u8())
+    head.push_bytes(data)
+    let held = 4u64
+    for b in head {
+        out.push_byte(((held << 4u64) | (b.to_u64() >> 4u64)).to_u8())
+        held = b.to_u64() & 15u64
+    }
+    out.push_byte((held << 4u64).to_u8())
+    let total = data_bytes(version)
+    let pad = 0xECu8
+    while out.len() < total {
+        out.push_byte(pad)
+        pad = if pad == 0xECu8 { 0x11u8 } else { 0xECu8 }
+    }
+    out
+}
+
+// ---- Drawing ----
+
+priv struct Board { size: u64, version: u64, cells: Vec<bool>, fixed: Vec<bool> }
+
+priv fn put(mut b: Board, x: u64, y: u64, dark: bool) {
+    b.cells[y * b.size + x] = dark
+    b.fixed[y * b.size + x] = true
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// One of the three big corner marks, with the light line around it. The center may be near an edge.
+priv fn corner(mut b: Board, cx: u64, cy: u64) {
+    for y in 0..9u64 {
+        for x in 0..9u64 {
+            if cx + x < 4u64 || cy + y < 4u64 { continue }
+            let (px, py) = (cx + x - 4u64, cy + y - 4u64)
+            let d = std.num.max<u64>(gap(x, 4u64), gap(y, 4u64))
+            if px < b.size && py < b.size { put(mut b, px, py, d != 2u64 && d != 4u64) }
+        }
+    }
+}
+
+/// Centers of the small alignment marks along one side.
+priv fn mark_places(version: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if version == 1u64 { return out }
+    let count = version / 7u64 + 2u64
+    let step = if version == 32u64 { 26u64 } else { (version * 4u64 + count * 2u64 + 1u64) / (count * 2u64 - 2u64) * 2u64 }
+    out.push(6u64)
+    for i in 0..count - 1u64 { out.push(version * 4u64 + 10u64 - step * (count - 2u64 - i)) }
+    out
+}
+
+priv fn bit(v: u64, i: u64) -> bool { (v >> i) & 1u64 != 0u64 }
+
+/// Level L and the mask number, protected by its own correction.
+priv fn write_format(mut b: Board, mask: u64) {
+    let data = (1u64 << 3u64) | mask
+    let rem = data
+    for _ in 0..10u64 { rem = (rem << 1u64) ^ (if bit(rem, 9u64) { 0x537u64 } else { 0u64 }) }
+    let bits = ((data << 10u64) | rem) ^ 0x5412u64
+    for i in 0..6u64 { put(mut b, 8u64, i, bit(bits, i)) }
+    put(mut b, 8u64, 7u64, bit(bits, 6u64))
+    put(mut b, 8u64, 8u64, bit(bits, 7u64))
+    put(mut b, 7u64, 8u64, bit(bits, 8u64))
+    for i in 9..15u64 { put(mut b, 14u64 - i, 8u64, bit(bits, i)) }
+    for i in 0..8u64 { put(mut b, b.size - 1u64 - i, 8u64, bit(bits, i)) }
+    for i in 8..15u64 { put(mut b, 8u64, b.size - 15u64 + i, bit(bits, i)) }
+    put(mut b, 8u64, b.size - 8u64, true)
+}
+
+priv fn write_version(mut b: Board) {
+    if b.version < 7u64 { return }
+    let rem = b.version
+    for _ in 0..12u64 { rem = (rem << 1u64) ^ (if bit(rem, 11u64) { 0x1F25u64 } else { 0u64 }) }
+    let bits = (b.version << 12u64) | rem
+    for i in 0..18u64 {
+        let (near, far) = (i / 3u64, b.size - 11u64 + i % 3u64)
+        put(mut b, far, near, bit(bits, i))
+        put(mut b, near, far, bit(bits, i))
+    }
+}
+
+priv fn empty_board(version: u64) -> Board {
+    let size = version * 4u64 + 17u64
+    let b = Board { size, version, cells: [], fixed: [] }
+    for _ in 0..size * size { b.cells.push(false); b.fixed.push(false) }
+    for i in 0..size {
+        put(mut b, 6u64, i, i % 2u64 == 0u64)
+        put(mut b, i, 6u64, i % 2u64 == 0u64)
+    }
+    corner(mut b, 3u64, 3u64)
+    corner(mut b, size - 4u64, 3u64)
+    corner(mut b, 3u64, size - 4u64)
+    let places = mark_places(version)
+    let last = places.len()
+    for i in 0..last {
+        for j in 0..last {
+            let on_corner = (i == 0u64 && j == 0u64) || (i == 0u64 && j + 1u64 == last) || (i + 1u64 == last && j == 0u64)
+            if on_corner { continue }
+            for dy in 0..5u64 {
+                for dx in 0..5u64 {
+                    let d = std.num.max<u64>(gap(dx, 2u64), gap(dy, 2u64))
+                    put(mut b, places[i] + dx - 2u64, places[j] + dy - 2u64, d != 1u64)
+                }
+            }
+        }
+    }
+    write_format(mut b, 0u64)
+    write_version(mut b)
+    b
+}
+
+/// Fills the free squares two columns at a time, going up and down from the right.
+priv fn write_bytes(mut b: Board, bytes: [u8]) {
+    let i = 0u64
+    let pair = 0u64
+    let right = b.size - 1u64
+    while true {
+        for step in 0..b.size {
+            for j in 0..2u64 {
+                let x = right - j
+                let y = if pair % 2u64 == 0u64 { b.size - 1u64 - step } else { step }
+                if !b.fixed[y * b.size + x] && i < bytes.len() * 8u64 {
+                    b.cells[y * b.size + x] = bit(bytes[i / 8u64].to_u64(), 7u64 - i % 8u64)
+                    i += 1u64
+                }
+            }
+        }
+        if right == 1u64 { return }
+        // The column with the dotted line is skipped.
+        right = if right == 8u64 { 5u64 } else { right - 2u64 }
+        pair += 1u64
+    }
+}
+
+priv fn masked(mask: u64, x: u64, y: u64) -> bool {
+    match mask {
+        0u64 => (x + y) % 2u64 == 0u64,
+        1u64 => y % 2u64 == 0u64,
+        2u64 => x % 3u64 == 0u64,
+        3u64 => (x + y) % 3u64 == 0u64,
+        4u64 => (x / 3u64 + y / 2u64) % 2u64 == 0u64,
+        5u64 => x * y % 2u64 + x * y % 3u64 == 0u64,
+        6u64 => (x * y % 2u64 + x * y % 3u64) % 2u64 == 0u64,
+        _ => ((x + y) % 2u64 + x * y % 3u64) % 2u64 == 0u64,
+    }
+}
+
+priv fn apply_mask(mut b: Board, mask: u64) {
+    for y in 0..b.size { for x in 0..b.size { let at = y * b.size + x; if !b.fixed[at] && masked(mask, x, y) { b.cells[at] = !b.cells[at] } } }
+}
+
+/// How hard the code is to read, by the four rules of the standard: long runs, full blocks,
+/// shapes that look like a corner mark, and too much of one shade.
+priv fn penalty(b: Board) -> u64 {
+    let n = b.size
+    let total = 0u64
+    let dark = 0u64
+    for turned in 0..2u64 {
+        for a in 0..n {
+            let run = 0u64
+            let last = false
+            // The last 11 squares as bits, to find the corner-like shapes.
+            let window = 0u64
+            for c in 0..n {
+                let on = if turned == 0u64 { b.cells[a * n + c] } else { b.cells[c * n + a] }
+                if turned == 0u64 && on { dark += 1u64 }
+                if c > 0u64 && on == last { run += 1u64 } else { run = 1u64 }
+                if run == 5u64 { total += 3u64 } else if run > 5u64 { total += 1u64 }
+                last = on
+                window = ((window << 1u64) | (if on { 1u64 } else { 0u64 })) & 0x7FFu64
+                if c >= 10u64 && (window == 0x05Du64 || window == 0x5D0u64) { total += 40u64 }
+            }
+        }
+    }
+    for y in 0..n - 1u64 {
+        for x in 0..n - 1u64 {
+            let c = b.cells[y * n + x]
+            if c == b.cells[y * n + x + 1u64] && c == b.cells[(y + 1u64) * n + x] && c == b.cells[(y + 1u64) * n + x + 1u64] { total += 3u64 }
+        }
+    }
+    total + gap(dark * 20u64, n * n * 10u64) / (n * n) * 10u64
+}
+
+priv fn drawn(data: [u8], mask: Option<u64>) -> Option<QrCode> {
+    let version = version_for(data.len()) ?? return .None
+    let b = empty_board(version)
+    write_bytes(mut b, with_correction(packed(data, version), version))
+    let best = mask ?? 0u64
+    if mask is .None {
+        let lowest = 0xFFFF_FFFFu64
+        for m in 0..8u64 {
+            write_format(mut b, m)
+            apply_mask(mut b, m)
+            let p = penalty(b)
+            if p < lowest { lowest = p; best = m }
+            // Applied twice, a mask undoes itself.
+            apply_mask(mut b, m)
+        }
+    }
+    write_format(mut b, best)
+    apply_mask(mut b, best)
+    .Some(QrCode { size: b.size, version, cells: std.mem.take(mut b.cells) })
+}
+
+/// `.None` when the text is longer than `MAX_BYTES`.
+pub fn encode(data: [u8]) -> Option<QrCode> { drawn(data, .None) }
+
+/// The code as text for a terminal, two squares in each character, dark on light whatever the
+/// colors of the terminal: the light squares are the ones drawn, so the background is forced.
+pub fn QrCode.terminal_text(q: QrCode) -> str {
+    let side = q.size + QUIET * 2u64
+    let out = ""
+    let y = 0u64
+    while y < side {
+        out.push("\u{1b}[30;107m")
+        for x in 0..side {
+            let (up, down) = (bordered(q, x, y), bordered(q, x, y + 1u64))
+            out.push(if up && down { "█" } else if up { "▀" } else if down { "▄" } else { " " })
+        }
+        out.push("\u{1b}[0m\n")
+        y += 2u64
+    }
+    out
+}
+
+priv fn bordered(q: QrCode, x: u64, y: u64) -> bool { x >= QUIET && y >= QUIET && q.dark(x - QUIET, y - QUIET) }

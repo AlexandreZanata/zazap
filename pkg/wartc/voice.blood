@@ -1,0 +1,158 @@
+/// Live voice: sound in 20 ms pieces, sealed on one side, put in order and played on the other.
+namespace wartc
+
+/// Samples in one piece, at 48 kHz.
+pub const PIECE: u64 = 960u64
+/// Number this sound goes by in RTP; the usual one for Opus.
+pub const VOICE_KIND: u8 = 111u8
+/// Pieces kept waiting before playing, at first and at most.
+priv const FIRST_WAIT: u64 = 3u64
+priv const LONGEST_WAIT: u64 = 12u64
+/// Calm pieces before the wait is made shorter.
+priv const CALM: u64 = 500u64
+/// Pieces between one skipped and the next while more are kept than needed: 1 second.
+priv const CATCH_UP: u64 = 50u64
+/// Turns without anything to play after which it is a pause and not a loss.
+priv const PAUSE: u64 = 5u64
+
+@derive(Eq, Show)
+pub enum Turn {
+    /// Gathering pieces; play silence.
+    Wait,
+    Sound(Vec<u8>),
+    /// This piece never came; cover it.
+    Gap,
+}
+
+/// Puts pieces in order. Late arrivals make the wait longer, calm makes it shorter. Never keeps more
+/// than `LONGEST_WAIT` pieces: after a burst the oldest are dropped, so nobody hears the past.
+pub struct VoiceInbox {
+    priv held: Vec<(u64, Vec<u8>)>,
+    priv next: Option<u64>,
+    /// Last piece handed over.
+    priv played: Option<u64>,
+    priv top: Option<u64>,
+    priv started: bool,
+    priv wait: u64,
+    priv calm: u64,
+    priv empty: u64,
+    priv stretch: bool,
+    pub late: u64,
+    pub lost: u64,
+}
+
+pub fn VoiceInbox.new() -> VoiceInbox { VoiceInbox { held: [], next: .None, played: .None, top: .None, started: false, wait: FIRST_WAIT, calm: 0u64, empty: 0u64, stretch: false, late: 0u64, lost: 0u64 } }
+
+/// Pieces of delay at this moment.
+pub fn VoiceInbox.waiting(b: VoiceInbox) -> u64 { b.wait }
+
+pub fn VoiceInbox.put(mut b: VoiceInbox, sequence: u16, payload: [u8]) {
+    let at = index_of(b.top, sequence.to_u64())
+    b.top = .Some(std.num.max<u64>(at, b.top ?? at))
+    if b.next is .Some(n) {
+        if at < n {
+            b.late += 1u64
+            b.calm = 0u64
+            if b.wait < LONGEST_WAIT { b.wait += 1u64; b.stretch = true }
+            return
+        }
+    }
+    let place = for i in 0..b.held.len() { if b.held[i].0 >= at { break i } } else { b.held.len() }
+    if place < b.held.len() { if b.held[place].0 == at { return } }
+    // The place was just found inside the list, so this cannot fail.
+    let _ = try { b.held.insert(place, (at, payload.to_vec()))?; true } catch { std.NotFound { .. } => false }
+    if b.held.len() > LONGEST_WAIT { let _ = take_first(mut b); b.lost += 1u64; if b.started { b.next = .Some(b.held[0].0) } }
+}
+
+priv fn take_first(mut b: VoiceInbox) -> Vec<u8> { let none: Vec<u8> = []; (b.held.remove(0u64) ?? (0u64, none)).1 }
+
+/// What to play now. Called once for every 20 ms of sound.
+pub fn VoiceInbox.turn(mut b: VoiceInbox) -> Turn {
+    if !b.started {
+        if b.held.len() < b.wait { return Turn.Wait }
+        b.started = true
+        b.empty = 0u64
+        b.next = .Some(b.held[0].0)
+    }
+    if b.held.is_empty() {
+        b.empty += 1u64
+        // A long hole is a pause or a broken path: gather again instead of counting losses.
+        // What was covered meanwhile may have been silence nobody sent, so it is still welcome.
+        if b.empty > PAUSE {
+            b.started = false
+            b.next = match b.played { .Some(p) => .Some(p + 1u64), .None => .None }
+            return Turn.Wait
+        }
+    } else { b.empty = 0u64 }
+    // After something came late, one turn of silence lets the pieces get ahead.
+    if b.stretch { b.stretch = false; return Turn.Wait }
+    b.calm += 1u64
+    if b.calm >= CALM && b.wait > FIRST_WAIT && b.held.len() >= b.wait {
+        // The network calmed down: skip a piece and be 20 ms closer to the other person.
+        let _ = take_first(mut b)
+        b.wait -= 1u64
+        b.calm = 0u64
+        b.next = .Some(b.held[0].0)
+    } else if b.calm >= CATCH_UP && b.held.len() > b.wait + 1u64 {
+        // A burst left more than the wait asks for: give it back little by little.
+        let _ = take_first(mut b)
+        b.calm = 0u64
+        b.next = .Some(b.held[0].0)
+    }
+    let now = b.next ?? 0u64
+    // A hole longer than the longest wait is jumped over instead of played as silence.
+    if !b.held.is_empty() { if b.held[0].0 > now + LONGEST_WAIT { b.lost += b.held[0].0 - now; now = b.held[0].0 } }
+    b.next = .Some(now + 1u64)
+    if !b.held.is_empty() { if b.held[0].0 == now { b.played = .Some(now); return Turn.Sound(take_first(mut b)) } }
+    b.lost += 1u64
+    Turn.Gap
+}
+
+/// The speaking side.
+pub struct VoiceOut { priv encoder: waaudio.OpusEncoder, priv stream: SrtpStream, priv source: u32, priv sequence: u16, priv timestamp: u32, priv first: bool }
+
+/// `source`, `sequence` and `timestamp` start at random values. The sequence starts in its lower half
+/// (RFC 3711, 3.3.1): losing the first pieces must not hide from the other side that it went round.
+pub fn VoiceOut.new(move stream: SrtpStream, source: u32, sequence: u16, timestamp: u32) -> VoiceOut {
+    VoiceOut { encoder: waaudio.new_opus_encoder(), stream: move stream, source, sequence: sequence & 0x7FFFu16, timestamp, first: true }
+}
+
+/// Seals the next `PIECE` samples, ready for the network.
+pub fn VoiceOut.say(mut v: VoiceOut, sound: [f32]) -> Vec<u8> fails { RtcFault } {
+    if sound.len() != PIECE { fail RtcFault.Malformed }
+    let p = RtpPacket { kind: VOICE_KIND, marker: v.first, sequence: v.sequence, timestamp: v.timestamp, source: v.source, payload: v.encoder.encode(sound) }
+    v.first = false
+    v.sequence = std.u16.wrapping_add(v.sequence, 1u16)
+    v.timestamp = std.u32.wrapping_add(v.timestamp, PIECE.to_u32())
+    v.stream.protect(encode_rtp(p))?
+}
+
+/// The listening side.
+pub struct VoiceIn { priv decoder: waaudio.OpusDecoder, priv stream: SrtpStream, pub inbox: VoiceInbox, priv source: Option<u32>, priv rest: Vec<f32> }
+
+pub fn VoiceIn.new(move stream: SrtpStream) -> VoiceIn { VoiceIn { decoder: waaudio.new_opus_decoder(1u64), stream: move stream, inbox: VoiceInbox.new(), source: .None, rest: [] } }
+
+pub fn VoiceIn.hear(mut v: VoiceIn, packet: [u8]) fails { RtcFault } {
+    let p = decode_rtp(v.stream.unprotect(packet)?)?
+    if p.kind != VOICE_KIND || p.source != (v.source ?? p.source) { fail RtcFault.Malformed }
+    v.source = .Some(p.source)
+    v.inbox.put(p.sequence, p.payload)
+}
+
+/// The next 20 ms to play. Always `PIECE` samples, whatever arrived; a packet that holds more
+/// than that serves the following turns too.
+pub fn VoiceIn.play(mut v: VoiceIn) -> Vec<f32> {
+    let out = std.mem.take(mut v.rest)
+    if out.len() < PIECE {
+        match v.inbox.turn() {
+            Turn.Wait => {}
+            Turn.Gap => v.decoder.gap(PIECE, mut out),
+            // A damaged packet is covered by the decoder itself.
+            Turn.Sound(data) => { let _ = v.decoder.decode(data, mut out) }
+        }
+    }
+    let piece = Vec.filled(PIECE, 0.0f32)
+    for i in 0..std.num.min<u64>(PIECE, out.len()) { piece[i] = out[i] }
+    for i in PIECE..out.len() { v.rest.push(out[i]) }
+    piece
+}

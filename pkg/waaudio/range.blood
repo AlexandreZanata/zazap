@@ -1,0 +1,224 @@
+/// The entropy coder of Opus (RFC 6716, section 4.1). One type goes both ways: every call takes
+/// the value to write and returns the value written or read, so the layers above it have a single
+/// description of the format.
+namespace waaudio
+
+const CODE_TOP: u64 = 0x80000000u64
+const CODE_BOT: u64 = 0x800000u64
+
+pub struct RangeCoder {
+    priv writing: bool,
+    priv buf: Vec<u8>,
+    /// Bytes of `buf` in use; the tail may hold another frame.
+    pub storage: u64,
+    priv front: u64,
+    priv back: u64,
+    priv window: u64,
+    priv window_bits: u64,
+    pub total_bits: u64,
+    pub rng: u64,
+    priv val: u64,
+    /// Decoder: the last byte read. Encoder: a byte waiting for its carry, when `has_rem`.
+    priv rem: u64,
+    priv has_rem: bool,
+    priv ext: u64,
+    priv scale: u64,
+    pub failed: bool,
+}
+
+pub fn range_reader(move data: Vec<u8>) -> RangeCoder {
+    let n = data.len()
+    let c = RangeCoder { writing: false, buf: move data, storage: n, front: 0u64, back: 0u64, window: 0u64, window_bits: 0u64, total_bits: 9u64, rng: 128u64, val: 0u64, rem: 0u64, has_rem: false, ext: 0u64, scale: 0u64, failed: false }
+    c.rem = next_byte(mut c)
+    c.val = 127u64 - (c.rem >> 1u64)
+    settle(mut c)
+    c
+}
+
+pub fn range_writer(size: u64) -> RangeCoder {
+    RangeCoder { writing: true, buf: Vec.zeroed_u8(size), storage: size, front: 0u64, back: 0u64, window: 0u64, window_bits: 0u64, total_bits: 33u64, rng: CODE_TOP, val: 0u64, rem: 0u64, has_rem: false, ext: 0u64, scale: 0u64, failed: false }
+}
+
+/// Bits needed to hold `x`.
+fn ilog(x: u64) -> u64 { 64u64 - std.u64.leading_zeros(x) }
+
+priv fn next_byte(mut c: RangeCoder) -> u64 {
+    if c.front >= c.storage { return 0u64 }
+    c.front += 1u64
+    c.buf[c.front - 1u64].to_u64()
+}
+
+priv fn last_byte(mut c: RangeCoder) -> u64 {
+    if c.back >= c.storage { return 0u64 }
+    c.back += 1u64
+    c.buf[c.storage - c.back].to_u64()
+}
+
+priv fn put_byte(mut c: RangeCoder, b: u64) {
+    if c.front + c.back >= c.storage { c.failed = true; return }
+    c.buf[c.front] = (b & 255u64).to_u8()
+    c.front += 1u64
+}
+
+priv fn put_last_byte(mut c: RangeCoder, b: u64) {
+    if c.front + c.back >= c.storage { c.failed = true; return }
+    c.back += 1u64
+    c.buf[c.storage - c.back] = (b & 255u64).to_u8()
+}
+
+/// A byte that may still change by a carry waits until the next one settles it.
+priv fn carry_out(mut c: RangeCoder, b: u64) {
+    if b == 255u64 { c.ext += 1u64; return }
+    let carry = b >> 8u64
+    if c.has_rem { put_byte(mut c, c.rem + carry) }
+    while c.ext > 0u64 { put_byte(mut c, 255u64 + carry); c.ext = c.ext - 1u64 }
+    c.rem = b & 255u64
+    c.has_rem = true
+}
+
+priv fn settle(mut c: RangeCoder) {
+    while c.rng <= CODE_BOT {
+        c.total_bits += 8u64
+        c.rng = c.rng << 8u64
+        if c.writing {
+            carry_out(mut c, c.val >> 23u64)
+            c.val = (c.val << 8u64) & (CODE_TOP - 1u64)
+        } else {
+            let old = c.rem
+            c.rem = next_byte(mut c)
+            let sym = ((old << 8u64) | c.rem) >> 1u64
+            c.val = ((c.val << 8u64) + (255u64 - (sym & 255u64))) & (CODE_TOP - 1u64)
+        }
+    }
+}
+
+/// Whole bits used so far.
+pub fn RangeCoder.tell(c: RangeCoder) -> i64 { c.total_bits.to_i64() - ilog(c.rng).to_i64() }
+
+const TELL_STEPS: [u64; 8] = [35733u64, 38967u64, 42495u64, 46340u64, 50535u64, 55109u64, 60097u64, 65535u64]
+
+/// Eighths of a bit used so far.
+pub fn RangeCoder.tell_frac(c: RangeCoder) -> i64 {
+    let l = ilog(c.rng)
+    let r = c.rng >> (l - 16u64)
+    let b = (r >> 12u64) - 8u64
+    if r > TELL_STEPS[b] { b += 1u64 }
+    (c.total_bits << 3u64).to_i64() - ((l << 3u64) + b).to_i64()
+}
+
+pub fn RangeCoder.is_writing(c: RangeCoder) -> bool { c.writing }
+
+/// Where a value with `total` equally likely steps falls; follow with `span`.
+fn RangeCoder.point(mut c: RangeCoder, total: u64) -> u64 {
+    if c.writing { return 0u64 }
+    c.scale = c.rng / total
+    let s = c.val / c.scale
+    total - std.num.min<u64>(s + 1u64, total)
+}
+
+/// Takes the stretch `from..to` out of `total`.
+fn RangeCoder.span(mut c: RangeCoder, from: u64, to: u64, total: u64) {
+    if c.writing {
+        let r = c.rng / total
+        if from > 0u64 { c.val += c.rng - r * (total - from); c.rng = r * (to - from) } else { c.rng = c.rng - r * (total - to) }
+    } else {
+        let s = c.scale * (total - to)
+        c.val = c.val - s
+        c.rng = if from > 0u64 { c.scale * (to - from) } else { c.rng - s }
+    }
+    settle(mut c)
+}
+
+/// One yes or no whose yes has probability 1 in 2^`logp`.
+pub fn RangeCoder.flag(mut c: RangeCoder, yes: bool, logp: u64) -> bool {
+    let s = c.rng >> logp
+    let r = c.rng - s
+    let out = if c.writing { yes } else { c.val < s }
+    if c.writing { if out { c.val += r } } else if !out { c.val = c.val - s }
+    c.rng = if out { s } else { r }
+    settle(mut c)
+    out
+}
+
+/// A symbol from the inverse cumulative table that starts at `at` in `table`.
+pub fn RangeCoder.icdf(mut c: RangeCoder, sym: u64, table: [u8], at: u64, bits: u64) -> u64 {
+    let r = c.rng >> bits
+    if c.writing {
+        let low = r * table[at + sym].to_u64()
+        if sym > 0u64 {
+            let high = r * table[at + sym - 1u64].to_u64()
+            c.val += c.rng - high
+            c.rng = high - low
+        } else { c.rng = c.rng - low }
+        settle(mut c)
+        return sym
+    }
+    let out = 0u64
+    let high = c.rng
+    let low = r * table[at].to_u64()
+    while c.val < low { high = low; out += 1u64; low = r * table[at + out].to_u64() }
+    c.val = c.val - low
+    c.rng = high - low
+    settle(mut c)
+    out
+}
+
+/// A number below `total`, all equally likely.
+pub fn RangeCoder.number(mut c: RangeCoder, v: u64, total: u64) -> u64 {
+    let top = total - 1u64
+    let bits = ilog(top)
+    if bits > 8u64 {
+        let low = bits - 8u64
+        let steps = (top >> low) + 1u64
+        let s = if c.writing { v >> low } else { c.point(steps) }
+        c.span(s, s + 1u64, steps)
+        let out = (s << low) | c.raw(v & ((1u64 << low) - 1u64), low)
+        if out > top { c.failed = true; return top }
+        return out
+    }
+    let s = if c.writing { v } else { c.point(total) }
+    c.span(s, s + 1u64, total)
+    s
+}
+
+/// `n` plain bits, kept at the far end of the packet.
+pub fn RangeCoder.raw(mut c: RangeCoder, v: u64, n: u64) -> u64 {
+    c.total_bits += n
+    if c.writing {
+        if c.window_bits + n > 32u64 {
+            while c.window_bits >= 8u64 { put_last_byte(mut c, c.window); c.window = c.window >> 8u64; c.window_bits = c.window_bits - 8u64 }
+        }
+        c.window = c.window | (v << c.window_bits)
+        c.window_bits += n
+        return v
+    }
+    while c.window_bits < n { c.window = c.window | (last_byte(mut c) << c.window_bits); c.window_bits += 8u64 }
+    let out = c.window & ((1u64 << n) - 1u64)
+    c.window = c.window >> n
+    c.window_bits = c.window_bits - n
+    out
+}
+
+/// Ends a written packet and returns its bytes.
+pub fn RangeCoder.finish(mut c: RangeCoder) -> Vec<u8> {
+    let l = 32i64 - ilog(c.rng).to_i64()
+    let mask = (CODE_TOP - 1u64) >> l.to_u64()
+    let end = (c.val + mask) & (0xFFFFFFFFu64 - mask)
+    if (end | mask) >= c.val + c.rng {
+        l += 1i64
+        mask = mask >> 1u64
+        end = (c.val + mask) & (0xFFFFFFFFu64 - mask)
+    }
+    while l > 0i64 { carry_out(mut c, end >> 23u64); end = (end << 8u64) & (CODE_TOP - 1u64); l = l - 8i64 }
+    if c.has_rem || c.ext > 0u64 { carry_out(mut c, 0u64) }
+    while c.window_bits >= 8u64 { put_last_byte(mut c, c.window); c.window = c.window >> 8u64; c.window_bits = c.window_bits - 8u64 }
+    if c.window_bits > 0u64 {
+        if c.back >= c.storage { c.failed = true } else {
+            let spare = (0i64 - l).to_u64()
+            if c.front + c.back >= c.storage && spare < c.window_bits { c.window = c.window & ((1u64 << spare) - 1u64); c.failed = true }
+            let at = c.storage - c.back - 1u64
+            c.buf[at] = c.buf[at] | (c.window & 255u64).to_u8()
+        }
+    }
+    c.buf.clone()
+}

@@ -1,0 +1,56 @@
+/// QR codes against another maker, and the terminal picture.
+namespace waqr
+
+priv fn sample(version: u64, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push_byte(((i * 7u64 + version) & 255u64).to_u8()) }
+    out
+}
+
+priv fn squares(q: QrCode) -> str {
+    let out = ""
+    for y in 0..q.size { for x in 0..q.size { out.push(if q.dark(x, y) { "1" } else { "0" }) } }
+    out
+}
+
+test "all 40 sizes, full and one byte short, have the squares another maker draws" {
+    let v = qr_vectors()
+    assert v.len() == 80u64
+    for (version, count, mask, want) in v {
+        let q = drawn(sample(version, count), .Some(mask)) ?? { assert false; return }
+        assert q.version == version && q.size == version * 4u64 + 17u64
+        assert std.enc.hex_str(std.crypto.sha256(squares(q))) == want
+    }
+}
+
+test "the smallest size is used, and more than fits is refused" {
+    assert version_for(0u64) == .Some(1u64) && version_for(17u64) == .Some(1u64) && version_for(18u64) == .Some(2u64)
+    assert version_for(MAX_BYTES) == .Some(40u64) && version_for(MAX_BYTES + 1u64) is .None
+    assert encode(sample(0u64, MAX_BYTES + 1u64)) is .None
+}
+
+test "the mask chosen is the easiest to read of the eight" {
+    for count in [10u64, 100u64, 300u64] {
+        let chosen = encode(sample(3u64, count)) ?? { assert false; return }
+        let (lowest, found) = (0xFFFF_FFFFu64, 0u64)
+        let mine = 0u64
+        for m in 0..8u64 {
+            let q = drawn(sample(3u64, count), .Some(m)) ?? { assert false; return }
+            let p = penalty(Board { size: q.size, version: q.version, cells: q.cells.clone(), fixed: [] })
+            if p < lowest { lowest = p }
+            if squares(q) == squares(chosen) { found += 1u64; mine = p }
+        }
+        assert found == 1u64 && mine == lowest
+    }
+}
+
+test "the terminal picture has the light border and two rows of squares per line" {
+    let q = encode("https://wa.me/settings/linked_devices#x") ?? { assert false; return }
+    let lines = q.terminal_text().split("\n")
+    // The last piece is what follows the final line break.
+    assert lines.len() == (q.size + QUIET * 2u64 + 1u64) / 2u64 + 1u64 && lines[lines.len() - 1u64].is_empty()
+    let first = lines[0]
+    assert first.starts_with("\u{1b}[30;107m") && first.ends_with("\u{1b}[0m") && !first.contains("█")
+    // Third line: squares 4 and 5, the top of two corner marks.
+    assert lines[2].contains("█▀▀▀▀▀█")
+}

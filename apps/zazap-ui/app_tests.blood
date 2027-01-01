@@ -92,7 +92,8 @@ test "native scene click interactions: chat, filters, settings, theme and back" 
     let chip_unread = root_id().child("sidebar").child("filters").child("chip-unread")
     input_scene(mut d, mut w, .Activate { id: chip_unread })
     assert d.app.filter is zazap_ui.Filter.Unread
-    assert zazap_ui.filtered_chat_ids(d.app).len() == 2u64
+    // The conversation opened above is read by now, so only the other unread one is left.
+    assert zazap_ui.filtered_chat_ids(d.app).len() == 1u64 && !zazap_ui.filtered_chat_ids(d.app).contains(1u64)
     let chip_all = root_id().child("sidebar").child("filters").child("chip-all")
     input_scene(mut d, mut w, .Activate { id: chip_all })
     assert d.app.filter is zazap_ui.Filter.All

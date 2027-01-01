@@ -137,7 +137,7 @@ test "preview state: late answers are ignored, pages and zoom stay in range" {
     apply(mut s, AppEvent.PreviewLoaded(old, DocFormat.Pdf, 3u64))
     assert s.preview.phase is PreviewPhase.Loading
     apply(mut s, AppEvent.PreviewLoaded(s.preview.gen, DocFormat.Image, 1u64))
-    assert s.preview.phase is PreviewPhase.Ready && s.preview.position() == "Página 1 de 1"
+    assert s.preview.phase is PreviewPhase.Ready && s.preview.position("pt-BR") == "Página 1 de 1"
     apply(mut s, AppEvent.PreviewTurn(5i64))
     assert s.preview.page == 0u64
     apply(mut s, AppEvent.PreviewZoom(25i64, 80i64))
@@ -167,7 +167,7 @@ test "a file missing from the cache marks the attachment as evicted and offers a
     let a = m.media ?? return
     assert a.phase is wamedia.TransferPhase.Evicted
     assert transfer_action(a.phase) is .Some(ev) && ev is wamedia.TransferEvent.Reset
-    assert transfer_status(a) == "Removido do cache" && transfer_action_label(a) == "Baixar novamente"
+    assert transfer_status("pt-BR", a) == "Removido do cache" && transfer_action_label(a) == "Baixar novamente"
 }
 
 test "every transfer phase has honest text and only actions its contract accepts" {
@@ -175,23 +175,23 @@ test "every transfer phase has honest text and only actions its contract accepts
     a.done = 620u64
     for phase in wamedia.all_transfer_phases() {
         a.phase = phase
-        assert (transfer_status(a).is_empty()) == (phase is wamedia.TransferPhase.Completed)
+        assert (transfer_status("pt-BR", a).is_empty()) == (phase is wamedia.TransferPhase.Completed)
         match transfer_action(phase) {
             .Some(ev) => { assert wamedia.transfer_phase_step(phase, ev) is .Ok(_); assert !transfer_action_label(a).is_empty() }
             .None => assert phase is wamedia.TransferPhase.Completed,
         }
     }
     a.phase = wamedia.TransferPhase.Running
-    assert transfer_status(a) == "Baixando 62%"
+    assert transfer_status("pt-BR", a) == "Baixando 62%"
     a.upload = true
-    assert transfer_status(a) == "Enviando 62%" && can_preview(a)
+    assert transfer_status("pt-BR", a) == "Enviando 62%" && can_preview(a)
     assert !step_attachment(mut a, wamedia.TransferEvent.Resume)
     assert step_attachment(mut a, wamedia.TransferEvent.Cancel) && a.done == 0u64
 }
 
 test "file labels: sizes, durations, extensions, types and numbered copies" {
-    assert size_label(412u64) == "412 B" && size_label(4_812u64) == "4,6 KB" && size_label(201_400u64) == "196 KB"
-    assert size_label(1_048_576u64) == "1 MB" && size_label(2_516_582u64) == "2,3 MB" && size_label(3_221_225_472u64) == "3 GB"
+    assert size_label("pt-BR", 412u64) == "412 B" && size_label("pt-BR", 4_812u64) == "4,6 KB" && size_label("pt-BR", 201_400u64) == "196 KB"
+    assert size_label("pt-BR", 1_048_576u64) == "1 MB" && size_label("pt-BR", 2_516_582u64) == "2,3 MB" && size_label("pt-BR", 3_221_225_472u64) == "3 GB"
     assert duration_label(24u64) == "0:24" && duration_label(754u64) == "12:34" && duration_label(3_725u64) == "1:02:05"
     assert file_extension("Relatório.final.PDF") == "pdf" && file_extension("sem-extensao") == "" && file_extension(".oculto") == ""
     assert mime_for_name("a.JPG") == "image/jpeg" && mime_for_name("programa.exe") == ""

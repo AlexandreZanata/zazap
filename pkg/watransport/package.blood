@@ -6,7 +6,9 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env, .Process]
     deps: [
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        // Already part of `http`; named here because a proxied connection starts TLS itself.
+        Dep { name: "tls.io", source: .Blood, caps: [.Fs, .Net] }
     ]
 }

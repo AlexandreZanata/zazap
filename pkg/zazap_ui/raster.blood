@@ -689,16 +689,39 @@ pub fn shrink_raster(r: Raster, max_side: u64) -> Raster {
         for x in 0..w {
             let x0 = x * r.w / w
             let x1 = std.num.max<u64>(x0 + 1u64, (x + 1u64) * r.w / w)
-            for c in 0..4u64 {
-                let sum = 0u64
-                for sy in y0..y1 {
-                    for sx in x0..x1 { sum = sum + r.rgba[(sy * r.w + sx) * 4u64 + c].to_u64() }
+            // Colours count by how solid each pixel is, so a clear edge does not darken its neighbour.
+            let sum = [0u64, 0u64, 0u64]
+            let solid = 0u64
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let p = (sy * r.w + sx) * 4u64
+                    let a = r.rgba[p + 3u64].to_u64()
+                    for c in 0..3u64 { sum[c] = sum[c] + r.rgba[p + c].to_u64() * a }
+                    solid += a
                 }
-                out[(y * w + x) * 4u64 + c] = (sum / ((y1 - y0) * (x1 - x0))).to_u8()
             }
+            if solid == 0u64 { continue }
+            let o = (y * w + x) * 4u64
+            for c in 0..3u64 { out[o + c] = (sum[c] / solid).to_u8() }
+            out[o + 3u64] = (solid / ((y1 - y0) * (x1 - x0))).to_u8()
         }
     }
     Raster { w, h, rgba: out }
+}
+
+/// Cuts `r` to the largest disc it holds, with a smooth edge.
+pub fn round_raster(r: Raster) -> Raster {
+    let radius = std.num.min<u64>(r.w, r.h).to_f32() / 2.0
+    let out = r.rgba.clone()
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let (dx, dy) = (x.to_f32() + 0.5 - r.w.to_f32() / 2.0, y.to_f32() + 0.5 - r.h.to_f32() / 2.0)
+            let cover = std.f32.clamp(radius - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
+            let at = (y * r.w + x) * 4u64 + 3u64
+            out[at] = (out[at].to_f32() * cover).to_u8()
+        }
+    }
+    Raster { w: r.w, h: r.h, rgba: out }
 }
 
 /// The centred part of `r` with the shape `w`:`h`, for thumbnails that fill their frame.

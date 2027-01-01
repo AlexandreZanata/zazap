@@ -1,7 +1,7 @@
 /// Detail panes of the sections beside the chats: status, channels, communities, calls, catalogue.
 namespace zazap_ui_app
 
-fn draw_panel(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+fn draw_panel(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     v.col("panel", ui.Box { w: fx(l.chat_w), h: .Fill, gap: 0.0, style: v.style(ui.Style { bg: .Some(col(zazap_ui.canvas(t))) }) }) { mut v =>
         let items = zazap_ui.section_items(s)
@@ -9,46 +9,46 @@ fn draw_panel(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout
         for x in items {
             if x.id == s.picked {
                 found = true
-                panel_head(mut v, s, l, x)
+                panel_head(mut v, d, s, l, x)
                 hairline(mut v, t, "head-line", zazap_ui.ColorRole.Divider)
                 match s.section {
-                    zazap_ui.Section.Status => status_view(mut v, s, l),
-                    zazap_ui.Section.Channels => channel_view(mut v, s, l),
-                    zazap_ui.Section.Communities => community_view(mut v, s, l),
+                    zazap_ui.Section.Status => status_view(mut v, d, s, l),
+                    zazap_ui.Section.Channels => channel_view(mut v, d, s, l),
+                    zazap_ui.Section.Communities => community_view(mut v, d, s, l),
                     zazap_ui.Section.Calls => call_view(mut v, s, l),
                     zazap_ui.Section.Business => product_view(mut v, s, l),
                     _ => {}
                 }
             }
         }
-        if !found { empty_state(mut v, t, "nothing", section_icon(s.section), "Nada selecionado", "Escolha um item da lista.") }
+        if !found { empty_state(mut v, t, "nothing", section_icon(s.section), say(s, "Nada selecionado"), say(s, "Escolha um item da lista.")) }
     }
     v.describe_pane_title(section_name(s, s.section))
 }
 
-priv fn panel_head(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, x: zazap_ui.ListItem) {
+priv fn panel_head(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, x: zazap_ui.ListItem) {
     let t = s.theme
     v.row("panel-head", ui.Box { w: .Fill, h: fx(l.header_h - 0.5), gap: 0.0, align: .Center, style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))) }), pad: insets(if l.narrow { 4.0 } else { 9.0 }, 0.0, 9.0, 0.0) }) { mut v =>
         if l.narrow {
-            icon_button(mut v, t, "back", Icon.ArrowLeft, say(s, zazap_ui.Str.Back), 30.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.BackToList))
+            icon_button(mut v, t, "back", Icon.ArrowLeft, say(s, "Voltar"), 30.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.BackToList))
             v.spacer("back-gap", fx(3.0), fx(1.0))
         }
-        avatar(mut v, "avatar", x.avatar, t, 33.0)
+        portrait(mut v, d, "avatar", x.photo, x.avatar, 33.0)
         v.spacer("gap", fx(10.5), fx(1.0))
         let room = l.chat_w - 70.0 - if s.section is zazap_ui.Section.Channels { 100.0 } else { 0.0 } - if l.narrow { 28.0 } else { 0.0 }
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            label(mut v, "title", fit_text(mut v, x.title, face(zazap_ui.FONT_CHAT_TITLE, ui.FACE_BOLD), room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_CHAT_TITLE, ui.FACE_BOLD)
+            user_label(mut v, d.glyphs, "title", x.title, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_CHAT_TITLE, ui.FACE_BOLD), room)
             v.describe_heading()
             let sub = match s.section {
-                zazap_ui.Section.Channels => zazap_ui.demo_channels()[x.id].followers.clone(),
+                zazap_ui.Section.Channels => zazap_ui.followers_label(zazap_ui.locale_of(s), zazap_ui.demo_channels()[x.id].followers),
                 zazap_ui.Section.Status => x.time.clone(),
                 _ => x.subtitle.clone(),
             }
-            label(mut v, "subtitle", fit_text(mut v, sub, face(zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR), room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR)
+            user_label(mut v, d.glyphs, "subtitle", sub, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_PREVIEW, ui.FACE_REGULAR), room)
         }
         if s.section is zazap_ui.Section.Channels {
             let on = s.followed.contains(x.id)
-            text_button(mut v, t, "follow", if on { Icon.Check } else { Icon.Plus }, if on { "Seguindo" } else { "Seguir" }, if on { Tone.Plain } else { Tone.Primary }, true, act(zazap_ui.AppEvent.ToggleFollow(x.id)))
+            text_button(mut v, t, "follow", if on { Icon.Check } else { Icon.Plus }, if on { say(s, "Seguindo") } else { say(s, "Seguir") }, if on { Tone.Plain } else { Tone.Primary }, true, act(zazap_ui.AppEvent.ToggleFollow(x.id)))
         }
     }
 }
@@ -75,7 +75,7 @@ priv fn note(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, text: str) {
     }
 }
 
-priv fn status_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn status_view(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     let all = zazap_ui.demo_statuses()
     let x = all[s.picked]
@@ -87,39 +87,40 @@ priv fn status_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Frame
         }
         v.decorative()
         v.row("status-row", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            status_step(mut v, t, "status-back", Icon.ChevronLeft, "Atualização anterior", s.status_page > 0u64, -1i64)
+            status_step(mut v, t, "status-back", Icon.ChevronLeft, say(s, "Atualização anterior"), s.status_page > 0u64, -1i64)
             v.col("status-page", ui.Box { w: .Fill, max_w: 340.0, h: .Fill, align: .Center, justify: .Center, pad: insets(20.0, 20.0, 20.0, 20.0), style: v.style(ui.Style { bg: .Some(col(zazap_ui.sent(t))), radius: 12.0 }) }) { mut v =>
-                let st = ui.Style { text_align: .Some(ui.TextAlign.Center), ..ink(t, zazap_ui.ColorRole.OnSent, lined(17.0, ui.FACE_MEDIUM, 24.0)) }
-                v.text("status-text", x.pages[s.status_page], v.style(st))
+                let look = RichLook { ink: hue(t, zazap_ui.ColorRole.OnSent), font: lined(17.0, ui.FACE_MEDIUM, 24.0), pitch: 24.0 }
+                user_paragraph(mut v, d.glyphs, "status-text", x.pages[s.status_page], look, std.num.min<f32>(300.0, l.chat_w - 152.0), true)
                 v.describe_live_polite()
             }
-            status_step(mut v, t, "status-next", Icon.ChevronRight, "Próxima atualização", s.status_page + 1u64 < x.pages.len(), 1i64)
+            status_step(mut v, t, "status-next", Icon.ChevronRight, say(s, "Próxima atualização"), s.status_page + 1u64 < x.pages.len(), 1i64)
         }
-        label(mut v, "status-count", "${s.status_page + 1u64} de ${x.pages.len()}", t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+        label(mut v, "status-count", say_with(s, "{0} de {1}", ["${s.status_page + 1u64}", "${x.pages.len()}"]), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
     }
-    let _ = l
 }
 
 priv fn status_step(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, name: str, enabled: bool, delta: i64) {
     if enabled { icon_button(mut v, t, key, kind, name, 32.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.StatusTurn(delta))) } else { v.spacer(key, fx(32.0), fx(32.0)) }
 }
 
-priv fn channel_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn channel_view(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     let all = zazap_ui.demo_channels()
     let x = all[s.picked]
-    column(mut v, l) { mut v, _w =>
-        paragraph(mut v, t, "about", x.about, zazap_ui.ColorRole.Muted, 10.0)
-        for i in 0..x.posts.len() { post_card(mut v, t, "post-${i}", x.posts[i]) }
-        note(mut v, t, "Canais são públicos: só quem administra publica, e quem segue não aparece para os outros.")
+    column(mut v, l) { mut v, w =>
+        user_paragraph(mut v, d.glyphs, "about", x.about, about_look(t), w, false)
+        for i in 0..x.posts.len() { post_card(mut v, d, t, "post-${i}", x.posts[i], w) }
+        note(mut v, t, say(s, "Canais são públicos: só quem administra publica, e quem segue não aparece para os outros."))
     }
 }
 
-priv fn post_card(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, p: zazap_ui.Post) {
+priv fn about_look(t: zazap_ui.ThemeId) -> RichLook { RichLook { ink: hue(t, zazap_ui.ColorRole.Muted), font: lined(10.0, ui.FACE_REGULAR, 14.0), pitch: 14.0 } }
+
+priv fn post_card(mut v: ui.View<Msg>, d: Demo, t: zazap_ui.ThemeId, key: str, p: zazap_ui.Post, w: f32) {
     let st = card(mut v, t)
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: insets(12.0, 10.0, 12.0, 8.0), style: st }) { mut v =>
-        paragraph(mut v, t, "text", p.text, zazap_ui.ColorRole.Text, 10.5)
-        v.row("foot", ui.Box { w: .Fill, h: fx(12.0), justify: .End }) { mut v => label(mut v, "time", p.time, t, zazap_ui.ColorRole.Muted, 8.0, ui.FACE_REGULAR) }
+        user_paragraph(mut v, d.glyphs, "text", p.text, RichLook { ink: hue(t, zazap_ui.ColorRole.Text), font: lined(10.5, ui.FACE_REGULAR, 14.7), pitch: 14.7 }, w - 24.0, false)
+        v.row("foot", ui.Box { w: .Fill, h: fx(12.0), justify: .End }) { mut v => label(mut v, "time", zazap_ui.tr_when(zazap_ui.locale_of(d.app), p.time), t, zazap_ui.ColorRole.Muted, 8.0, ui.FACE_REGULAR) }
     }
 }
 
@@ -128,47 +129,47 @@ priv fn heading(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, text: str) {
     v.describe_heading()
 }
 
-priv fn community_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn community_view(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     let all = zazap_ui.demo_communities()
     let x = all[s.picked]
     column(mut v, l) { mut v, w =>
-        paragraph(mut v, t, "about", x.about, zazap_ui.ColorRole.Muted, 10.0)
+        user_paragraph(mut v, d.glyphs, "about", x.about, about_look(t), w, false)
         v.row("notice-title", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             icon(mut v, "icon", Icon.Announcement, 18.0, hue(t, zazap_ui.ColorRole.Text))
-            heading(mut v, t, "text", "Avisos")
+            heading(mut v, t, "text", say(s, "Avisos"))
         }
-        post_card(mut v, t, "notice", x.notice)
-        heading(mut v, t, "groups-title", "Grupos")
+        post_card(mut v, d, t, "notice", x.notice, w)
+        heading(mut v, t, "groups-title", say(s, "Grupos"))
         v.col("groups", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            for g in x.groups { if zazap_ui.contact_index(s, g) is .Some(ci) { group_row(mut v, t, s.contacts[ci], w) } }
+            for g in x.groups { if zazap_ui.contact_index(s, g) is .Some(ci) { group_row(mut v, d, t, s.contacts[ci], w) } }
         }
     }
 }
 
-priv fn group_row(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, c: zazap_ui.Contact, w: f32) {
+priv fn group_row(mut v: ui.View<Msg>, d: Demo, t: zazap_ui.ThemeId, c: zazap_ui.Contact, w: f32) {
     let fill = col(hue(t, zazap_ui.ColorRole.Field))
     v.row("group-${c.id}", ui.Box { w: .Fill, h: fx(42.0), gap: 10.0, align: .Center, pad: insets(6.0, 0.0, 6.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) }) }) { mut v =>
-        avatar(mut v, "avatar", c.avatar, t, 32.0)
+        portrait(mut v, d, "avatar", zazap_ui.photo_name(c.id), c.avatar, 32.0)
         v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
-            label(mut v, "name", c.name, t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
-            label(mut v, "preview", fit_text(mut v, c.preview, face(8.5, ui.FACE_REGULAR), w - 70.0), t, zazap_ui.ColorRole.Muted, 8.5, ui.FACE_REGULAR)
+            user_label(mut v, d.glyphs, "name", c.name, user_look(t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM), w - 70.0)
+            user_label(mut v, d.glyphs, "preview", zazap_ui.preview_line(d.app, c), user_look(t, zazap_ui.ColorRole.Muted, 8.5, ui.FACE_REGULAR), w - 70.0)
         }
         icon(mut v, "go", Icon.ChevronRight, 16.0, hue(t, zazap_ui.ColorRole.Muted))
     }
-    as_button(mut v, "Abrir grupo ${c.name}", Msg.OpenChat(c.id))
+    as_button(mut v, say_with(d.app, "Abrir grupo {0}", [c.name.clone()]), Msg.OpenChat(c.id))
 }
 
 priv fn call_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     for x in s.calls {
         if x.id == s.picked {
-            let when = x.time.clone()
-            let result = zazap_ui.call_result_label(x)
+            let when = zazap_ui.tr_when(zazap_ui.locale_of(s), x.time)
+            let result = zazap_ui.call_result_label(zazap_ui.locale_of(s), x)
             let who = x.contact
             let missed = x.result is wacall.CallPhase.Missed
             let mark = if missed { Icon.CallMissed } else if x.outgoing { Icon.CallOutgoing } else { Icon.CallIncoming }
-            let way = if x.outgoing { "Chamada feita" } else { "Chamada recebida" }
+            let way = if x.outgoing { say(s, "Chamada feita") } else { say(s, "Chamada recebida") }
             column(mut v, l) { mut v, _w =>
                 let st = card(mut v, t)
                 v.row("log", ui.Box { w: .Fill, h: fx(48.0), gap: 11.0, align: .Center, pad: insets(12.0, 0.0, 12.0, 0.0), style: st }) { mut v =>
@@ -179,11 +180,11 @@ priv fn call_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLa
                     }
                 }
                 v.row("again", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                    text_button(mut v, t, "voice", Icon.Phone, "Ligar", Tone.Primary, true, act(zazap_ui.AppEvent.StartCall(who, wacall.CallKind.Voice)))
-                    text_button(mut v, t, "video", Icon.Video, "Vídeo", Tone.Plain, true, act(zazap_ui.AppEvent.StartCall(who, wacall.CallKind.Video)))
+                    text_button(mut v, t, "voice", Icon.Phone, say(s, "Ligar"), Tone.Primary, true, act(zazap_ui.AppEvent.StartCall(who, wacall.CallKind.Voice)))
+                    text_button(mut v, t, "video", Icon.Video, say(s, "Vídeo"), Tone.Plain, true, act(zazap_ui.AppEvent.StartCall(who, wacall.CallKind.Video)))
                 }
-                note(mut v, t, "O histórico é local. Chamadas reais dependem do módulo WebRTC, ainda pendente.")
-                text_button(mut v, t, "incoming", Icon.CallIncoming, "Simular chamada recebida", Tone.Plain, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.ReceiveIncoming)))
+                note(mut v, t, say(s, "O histórico é local. Chamadas reais dependem do módulo WebRTC, ainda pendente."))
+                text_button(mut v, t, "incoming", Icon.CallIncoming, say(s, "Simular chamada recebida"), Tone.Plain, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.ReceiveIncoming)))
             }
         }
     }
@@ -202,19 +203,19 @@ priv fn product_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fram
                 label(mut v, "price", zazap_ui.price_label(x.price_minor), t, zazap_ui.ColorRole.Text, 16.0, ui.FACE_BOLD)
                 v.row("state", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
                     icon(mut v, "icon", if available { Icon.Check } else { Icon.Tag }, 15.0, hue(t, zazap_ui.ColorRole.Muted))
-                    label(mut v, "text", zazap_ui.product_status(x), t, zazap_ui.ColorRole.Muted, 9.5, ui.FACE_REGULAR)
+                    label(mut v, "text", say(s, zazap_ui.product_status(x)), t, zazap_ui.ColorRole.Muted, 9.5, ui.FACE_REGULAR)
                 }
             }
             paragraph(mut v, t, "about", x.about, zazap_ui.ColorRole.Text, 10.5)
             v.spacer("gap", fx(0.0), fx(4.0))
-            text_button(mut v, t, "add", Icon.Bag, "Adicionar ao pedido", Tone.Primary, available && open, act(zazap_ui.AppEvent.AddProduct(x.id)))
+            text_button(mut v, t, "add", Icon.Bag, say(s, "Adicionar ao pedido"), Tone.Primary, available && open, act(zazap_ui.AppEvent.AddProduct(x.id)))
         }
-        heading(mut v, t, "order-title", "Pedido")
+        heading(mut v, t, "order-title", say(s, "Pedido"))
         let order = card(mut v, t)
         v.col("order", ui.Box { w: .Fill, h: .Hug, gap: 7.0, pad: insets(14.0, 11.0, 14.0, 12.0), style: order }) { mut v =>
             v.row("order-state", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
                 icon(mut v, "icon", Icon.Receipt, 18.0, hue(t, zazap_ui.ColorRole.Text))
-                label(mut v, "text", zazap_ui.order_status(s.order), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
+                label(mut v, "text", say(s, zazap_ui.order_status(s.order)), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
                 v.describe_live_polite()
             }
             for c in s.cart {
@@ -226,13 +227,13 @@ priv fn product_view(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fram
             if !s.cart.is_empty() {
                 hairline(mut v, t, "sum-line", zazap_ui.ColorRole.Divider)
                 v.row("total", ui.Box { w: .Fill, h: fx(18.0), align: .Center, justify: .SpaceBetween }) { mut v =>
-                    label(mut v, "name", "Total", t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_SEMIBOLD)
+                    label(mut v, "name", say(s, "Total"), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_SEMIBOLD)
                     label(mut v, "sum", zazap_ui.price_label(zazap_ui.cart_total(s)), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_SEMIBOLD)
                 }
             }
             v.row("order-actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v => order_actions(mut v, s) }
         }
-        note(mut v, t, "O pedido fica só nesta demonstração. O Zazap não processa pagamentos.")
+        note(mut v, t, say(s, "O pedido fica só nesta demonstração. O Zazap não processa pagamentos."))
     }
 }
 
@@ -240,15 +241,15 @@ priv fn order_actions(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
     let t = s.theme
     match s.order {
         wabiz.OrderPhase.Cart => {
-            text_button(mut v, t, "place", Icon.Send, "Enviar pedido", Tone.Primary, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.PlaceOrder)))
-            text_button(mut v, t, "empty", Icon.Trash, "Esvaziar", Tone.Danger, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Reset)))
+            text_button(mut v, t, "place", Icon.Send, say(s, "Enviar pedido"), Tone.Primary, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.PlaceOrder)))
+            text_button(mut v, t, "empty", Icon.Trash, say(s, "Esvaziar"), Tone.Danger, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Reset)))
         }
         wabiz.OrderPhase.Placed => {
-            text_button(mut v, t, "confirm", Icon.None, "Simular confirmação", Tone.Plain, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Confirm)))
-            text_button(mut v, t, "cancel", Icon.None, "Cancelar pedido", Tone.Danger, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Cancel)))
+            text_button(mut v, t, "confirm", Icon.None, say(s, "Simular confirmação"), Tone.Plain, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Confirm)))
+            text_button(mut v, t, "cancel", Icon.None, say(s, "Cancelar pedido"), Tone.Danger, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Cancel)))
         }
-        wabiz.OrderPhase.Confirmed => text_button(mut v, t, "done", Icon.None, "Simular conclusão", Tone.Plain, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Complete))),
-        wabiz.OrderPhase.Completed | wabiz.OrderPhase.Cancelled => text_button(mut v, t, "new", Icon.Plus, "Novo pedido", Tone.Plain, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Reset))),
-        wabiz.OrderPhase.Empty => label(mut v, "hint", "Adicione um item disponível para começar.", t, zazap_ui.ColorRole.Muted, 9.5, ui.FACE_REGULAR),
+        wabiz.OrderPhase.Confirmed => text_button(mut v, t, "done", Icon.None, say(s, "Simular conclusão"), Tone.Plain, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Complete))),
+        wabiz.OrderPhase.Completed | wabiz.OrderPhase.Cancelled => text_button(mut v, t, "new", Icon.Plus, say(s, "Novo pedido"), Tone.Plain, true, act(zazap_ui.AppEvent.Order(wabiz.OrderEvent.Reset))),
+        wabiz.OrderPhase.Empty => label(mut v, "hint", say(s, "Adicione um item disponível para começar."), t, zazap_ui.ColorRole.Muted, 9.5, ui.FACE_REGULAR),
     }
 }

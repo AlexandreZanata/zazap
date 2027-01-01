@@ -6,5 +6,6 @@ Package {
     caps: []
     deps: [
         Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+        Dep { name: "waproto", source: .Path { path: "../waproto" } }
     ]
 }

@@ -2,7 +2,7 @@
 
 **Zazap** is an open-source WhatsApp Web (Multi-Device) client written in [Blood](https://blood-lang.org) — built as a fast, measurable proving ground for the language and for [`blood-mcp`](https://github.com/AlexandreZanata/blood-mcp).
 
-> Status: **Follow-up phases F1–F5 complete (contacts/blocklist, chat management/search, encrypted secret vault, crash log/update manifest/bug report, CLI settings/profiles); beta 0.1 (`0.1.013-12-31-2026`); live-account validation (#9) remains pending**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
+> Status: **Follow-up phases F1–F5 complete (contacts/blocklist, chat management/search, encrypted secret vault, crash log/update manifest/bug report, CLI settings/profiles); beta 0.1 (`0.1.013-12-31-2026`); real linking by QR code, desktop services, voice messages, screen lock and proxies implemented on Linux; validation with a real account (#9) and the external audit remain pending**. Sticky-0.1 policy: [`docs/VERSIONING.md`](docs/VERSIONING.md); release notes: [`docs/BETA.md`](docs/BETA.md).
 > Resource accounting started at **M1** (see [metrics/README.md](metrics/README.md)).
 
 - Architecture (incl. Rust-grade practices & fast deployment): [ARCHITECTURE.md](ARCHITECTURE.md)
@@ -17,6 +17,7 @@
 - Delivery queue / beta exit criteria: [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md)
 - Dependabol (Blood official resource watcher): [docs/DEPENDABOL.md](docs/DEPENDABOL.md)
 - Zazap UI design references, tokens and captures: [docs/design/zazap/README.md](docs/design/zazap/README.md)
+- For an independent auditor: [docs/EXTERNAL_AUDIT.md](docs/EXTERNAL_AUDIT.md) · Decisions waiting for the owner: [docs/OWNER_REVIEW.md](docs/OWNER_REVIEW.md)
 - License: [MIT](LICENSE)
 
 ## Why
@@ -38,6 +39,10 @@ apps/zazap          CLI (login, status, send, watch, logout)
   └─ pkg/wasignal     Signal sessions, Double Ratchet, sender keys
   └─ pkg/wamedia      media validation, AES-CBC/HMAC media keys, progressive chunks, descriptors
   └─ pkg/wacall       call lifecycle/permissions contracts, SDP profile, call SRTP keys
+  └─ pkg/wartc        call transport, offline: RTP, SRTP, STUN, jitter buffer
+  └─ pkg/waaudio      voice messages: Opus and Ogg, speed, recorder
+  └─ pkg/waqr         QR codes for the terminal
+  └─ pkg/platform     Linux desktop services over local sockets
   └─ pkg/wabiz        business validation, commerce contracts, order arithmetic
   └─ pkg/wadesk       desktop settings/prefs, lock/notification contracts, i18n, proxy, deep links
   └─ pkg/wacrypto     pure-Blood crypto gaps (XEdDSA, AES-CBC + HMAC-SHA256)
@@ -69,15 +74,16 @@ The full feature catalog (WhatsApp Web + WhatSie desktop shell) is tracked in [d
 
 ## Native UI library and demo (implemented, local demo)
 
-`pkg/zazap_ui` is a pure (`caps: []`) presentation/state library; `apps/zazap-ui` is its native window adapter over Blood's first-party `pkg/ui` (`ui`, `ui.app`, `ui.tokens`). It does not touch protocol, authentication or network code, and all content is deterministic local demo data.
+`pkg/zazap_ui` is a pure (`caps: []`) presentation/state library; `apps/zazap-ui` is its native window adapter over Blood's first-party `pkg/ui` (`ui`, `ui.app`, `ui.tokens`). It does not touch protocol, authentication or internet code, and all content is deterministic local demo data. The only sockets it opens are local: the desktop's buses and the sound server.
 
 - Four themes by color role: `classic-dark` (default), `classic-light`, `minimal-light`, `minimal-dark`; switch in **Configurações → Aparência** (persisted via filesystem; `--ephemeral` disables persistence for captures/tests).
 - Reference fidelity: 793×496 logical pt at 2× = 1586×992 px; rail 40, sidebar 206, header 44 pt, contact rows 42 pt, avatars 32 pt, composer 35 pt with 10/12 pt insets. Minimal themes are neutral except person avatars, sender name in bubbles and code syntax/TS badge; no wallpaper is allocated.
 - Behavior: Ctrl+K search, filters Todas/Não lidas/Favoritas/Grupos, conversation switching, Up/Down keyboard selection while searching, per-conversation drafts, code-block insertion button, copy of exact code without metadata (label “Copiado” only after clipboard success, “Falha ao copiar” on failure), Enter local send, Shift+Enter newline, Esc closes active layer, narrow window list/chat adaptation, wheel-scrolled virtualized history, long code horizontal wheel scroll, no-results state.
 - Deterministic demo “Abastevo Dev” with 9 contacts, 5 messages/timestamps and the exact `autonomia` TypeScript block; see `pkg/zazap_ui/data.blood`.
 - Screens: linking (QR, phone code, expired, failed), media and file messages with transfer states, **document preview** (PDF, PNG, JPEG and text, with pages, zoom and save a copy), calls and call history, status, channels, communities, archived, starred, business catalogue and order, and six settings pages (appearance and follow-system, language and zoom, notifications, privacy, network, devices). All of it is local demonstration data.
+- Desktop on Linux: screen readers, notifications that open the conversation, tray, unread counter, system file dialogs, links, lock with a passcode (also when the computer locks or sleeps), voice messages with 1x, 1.5x and 2x, recording, colour emoji and right-to-left text. Dragging a file into the window is not offered by the toolkit; paste a copied file instead.
 - Icons: 94 SVG sources in [`docs/design/zazap/icons/`](docs/design/zazap/icons/README.md), compiled to native canvas paths by `scripts/gen_zazap_icons.py`; nothing is parsed at run time.
-- Visual audit, before/after measurements and open differences: [docs/design/zazap/AUDIT.md](docs/design/zazap/AUDIT.md). Two limits to know: real screen readers do not work on Linux yet, because `pkg/ui` 0.0.28 does not publish the accessibility tree, and settings, calls, business, menus and error texts are in Portuguese only.
+- Visual audit, before/after measurements and open differences: [docs/design/zazap/AUDIT.md](docs/design/zazap/AUDIT.md). Screen readers work on Linux (checked with Orca), and every screen exists in 7 languages.
 - Design references preserved byte-for-byte under `docs/design/zazap/references/`; app-produced captures under `docs/design/zazap/captures/` (never used as assets).
 
 ### Commands
@@ -99,6 +105,16 @@ python3 bench/compare_zazap_ui.py   # needs Pillow and NumPy; developer tool onl
 # Synthetic 10k-chat / 100k-message benchmark (3 runs, 30 s idle, raw JSON in bench/results/)
 python3 bench/zazap_ui_bench.py --binary /tmp/opencode/zazap-ui-demo --out bench/results/zazap_ui_linux.json --runs 3 --duration 30 --probes 3
 
+# Real desktop checks, each in a private session: nothing appears or sounds on the desktop in use
+scripts/check_desktop.sh /tmp/opencode/zazap-ui-demo
+scripts/check_sound.sh /tmp/opencode/zazap-ui-demo
+scripts/private_session.sh /tmp/opencode/zazap-ui-demo --ephemeral -- /usr/bin/python3 scripts/check_screen_reader.py
+scripts/private_session.sh /tmp/opencode/zazap-ui-demo --ephemeral -- /usr/bin/python3 scripts/check_orca.py
+
+# Linking and proxies against local servers; no contact with WhatsApp
+python3 scripts/check_link.py
+python3 scripts/check_proxy.py
+
 # Deterministic checks
 blood check && blood test && blood lint
 ```
@@ -118,14 +134,17 @@ blood check && blood test && blood lint
 | UX-05 | Four themes, follow-system (COSMIC, GTK and KDE files, checked every 5 s) and persistence — implemented | Toolkit has no theme-change signal on Linux |
 | UX-06 | Responsive wide/narrow, interface zoom 50–200% with redrawn text, 100/125/150% scale validation, HiDPI 2× render — implemented | Windows not tested |
 | UX-10 | Document and image preview with pages, zoom and save a copy — implemented for cached files | Live downloads pending #9 |
-| UX-13 | Keyboard navigation, focus, names and contrast audited in 50 states per theme — implemented | Real screen readers on Linux wait for `pkg/ui` to publish the tree |
-| UX-14 | Main window in 7 languages — implemented subset | Secondary screens in Portuguese only; no joined Arabic letters |
+| UX-13 | Keyboard navigation, focus, names and contrast audited in 50 states per theme; screen readers on Linux, checked with Orca — implemented | Windows not tested |
+| UX-14 | Every screen in 7 languages, right-to-left text with joined letters — implemented | Translations not reviewed by native speakers |
+| UX-02/03/04 | Notifications, tray and unread counter — implemented on Linux | Live messages pending #9 |
+| MEDIA-06/07 | Voice messages: record, play, speed — implemented on Linux | Sending to a real contact pending #9 |
+| AUTH-12 | Screen lock with a passcode — implemented on Linux | Protects the screen; the database is not encrypted |
 
 ### Tests and contracts
 
-- Workspace tests: **187/187** (43 pure UI + 33 native adapter + 111 protocol/CLI), 0 lint findings.
+- Workspace tests: **349/349** (87 pure UI + 49 native adapter + 213 others), 0 lint findings. Per package: [docs/CONTRACTS.md](docs/CONTRACTS.md) section 20.
 - UI contract: [docs/CONTRACTS.md](docs/CONTRACTS.md) §5 (shell 36 pairs, document preview 42 pairs and linking 63 pairs, each against an independent oracle; theme contrast/neutrality; syntax cache; virtual index; data; copy/persistence; responsive scales).
-- Visual validation: 54 captures in `docs/design/zazap/captures/` (four at reference size, 11 responsive, 39 screens), measured against the references; long text, no results, copy failure and theme change while typing covered by adapter tests.
+- Visual validation: 64 captures in `docs/design/zazap/captures/` (four at reference size, 11 responsive, 49 screens), measured against the references; long text, no results, copy failure and theme change while typing covered by adapter tests.
 - Benchmark details/targets vs results: [docs/BENCHMARK.md](docs/BENCHMARK.md) §7 and raw JSON [`bench/results/zazap_ui_linux.json`](bench/results/zazap_ui_linux.json). Headless synthetic core costs are separated from the real-window renderer (`wgpu-native`) cost.
 
 ## Linux and Windows (Linux validates first)
@@ -154,7 +173,7 @@ blood test
 blood lint
 ```
 
-Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/wasignal`, `pkg/wastore`, `pkg/watransport`, `pkg/wamedia`, `pkg/wacall`, `pkg/wabiz`, `pkg/wadesk`, `pkg/zazap_ui`. CLI: `blood build --release zazap.main -o ./zazap`; `./zazap version`, `./zazap login --mock`, `./zazap status`, `./zazap send --to JID --text TEXT`, `./zazap watch --wire-file PATH`, `./zazap bench-group --dir PATH`, `./zazap bench-media --dir PATH`, `./zazap bench-social --dir PATH`, `./zazap bench-call --dir PATH`, `./zazap bench-business --dir PATH`, `./zazap diagnose`, `./zazap report-bug [--crash-log PATH]`, `./zazap update-check --manifest PATH`, `./zazap settings --file PATH [--set KEY=VALUE]`, `./zazap --profile NAME ...`, `./zazap logout`. UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Workspace layout: `workspace.blood` members `apps/zazap`, `apps/zazap-ui`, `pkg/wabinary`, `pkg/waproto`, `pkg/waclient`, `pkg/wacrypto`, `pkg/wanoise`, `pkg/wasignal`, `pkg/wastore`, `pkg/watransport`, `pkg/wamedia`, `pkg/wacall`, `pkg/wabiz`, `pkg/wadesk`, `pkg/wasecure`, `pkg/waaudio`, `pkg/waqr`, `pkg/wartc`, `pkg/platform`, `pkg/zazap_ui`. CLI: `blood build --release zazap.main -o ./zazap`; `./zazap version`, `./zazap login --mock`, `./zazap status`, `./zazap send --to JID --text TEXT`, `./zazap watch --wire-file PATH`, `./zazap bench-group --dir PATH`, `./zazap bench-media --dir PATH`, `./zazap bench-social --dir PATH`, `./zazap bench-call --dir PATH`, `./zazap bench-business --dir PATH`, `./zazap diagnose`, `./zazap report-bug [--crash-log PATH]`, `./zazap update-check --manifest PATH`, `./zazap settings --file PATH [--set KEY=VALUE]`, `./zazap --profile NAME ...`, `./zazap logout`. UI demo build: see the UI section above. WABinary token tables and WAProto field numbers/schema subset derive from MIT-licensed protococktail/Baileys data; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Validation with `blood-mcp`
 

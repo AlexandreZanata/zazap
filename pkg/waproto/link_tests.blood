@@ -1,0 +1,87 @@
+/// Connection messages against bytes made by another protobuf library.
+namespace waproto
+
+priv fn run_of(start: u64, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push_byte(((start + i) & 255u64).to_u8()) }
+    out
+}
+
+priv fn hex_of(bytes: [u8]) -> str { std.enc.hex_str(bytes) }
+
+priv fn vector_bytes(name: str) -> Vec<u8> {
+    let text = link_vector(name)
+    let out: Vec<u8> = []
+    let digit = "0123456789abcdef"
+    for i in 0..text.len() / 2u64 {
+        let pair = [0u64, 0u64]
+        for k in 0..2u64 { for d in 0..16u64 { if digit.byte(d) == text.byte(i * 2u64 + k) { pair[k] = d } } }
+        out.push_byte((pair[0] * 16u64 + pair[1]).to_u8())
+    }
+    out
+}
+
+priv const SHOWN: WebVersion = WebVersion { primary: 2u32, secondary: 3000u32, tertiary: 1_060_740_457u32 }
+
+test "the handshake messages have the bytes another library writes, and read back" {
+    assert hex_of(encode_client_hello(run_of(1u64, 32u64))?) == link_vector("client_hello")
+    assert decode_client_hello(vector_bytes("client_hello"))? == run_of(1u64, 32u64)
+    let hello = ServerHello { ephemeral: run_of(2u64, 32u64), sealed_static: run_of(3u64, 48u64), sealed_payload: run_of(4u64, 200u64) }
+    assert hex_of(encode_server_hello(hello)?) == link_vector("server_hello") && decode_server_hello(vector_bytes("server_hello"))? == hello
+    let finish = ClientFinish { sealed_static: run_of(5u64, 48u64), sealed_payload: run_of(6u64, 300u64) }
+    assert hex_of(encode_client_finish(finish)?) == link_vector("client_finish") && decode_client_finish(vector_bytes("client_finish"))? == finish
+}
+
+test "certificates read back, and fields this client does not use are skipped" {
+    let chain = CertChain { leaf: NoiseCertificate { details: run_of(7u64, 40u64), signature: run_of(8u64, 64u64) }, intermediate: NoiseCertificate { details: run_of(9u64, 41u64), signature: run_of(10u64, 64u64) } }
+    assert hex_of(encode_cert_chain(chain)?) == link_vector("cert_chain") && decode_cert_chain(vector_bytes("cert_chain"))? == chain
+    let d = decode_cert_details(vector_bytes("cert_details"))?
+    assert d == CertDetails { serial: .Some(300u32), issuer: .Some(0u32), key: run_of(11u64, 32u64) }
+    // A certificate without serial numbers is told apart from serial number zero.
+    assert decode_cert_details([])? == CertDetails { serial: .None, issuer: .None, key: [] }
+}
+
+test "registration and login introduce the client as another library would write it" {
+    let props = encode_device_props("Zazap", WebVersion { primary: 0u32, secondary: 1u32, tertiary: 0u32 })?
+    assert hex_of(props) == link_vector("device_props")
+    let keys = DeviceKeys { registration_id: 0x1234u32, identity: run_of(12u64, 32u64), signed_id: 7u32, signed_key: run_of(13u64, 32u64), signature: run_of(14u64, 64u64) }
+    let register = Introduction { account: .None, passive: false, version: .Some(SHOWN), keys: .Some(move keys), build_hash: run_of(15u64, 16u64), device_props: props.clone() }
+    assert hex_of(encode_introduction(register)?) == link_vector("registration") && decode_introduction(vector_bytes("registration"))? == register
+    let login = Introduction { account: .Some((5_511_912_345_678u64, 12u32)), passive: true, version: .Some(SHOWN), keys: .None, build_hash: [], device_props: [] }
+    assert hex_of(encode_introduction(login)?) == link_vector("login") && decode_introduction(vector_bytes("login"))? == login
+}
+
+test "the phone's proof has the bytes another library writes, and reads back" {
+    let sealed = SealedIdentity { details: run_of(16u64, 180u64), hmac: run_of(17u64, 32u64), account_type: 0u32 }
+    assert hex_of(encode_sealed_identity(sealed)?) == link_vector("sealed_identity") && decode_sealed_identity(vector_bytes("sealed_identity"))? == sealed
+    assert decode_sealed_identity(vector_bytes("hosted_identity"))?.account_type == 1u32
+    let signed = SignedIdentity { details: run_of(18u64, 20u64), account_key: run_of(19u64, 32u64), account_signature: run_of(20u64, 64u64), device_signature: run_of(21u64, 64u64) }
+    assert hex_of(encode_signed_identity(signed)?) == link_vector("signed_identity") && decode_signed_identity(vector_bytes("signed_identity"))? == signed
+    let device = DeviceIdentity { raw_id: 123_456_789u32, timestamp: 1_798_761_600u64, key_index: 3u32, account_type: 0u32, device_type: 0u32 }
+    assert hex_of(encode_device_identity(device)?) == link_vector("device_identity") && decode_device_identity(vector_bytes("device_identity"))? == device
+}
+
+
+test "cut, mistyped and missing parts are refused, never guessed" {
+    for name in ["client_hello", "server_hello", "client_finish", "cert_chain", "registration", "login", "sealed_identity", "signed_identity", "device_identity"] {
+        let whole = vector_bytes(name)
+        // Every shorter prefix either ends between two fields or is refused; none may trap.
+        for n in 0..whole.len() {
+            let part = whole[0u64..n]
+            let _ = try decode_server_hello(part)
+            let _ = try decode_cert_chain(part)
+            let _ = try decode_introduction(part)
+            let _ = try decode_sealed_identity(part)
+            let _ = try decode_signed_identity(part)
+            let _ = try decode_device_identity(part)
+        }
+    }
+    assert (try decode_server_hello(vector_bytes("client_hello"))) is .Err(_)
+    assert (try decode_client_finish(vector_bytes("server_hello"))) is .Err(_)
+    assert (try decode_client_hello([])) is .Err(_)
+    // Field 1 as a number where bytes are expected, and the opposite.
+    assert (try decode_signed_identity([0x08u8, 0x01u8])) is .Err(_)
+    assert (try decode_device_identity([0x0Au8, 0x01u8, 0x01u8])) is .Err(_)
+    // A serial number above 32 bits.
+    assert (try decode_cert_details([0x08u8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x7Fu8])) is .Err(_)
+}

@@ -1,0 +1,10 @@
+/// Desktop services behind one contract. On Linux it speaks D-Bus (screen readers,
+/// notifications, file dialogs, tray, theme and lock signals) and the PulseAudio protocol over
+/// local sockets, in pure Blood: no FFI and no extra library. It never opens a network address.
+Package {
+    name: "platform"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Net]
+    test_caps: [.Env, .Fs, .Net]
+    deps: []
+}

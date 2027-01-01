@@ -6,6 +6,9 @@ Package {
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: [.Env, .Process]
     deps: [
+        // Already used by watransport; named here because the live link says which network powers it needs.
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "wabinary", source: .Path { path: "../wabinary" } }
         Dep { name: "waproto", source: .Path { path: "../waproto" } }
         Dep { name: "wamedia", source: .Path { path: "../wamedia" } }

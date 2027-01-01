@@ -207,7 +207,7 @@ pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
             ColorRole.Focus => 0x006A38u32,
             ColorRole.CodeBadge => 0x0967CBu32,
             ColorRole.OnCodeBadge => 0xFFFFFFu32,
-            ColorRole.Nav => 0x04A860u32,
+            ColorRole.Nav => 0x04AA65u32,
             ColorRole.OnNav => 0xFFFFFFu32,
             ColorRole.Hairline => 0xE5EAE9u32,
             ColorRole.Danger => 0xB3261Eu32,

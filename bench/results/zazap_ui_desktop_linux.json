@@ -1,0 +1,874 @@
+{
+ "what": "previous version (537a571) and this one, run alternately on the same private X server",
+ "note": "The machine was running other programs (1-minute load is in every sample), so compare the two columns with each other, not with zazap_ui_linux.json. wall clock in first_frame_ms and *_ms; cpu_ms is processor time of the whole run.",
+ "binaries": {
+  "before_bytes": 2803432,
+  "after_bytes": 3876584
+ },
+ "startup": {
+  "before": [
+   {
+    "first_frame_ms": 5156.12,
+    "rss_mib": 266.921875,
+    "cpu_ms": 1560.242,
+    "load_1m": 25.25146484375
+   },
+   {
+    "first_frame_ms": 1965.357,
+    "rss_mib": 222.2734375,
+    "cpu_ms": 468.88600000000037,
+    "load_1m": 37.67578125
+   },
+   {
+    "first_frame_ms": 2148.271,
+    "rss_mib": 222.3671875,
+    "cpu_ms": 546.691,
+    "load_1m": 37.67578125
+   },
+   {
+    "first_frame_ms": 2042.297,
+    "rss_mib": 222.03125,
+    "cpu_ms": 600.4250000000004,
+    "load_1m": 43.2578125
+   },
+   {
+    "first_frame_ms": 1882.412,
+    "rss_mib": 222.29296875,
+    "cpu_ms": 715.3789999999996,
+    "load_1m": 48.2021484375
+   },
+   {
+    "first_frame_ms": 2353.571,
+    "rss_mib": 222.17578125,
+    "cpu_ms": 658.2280000000012,
+    "load_1m": 58.65478515625
+   },
+   {
+    "first_frame_ms": 861.503,
+    "rss_mib": 222.4609375,
+    "cpu_ms": 429.43200000000024,
+    "load_1m": 58.65478515625
+   },
+   {
+    "first_frame_ms": 343.163,
+    "rss_mib": 222.21875,
+    "cpu_ms": 392.5739999999997,
+    "load_1m": 58.65478515625
+   },
+   {
+    "first_frame_ms": 396.247,
+    "rss_mib": 222.0859375,
+    "cpu_ms": 421.3199999999997,
+    "load_1m": 58.65478515625
+   },
+   {
+    "first_frame_ms": 420.199,
+    "rss_mib": 222.5078125,
+    "cpu_ms": 426.0110000000008,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 392.959,
+    "rss_mib": 222.22265625,
+    "cpu_ms": 421.27600000000064,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 440.009,
+    "rss_mib": 222.26171875,
+    "cpu_ms": 416.7249999999978,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 415.464,
+    "rss_mib": 222.3984375,
+    "cpu_ms": 417.8040000000003,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 431.332,
+    "rss_mib": 222.58203125,
+    "cpu_ms": 449.4329999999991,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 426.245,
+    "rss_mib": 222.3671875,
+    "cpu_ms": 433.7540000000004,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 485.488,
+    "rss_mib": 222.19921875,
+    "cpu_ms": 457.1289999999983,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 400.682,
+    "rss_mib": 222.3671875,
+    "cpu_ms": 428.9720000000017,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 446.262,
+    "rss_mib": 222.27734375,
+    "cpu_ms": 486.772000000002,
+    "load_1m": 53.08154296875
+   },
+   {
+    "first_frame_ms": 526.278,
+    "rss_mib": 222.3515625,
+    "cpu_ms": 596.5039999999995,
+    "load_1m": 53.08154296875
+   },
+   {
+    "first_frame_ms": 685.896,
+    "rss_mib": 222.69140625,
+    "cpu_ms": 763.0889999999972,
+    "load_1m": 53.08154296875
+   },
+   {
+    "first_frame_ms": 566.625,
+    "rss_mib": 222.38671875,
+    "cpu_ms": 587.411000000003,
+    "load_1m": 53.08154296875
+   }
+  ],
+  "after": [
+   {
+    "first_frame_ms": 2596.174,
+    "rss_mib": 269.2734375,
+    "cpu_ms": 886.544,
+    "load_1m": 32.5986328125
+   },
+   {
+    "first_frame_ms": 1652.53,
+    "rss_mib": 225.01171875,
+    "cpu_ms": 503.46699999999964,
+    "load_1m": 32.5986328125
+   },
+   {
+    "first_frame_ms": 1782.036,
+    "rss_mib": 224.91015625,
+    "cpu_ms": 591.8039999999997,
+    "load_1m": 39.6240234375
+   },
+   {
+    "first_frame_ms": 1582.683,
+    "rss_mib": 224.90234375,
+    "cpu_ms": 511.3599999999998,
+    "load_1m": 39.6240234375
+   },
+   {
+    "first_frame_ms": 3666.917,
+    "rss_mib": 225.22265625,
+    "cpu_ms": 788.4430000000009,
+    "load_1m": 48.2021484375
+   },
+   {
+    "first_frame_ms": 3359.301,
+    "rss_mib": 224.76171875,
+    "cpu_ms": 822.0099999999989,
+    "load_1m": 56.27392578125
+   },
+   {
+    "first_frame_ms": 388.547,
+    "rss_mib": 224.56640625,
+    "cpu_ms": 422.48900000000054,
+    "load_1m": 58.65478515625
+   },
+   {
+    "first_frame_ms": 375.234,
+    "rss_mib": 224.69921875,
+    "cpu_ms": 404.6399999999988,
+    "load_1m": 58.65478515625
+   },
+   {
+    "first_frame_ms": 340.589,
+    "rss_mib": 224.86328125,
+    "cpu_ms": 395.8800000000018,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 372.829,
+    "rss_mib": 224.9453125,
+    "cpu_ms": 433.4469999999975,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 421.723,
+    "rss_mib": 224.82421875,
+    "cpu_ms": 431.5899999999999,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 375.114,
+    "rss_mib": 224.5625,
+    "cpu_ms": 409.84700000000095,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 409.921,
+    "rss_mib": 224.68359375,
+    "cpu_ms": 474.39400000000023,
+    "load_1m": 55.79931640625
+   },
+   {
+    "first_frame_ms": 373.015,
+    "rss_mib": 224.94140625,
+    "cpu_ms": 409.4650000000008,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 413.31,
+    "rss_mib": 224.95703125,
+    "cpu_ms": 460.82099999999923,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 475.787,
+    "rss_mib": 224.54296875,
+    "cpu_ms": 465.8370000000005,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 424.589,
+    "rss_mib": 224.9609375,
+    "cpu_ms": 443.1650000000005,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 478.946,
+    "rss_mib": 225.15234375,
+    "cpu_ms": 495.32299999999907,
+    "load_1m": 56.1357421875
+   },
+   {
+    "first_frame_ms": 591.537,
+    "rss_mib": 224.890625,
+    "cpu_ms": 609.3149999999987,
+    "load_1m": 53.08154296875
+   },
+   {
+    "first_frame_ms": 524.967,
+    "rss_mib": 224.9609375,
+    "cpu_ms": 571.6610000000024,
+    "load_1m": 53.08154296875
+   },
+   {
+    "first_frame_ms": 577.451,
+    "rss_mib": 224.875,
+    "cpu_ms": 631.102999999996,
+    "load_1m": 53.08154296875
+   }
+  ]
+ },
+ "synthetic": {
+  "before": [
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 122.827,
+    "first_frame_ms": 6.865,
+    "frame_count": 120,
+    "frame_p50_ms": 2.797,
+    "frame_p95_ms": 3.43,
+    "frame_p99_ms": 3.732,
+    "frame_max_ms": 4.397,
+    "scroll_apply_p95_ms": 0.002,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 36.156,
+    "search_frame_ms": 36.889,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 68.0859375,
+    "rss_before_churn_mib": 71.4453125,
+    "rss_after_churn_mid_mib": 74.16796875,
+    "rss_after_churn_mib": 74.16796875,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 27.286,
+    "idle_rss_mib": 47.3828125,
+    "peak_rss_mib": 73.88671875,
+    "cpu_ms": 1349.429,
+    "load_1m": 50.35205078125
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 137.925,
+    "first_frame_ms": 5.931,
+    "frame_count": 120,
+    "frame_p50_ms": 2.518,
+    "frame_p95_ms": 2.662,
+    "frame_p99_ms": 2.718,
+    "frame_max_ms": 2.76,
+    "scroll_apply_p95_ms": 0.0,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 38.957,
+    "search_frame_ms": 37.421,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 68.0390625,
+    "rss_before_churn_mib": 71.39453125,
+    "rss_after_churn_mid_mib": 74.1171875,
+    "rss_after_churn_mib": 74.1171875,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 17.373,
+    "idle_rss_mib": 47.33203125,
+    "peak_rss_mib": 74.0234375,
+    "cpu_ms": 1294.1009999999994,
+    "load_1m": 48.00146484375
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 136.629,
+    "first_frame_ms": 7.575,
+    "frame_count": 120,
+    "frame_p50_ms": 2.237,
+    "frame_p95_ms": 3.138,
+    "frame_p99_ms": 3.451,
+    "frame_max_ms": 3.485,
+    "scroll_apply_p95_ms": 0.002,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 29.727,
+    "search_frame_ms": 32.672,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 68.1171875,
+    "rss_before_churn_mib": 71.4140625,
+    "rss_after_churn_mid_mib": 74.13671875,
+    "rss_after_churn_mib": 74.13671875,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 18.135,
+    "idle_rss_mib": 47.3515625,
+    "peak_rss_mib": 73.60546875,
+    "cpu_ms": 1209.3680000000004,
+    "load_1m": 48.00146484375
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 107.928,
+    "first_frame_ms": 4.311,
+    "frame_count": 120,
+    "frame_p50_ms": 1.779,
+    "frame_p95_ms": 2.412,
+    "frame_p99_ms": 2.78,
+    "frame_max_ms": 3.666,
+    "scroll_apply_p95_ms": 0.002,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 25.87,
+    "search_frame_ms": 29.832,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 68.0625,
+    "rss_before_churn_mib": 71.43359375,
+    "rss_after_churn_mid_mib": 74.15625,
+    "rss_after_churn_mib": 74.15625,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 16.324,
+    "idle_rss_mib": 47.37109375,
+    "peak_rss_mib": 73.87890625,
+    "cpu_ms": 1017.9379999999991,
+    "load_1m": 45.1982421875
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 103.962,
+    "first_frame_ms": 4.689,
+    "frame_count": 120,
+    "frame_p50_ms": 1.569,
+    "frame_p95_ms": 2.316,
+    "frame_p99_ms": 2.41,
+    "frame_max_ms": 2.437,
+    "scroll_apply_p95_ms": 0.0,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 30.706,
+    "search_frame_ms": 26.563,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 68.0,
+    "rss_before_churn_mib": 71.3671875,
+    "rss_after_churn_mid_mib": 74.08984375,
+    "rss_after_churn_mib": 74.08984375,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 13.607,
+    "idle_rss_mib": 47.3046875,
+    "peak_rss_mib": 73.49609375,
+    "cpu_ms": 917.371000000001,
+    "load_1m": 45.1982421875
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 67.337,
+    "first_frame_ms": 3.592,
+    "frame_count": 120,
+    "frame_p50_ms": 1.407,
+    "frame_p95_ms": 1.538,
+    "frame_p99_ms": 1.577,
+    "frame_max_ms": 1.64,
+    "scroll_apply_p95_ms": 0.0,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 14.906,
+    "search_frame_ms": 16.28,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 68.05078125,
+    "rss_before_churn_mib": 71.44140625,
+    "rss_after_churn_mid_mib": 74.1640625,
+    "rss_after_churn_mib": 74.1640625,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 6.603,
+    "idle_rss_mib": 47.37890625,
+    "peak_rss_mib": 73.86328125,
+    "cpu_ms": 545.876999999999,
+    "load_1m": 45.1982421875
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 59.757,
+    "first_frame_ms": 3.281,
+    "frame_count": 120,
+    "frame_p50_ms": 1.34,
+    "frame_p95_ms": 1.481,
+    "frame_p99_ms": 1.555,
+    "frame_max_ms": 1.683,
+    "scroll_apply_p95_ms": 0.0,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 22.702,
+    "search_frame_ms": 17.566,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 562,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 67.94921875,
+    "rss_before_churn_mib": 71.37109375,
+    "rss_after_churn_mid_mib": 74.09375,
+    "rss_after_churn_mib": 74.09375,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 7.268,
+    "idle_rss_mib": 47.30859375,
+    "peak_rss_mib": 73.67578125,
+    "cpu_ms": 552.6869999999988,
+    "load_1m": 42.29931640625
+   }
+  ],
+  "after": [
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 133.593,
+    "first_frame_ms": 11.044,
+    "frame_count": 120,
+    "frame_p50_ms": 3.571,
+    "frame_p95_ms": 4.603,
+    "frame_p99_ms": 6.589,
+    "frame_max_ms": 6.62,
+    "scroll_apply_p95_ms": 0.002,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 27.732,
+    "search_frame_ms": 31.422,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.65234375,
+    "rss_before_churn_mib": 71.52734375,
+    "rss_after_churn_mid_mib": 74.25,
+    "rss_after_churn_mib": 74.25,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 21.715,
+    "idle_rss_mib": 45.40625,
+    "peak_rss_mib": 73.9453125,
+    "cpu_ms": 1344.193,
+    "load_1m": 50.35205078125
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 119.116,
+    "first_frame_ms": 12.773,
+    "frame_count": 120,
+    "frame_p50_ms": 5.001,
+    "frame_p95_ms": 6.149,
+    "frame_p99_ms": 6.708,
+    "frame_max_ms": 6.943,
+    "scroll_apply_p95_ms": 0.004,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 33.824,
+    "search_frame_ms": 42.219,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.671875,
+    "rss_before_churn_mib": 71.55078125,
+    "rss_after_churn_mid_mib": 74.2734375,
+    "rss_after_churn_mib": 74.2734375,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 19.242,
+    "idle_rss_mib": 45.4296875,
+    "peak_rss_mib": 73.92578125,
+    "cpu_ms": 1566.027,
+    "load_1m": 50.35205078125
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 127.201,
+    "first_frame_ms": 9.311,
+    "frame_count": 120,
+    "frame_p50_ms": 4.043,
+    "frame_p95_ms": 4.566,
+    "frame_p99_ms": 5.483,
+    "frame_max_ms": 6.502,
+    "scroll_apply_p95_ms": 0.003,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 32.255,
+    "search_frame_ms": 40.477,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.71484375,
+    "rss_before_churn_mib": 71.58984375,
+    "rss_after_churn_mid_mib": 74.3125,
+    "rss_after_churn_mib": 74.3125,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 17.201,
+    "idle_rss_mib": 45.46875,
+    "peak_rss_mib": 73.9453125,
+    "cpu_ms": 1388.891000000001,
+    "load_1m": 48.00146484375
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 118.251,
+    "first_frame_ms": 7.823,
+    "frame_count": 120,
+    "frame_p50_ms": 2.949,
+    "frame_p95_ms": 4.073,
+    "frame_p99_ms": 4.468,
+    "frame_max_ms": 4.557,
+    "scroll_apply_p95_ms": 0.003,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 25.22,
+    "search_frame_ms": 28.916,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.71875,
+    "rss_before_churn_mib": 71.65234375,
+    "rss_after_churn_mid_mib": 74.375,
+    "rss_after_churn_mib": 74.375,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 17.489,
+    "idle_rss_mib": 45.53125,
+    "peak_rss_mib": 73.9375,
+    "cpu_ms": 1148.2379999999991,
+    "load_1m": 48.00146484375
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 98.875,
+    "first_frame_ms": 6.072,
+    "frame_count": 120,
+    "frame_p50_ms": 2.681,
+    "frame_p95_ms": 4.587,
+    "frame_p99_ms": 4.893,
+    "frame_max_ms": 4.979,
+    "scroll_apply_p95_ms": 0.002,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 23.136,
+    "search_frame_ms": 30.508,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.625,
+    "rss_before_churn_mib": 71.5078125,
+    "rss_after_churn_mid_mib": 74.23046875,
+    "rss_after_churn_mib": 74.23046875,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 26.759,
+    "idle_rss_mib": 45.38671875,
+    "peak_rss_mib": 73.69140625,
+    "cpu_ms": 1226.9180000000013,
+    "load_1m": 45.1982421875
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 141.059,
+    "first_frame_ms": 9.951,
+    "frame_count": 120,
+    "frame_p50_ms": 2.547,
+    "frame_p95_ms": 4.083,
+    "frame_p99_ms": 4.597,
+    "frame_max_ms": 4.602,
+    "scroll_apply_p95_ms": 0.001,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 15.944,
+    "search_frame_ms": 21.1,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.6484375,
+    "rss_before_churn_mib": 71.5234375,
+    "rss_after_churn_mid_mib": 74.24609375,
+    "rss_after_churn_mib": 74.24609375,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 9.062,
+    "idle_rss_mib": 45.40234375,
+    "peak_rss_mib": 74.19140625,
+    "cpu_ms": 877.955,
+    "load_1m": 45.1982421875
+   },
+   {
+    "schema": 1,
+    "kind": "zazap_ui_synthetic",
+    "synthetic": {
+     "chats": 10000,
+     "messages": 100000
+    },
+    "layout": {
+     "width_pt": 793.0,
+     "height_pt": 496.0,
+     "backing_scale": 2.0
+    },
+    "build_state_ms": 58.027,
+    "first_frame_ms": 3.866,
+    "frame_count": 120,
+    "frame_p50_ms": 1.273,
+    "frame_p95_ms": 1.815,
+    "frame_p99_ms": 1.85,
+    "frame_max_ms": 1.905,
+    "scroll_apply_p95_ms": 0.0,
+    "search_query": "Conversa 9999",
+    "search_matches": 1,
+    "search_apply_ms": 18.098,
+    "search_frame_ms": 18.069,
+    "materialized_contacts": 13,
+    "materialized_messages": 10,
+    "scene_nodes": 563,
+    "churn_cycles": 400,
+    "rss_after_build_mib": 65.73046875,
+    "rss_before_churn_mib": 71.5546875,
+    "rss_after_churn_mid_mib": 74.27734375,
+    "rss_after_churn_mib": 74.27734375,
+    "rss_growth_first_half_mib": 2.72265625,
+    "rss_growth_second_half_mib": 0.0,
+    "rss_growth_mib": 2.72265625,
+    "idle_ticks": 60,
+    "idle_non_idle_frames": 0,
+    "idle_ms": 9.197,
+    "idle_rss_mib": 45.43359375,
+    "peak_rss_mib": 74.15625,
+    "cpu_ms": 560.7249999999997,
+    "load_1m": 42.29931640625
+   }
+  ]
+ }
+}

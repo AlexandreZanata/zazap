@@ -1,8 +1,8 @@
 # Visual audit of the native Zazap UI
 
 Review of `apps/zazap-ui` and `pkg/zazap_ui` against the four design references, what was wrong, what
-changed and what is still open. Everything here was measured on Linux with the headless renderer, plus
-one real window on a private X server. Windows was not tested. No WhatsApp account was used.
+changed and what is still open. Everything here was measured on Linux with the headless renderer and
+with real windows on a private X server, message bus and sound server. Windows was not tested. No WhatsApp account was used.
 
 Related: [icon index](icons/README.md) · [tokens](zazap-tokens.json) · [captures](captures/) ·
 [state contracts](../../CONTRACTS.md) §5.
@@ -45,7 +45,7 @@ by the same script, [`bench/compare_zazap_ui.py`](../../../bench/compare_zazap_u
 | largest edge offset (px at 2x) | 20 | 5 |
 | edges within 2 px | 33 | 66 |
 | mean colour difference (0-255) | 3.9 | 1.4 |
-| largest colour difference (0-255) | 60 | 8 |
+| largest colour difference (0-255) | 60 | 6 |
 | mean icon overlap | 0.256 | 0.758 |
 | icons above 0.60 overlap | 2 of 41 | 40 of 41 |
 
@@ -88,11 +88,11 @@ Opens from any attachment card, or with `--open-document PATH`.
 
 ## 4. Screens and captures
 
-54 pictures, byte-identical in two runs. Four are at reference size, in the folder root.
+64 pictures. Four are at reference size, in the folder root.
 
 | Folder | Covers |
 |---|---|
-| `captures/screens/` | Linking (QR, expired, phone, code, failed), media and file chats, draft, sent, empty search, filter, privacy, English, menus, emoji, attach error, unlink question, six previews, status, channels, communities, archived, starred, calls, business, six settings pages |
+| `captures/screens/` | Linking (QR, expired, phone, code, failed), media and file chats, draft, sent, empty search, filter, privacy, English, menus, emoji, attach error, unlink question, six previews, status, channels, communities, archived, starred, calls, business, six settings pages, a desktop without notifications, a voice message playing and being recorded, no microphone, lock form, locked, wrong passcode, settings in German, business in Russian, Arabic and Hebrew with emoji |
 | `captures/responsive/` | 1280 x 720, 1920 x 1080, 125% and 150% logical scale, 75%, 150% and 200% zoom, 360 pt list, chat and settings |
 
 The QR picture is not a QR code. It lacks the timing pattern every reader needs, and a test checks that.
@@ -110,33 +110,43 @@ The pairing code reads `DEMO-0000`.
 | Names, roles, selection and delivery in the accessibility tree | Tested |
 | Pointer accuracy at 50%, 100% and 200% zoom | Tested |
 
-**Real screen readers do not work on Linux yet.** The app builds the accessibility tree, but
-`pkg/ui` 0.0.28 does not publish it on the desktop's accessibility bus. Its source keeps that
-capability off until object registration is finished. This was confirmed with a real window: nothing
-from the app appears on the bus. It needs a toolkit release.
+**Screen readers work on Linux.** `pkg/ui` 0.0.28 builds the accessibility tree and does not publish it, so
+the app publishes it itself over the desktop's own bus (`pkg/platform`, no library).
+
+| Check, in a private session | Result |
+|---|---|
+| Read with Atspi, the library screen readers use (`check_screen_reader.py`) | 12 of 12: every control has a name, focus and window changes are announced, a conversation opens when pressed |
+| Read with the real Orca (`check_orca.py`) | It speaks the window, the composer, the buttons and the conversations, with role and position |
+| Passcode field | The reader receives bullets, never the passcode |
+| Locked app | No conversation is readable |
+
+Windows was not tested.
 
 ## 6. Differences that remain
 
 | Difference | Why |
 |---|---|
-| Text is 3% to 6% wider or narrower | The references use a font that is not installed; the app uses the system font |
-| Portraits are drawn, not photographs | The references are never used as assets, and photos of people are not ours to ship |
+| Words are up to 3.4% wider or narrower | The references use a font that is not installed; the app uses the system font, with sizes adjusted to match the references |
+| Contacts without a picture get a drawn portrait | The references are never used as assets, and photos of people are not ours to ship. A profile picture in the cache is shown as a photo |
 | Chat rows are 84 px; the references vary from 78 to 88 | A list needs one height to scroll 10,000 rows |
 | The date pill is centred; the references are about 10 px left of centre | Centred stays right at every width |
 | The video icon sits 13 px left | It leaves the chevron beside it a 24 pt target |
-| Classic light navigation is `#04A860`, not `#04B065` | 3:1 contrast for the white icon |
+| Classic light navigation is `#04AA65`, not `#04B065` | The closest green with 3:1 contrast for the white icon |
 | Composer is 70 px; the references are 67 to 69 | Kept the token |
 
 Open limits of this version:
 
-- Settings, calls, business, menus and error texts are in Portuguese only. The main window exists in 7 languages.
-- No colour emoji and no joined Arabic letters: the toolkit's Linux text renderer does not do them.
-- No native file dialog, drag and drop, audio playback or recording on Linux in `pkg/ui` 0.0.28.
-  Attaching asks for a path, saving goes to downloads, and the microphone says it is unavailable.
-- Notifications, tray, app lock on hide and the proxy are saved but act only when the system portals
-  and the live client are connected. Each page says so.
-- Calls never leave the computer: WebRTC is pending. Status, channels, communities and orders are
-  demonstration data. Live validation still depends on the owner's phone (issue 9).
+- Translations were written here and not reviewed by native speakers. Messages and demonstration content are
+  never translated. Prices stay in reais and times in 24 hours.
+- Dragging a file into the window is not possible: the toolkit has no drop event on Linux. The attach button
+  opens the system's file dialog, and pasting a file copied in the file manager fills the attach form.
+- Inside the text field an emoji is drawn in one colour. In messages, lists and menus it is in colour when
+  the system has the Noto Color Emoji font.
+- Voice messages play in Opus only. MP3, M4A and AAC are refused with a reason. There is no way to hear a
+  recording before sending it.
+- Spell checking is saved and does nothing yet. The settings page says so.
+- Calls never leave the computer. Status, channels, communities and orders are demonstration data. Live
+  validation still depends on the owner's phone (issue 9).
 
 ## 7. Performance
 
@@ -148,6 +158,23 @@ Synthetic history of 10,000 chats and 100,000 messages, three alternating runs o
 | Search over everything | 39 to 62 ms | 25 to 52 ms |
 | Building the whole history | 62 to 68 ms | 122 to 141 ms, once at start |
 | Release binary | 1.99 MB | 2.80 MB |
+
+The version with desktop services, sound and languages was then compared with the one above, run alternately
+on the same private X server. The machine was busy with other programs, so the two columns can be
+compared with each other and not with the table above. Raw data:
+[`zazap_ui_desktop_linux.json`](../../../bench/results/zazap_ui_desktop_linux.json).
+
+| Measure, median | 537a571 | Now |
+|---|---|---|
+| First frame of a real window, 21 runs | 485 ms | 476 ms |
+| Processor time until that frame | 457 ms | 474 ms |
+| Memory of a real window | 222.4 MiB | 224.9 MiB |
+| Frame, 95th percentile, 7 runs | 2.4 ms | 4.6 ms (limit 16.7 ms) |
+| Search over everything | 30 ms | 25 ms |
+| Release binary | 2.80 MB | 3.90 MB |
+
+Two targets are still missed, as before: the 64 and 128 MiB memory limits of a real window, which the
+renderer exceeds by itself.
 
 ## 8. Measurements
 
@@ -193,7 +220,7 @@ Medians of flat patches. "Difference" is the largest of red, green and blue, fro
 | classic-light | field | #F1F1F2 | #F5F7F6 | #F5F7F6 | 6 |
 | classic-light | selected | #E0FCEB | #E2FDEC | #E2FDEC | 2 |
 | classic-light | canvas | #F0F6F5 | #F1F7F5 | #F1F7F5 | 1 |
-| classic-light | nav | #04B065 | #04A860 | #04A860 | 8 |
+| classic-light | nav | #04B065 | #04AA65 | #04AA65 | 6 |
 | classic-light | received | #FEFEFE | #FFFFFF | #FFFFFF | 1 |
 | classic-light | sent | #D0FDE1 | #D1FDE2 | #D1FDE2 | 1 |
 | classic-light | code | #F9F9F9 | #F9FAFA | #F9FAFA | 1 |

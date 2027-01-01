@@ -1,7 +1,7 @@
 /// SQLite-backed Zazap store with versioned migrations, atomic writes and redacted errors.
 namespace wastore
 
-pub const SCHEMA_VERSION: u32 = 9u32
+pub const SCHEMA_VERSION: u32 = 10u32
 
 @derive(Copy, Eq, Show)
 pub enum StoreErrorKind {
@@ -39,6 +39,8 @@ pub struct AuthRecord {
     pub signed_pre_key_timestamp: i64,
     pub platform: str,
     pub push_name: str,
+    /// The account's signature over this device, kept to show other devices; empty for a local demo.
+    pub identity_proof: Vec<u8> = []
 }
 
 pub struct StoredPreKey {
@@ -524,6 +526,9 @@ fn migration_sql(version: u32) -> str {
     if version == 5u32 {
         return "CREATE TABLE media(id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, mime TEXT NOT NULL, filename TEXT NOT NULL, caption TEXT NOT NULL, file_size INTEGER NOT NULL, encrypted_size INTEGER NOT NULL, file_sha256 BLOB NOT NULL, file_enc_sha256 BLOB NOT NULL, media_key BLOB NOT NULL, direct_path TEXT NOT NULL, thumbnail BLOB NOT NULL, progressive INTEGER NOT NULL DEFAULT 0, view_once INTEGER NOT NULL DEFAULT 0, width INTEGER NOT NULL DEFAULT 0, height INTEGER NOT NULL DEFAULT 0, seconds INTEGER NOT NULL DEFAULT 0, page_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_accessed INTEGER NOT NULL, cache_enc TEXT NOT NULL DEFAULT '', cache_plain TEXT NOT NULL DEFAULT ''); CREATE INDEX media_status ON media(status); CREATE INDEX media_last_accessed ON media(last_accessed); CREATE INDEX media_chat ON media(chat);"
     }
+    if version == 10u32 {
+        return "ALTER TABLE auth ADD COLUMN identity_proof BLOB NOT NULL DEFAULT x''"
+    }
     if version == 9u32 {
         return "CREATE TABLE contacts(jid TEXT PRIMARY KEY, push_name TEXT NOT NULL, about TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', profile_photo_id TEXT NOT NULL DEFAULT '', business_jid TEXT NOT NULL DEFAULT '', blocked INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE TABLE chat_settings(chat_jid TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, muted INTEGER NOT NULL DEFAULT 0, favorite INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL); CREATE UNIQUE INDEX contacts_phone ON contacts(phone) WHERE phone <> ''; CREATE INDEX chat_settings_archived ON chat_settings(archived, pinned);"
     }
@@ -607,7 +612,7 @@ fn now_unix_s() -> i64 needs { std.sys.Clock } {
 
 /// Atomically persist the account identity and its initial signed prekey.
 pub fn Store.save_auth(mut s: Store, auth: AuthRecord) needs { std.sys.Fs } fails { StoreError } {
-    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO auth(jid, lid, registration_id, identity_public, identity_private, noise_public, noise_private, adv_secret, signed_pre_key_id, signed_pre_key_public, signed_pre_key_private, signed_pre_key_signature, signed_pre_key_timestamp, platform, push_name) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+    let _ = exec_params(mut s.db, "INSERT OR REPLACE INTO auth(jid, lid, registration_id, identity_public, identity_private, noise_public, noise_private, adv_secret, signed_pre_key_id, signed_pre_key_public, signed_pre_key_private, signed_pre_key_signature, signed_pre_key_timestamp, platform, push_name, identity_proof) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
         bsqlite.OwnedVal.text(auth.jid),
         bsqlite.OwnedVal.text(auth.lid),
         bsqlite.OwnedVal.Int(auth.registration_id.to_i64()),
@@ -623,11 +628,12 @@ pub fn Store.save_auth(mut s: Store, auth: AuthRecord) needs { std.sys.Fs } fail
         bsqlite.OwnedVal.Int(auth.signed_pre_key_timestamp),
         bsqlite.OwnedVal.text(auth.platform),
         bsqlite.OwnedVal.text(auth.push_name),
+        bsqlite.OwnedVal.blob(auth.identity_proof),
     ])?
 }
 
 pub fn Store.load_auth(mut s: Store) -> Option<AuthRecord> needs { std.sys.Fs } fails { StoreError } {
-    let rs = query_params(mut s.db, "SELECT jid, lid, registration_id, identity_public, identity_private, noise_public, noise_private, adv_secret, signed_pre_key_id, signed_pre_key_public, signed_pre_key_private, signed_pre_key_signature, signed_pre_key_timestamp, platform, push_name FROM auth LIMIT 1", [])?
+    let rs = query_params(mut s.db, "SELECT jid, lid, registration_id, identity_public, identity_private, noise_public, noise_private, adv_secret, signed_pre_key_id, signed_pre_key_public, signed_pre_key_private, signed_pre_key_signature, signed_pre_key_timestamp, platform, push_name, identity_proof FROM auth LIMIT 1", [])?
     if rs.len() == 0u64 { return .None }
     .Some(AuthRecord {
         jid: cell_text(rs, 0u64, 0u64)?,
@@ -645,6 +651,7 @@ pub fn Store.load_auth(mut s: Store) -> Option<AuthRecord> needs { std.sys.Fs } 
         signed_pre_key_timestamp: cell_i64(rs, 0u64, 12u64)?,
         platform: cell_text(rs, 0u64, 13u64)?,
         push_name: cell_text(rs, 0u64, 14u64)?,
+        identity_proof: cell_blob(rs, 0u64, 15u64)?,
     })
 }
 
@@ -675,6 +682,39 @@ pub fn Store.load_prekey(mut s: Store, id: u32) -> Option<StoredPreKey> needs { 
 pub fn Store.remove_prekey(mut s: Store, id: u32) -> bool needs { std.sys.Fs } fails { StoreError } {
     let changed = exec_params(mut s.db, "DELETE FROM prekeys WHERE id = ?", [bsqlite.OwnedVal.Int(id.to_i64())])?
     changed > 0i64
+}
+
+/// Overwrites the whole database with zeros and removes it, so erased keys are not left in its free
+/// space. On disks that write somewhere else each time, old copies may survive outside the file.
+pub fn shred(path: str) needs { std.sys.Fs } fails { StoreError } {
+    for name in ["${path}-journal", "${path}-wal", "${path}-shm", path.clone()] {
+        try {
+            if !std.sys.Fs.exists(name)? { continue }
+            let size = std.sys.Fs.stat(name)?.len
+            let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(name), .ReadWriteCreate, 0o600u32)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let zeros = Vec.filled(65_536u64, 0u8)
+            let at = 0u64
+            while at < size { at += std.sys.Fs.write_at(fd, at, zeros[0u64..std.num.min<u64>(size - at, 65_536u64)])? }
+            std.sys.Fs.sync(fd, .Stable)?
+        } catch { _ => fail store_error(StoreErrorKind.Io) }
+        try { std.sys.Fs.remove(name)? } catch { _ => fail store_error(StoreErrorKind.Io) }
+    }
+}
+
+/// One-time keys the server does not have yet, oldest first.
+pub fn Store.waiting_prekeys(mut s: Store) -> Vec<StoredPreKey> needs { std.sys.Fs } fails { StoreError } {
+    let rs = query_params(mut s.db, "SELECT id, public_key, private_key FROM prekeys WHERE uploaded = 0 ORDER BY id", [])?
+    let out: Vec<StoredPreKey> = []
+    for i in 0..rs.len() {
+        out.push(StoredPreKey { id: cell_u64(rs, i, 0u64)?.to_u32(), public_key: cell_blob(rs, i, 1u64)?, private_key: cell_blob(rs, i, 2u64)?, uploaded: false })
+    }
+    out
+}
+
+/// The server took every key up to `last`.
+pub fn Store.mark_prekeys_uploaded(mut s: Store, last: u32) needs { std.sys.Fs } fails { StoreError } {
+    let _ = exec_params(mut s.db, "UPDATE prekeys SET uploaded = 1 WHERE id <= ?", [bsqlite.OwnedVal.Int(last.to_i64())])?
 }
 
 pub fn Store.prekey_count(mut s: Store) -> u64 needs { std.sys.Fs } fails { StoreError } {
@@ -790,6 +830,7 @@ pub fn Store.delete_outbox(mut s: Store, id: u64) -> bool needs { std.sys.Fs } f
 }
 
 /// Persist an auth record and initial prekeys atomically; either both commit or neither does.
+/// One file holds one account: with another one already there this fails with `Constraint`.
 pub fn Store.register_auth_atomic(mut s: Store, auth: AuthRecord, move prekeys: Vec<StoredPreKey>) needs { std.sys.Fs } fails { StoreError } {
     exec_sql(mut s.db, "BEGIN IMMEDIATE")?
     let done = false
@@ -798,6 +839,8 @@ pub fn Store.register_auth_atomic(mut s: Store, auth: AuthRecord, move prekeys: 
             let _ = try { bsqlite.Database.exec(mut s.db, "ROLLBACK")?; true } catch { e => { let _ = e; false } }
         }
     }
+    let others = query_params(mut s.db, "SELECT COUNT(*) FROM auth WHERE jid <> ?", [bsqlite.OwnedVal.text(auth.jid)])?
+    if cell_u64(others, 0u64, 0u64)? != 0u64 { fail StoreError { kind: StoreErrorKind.Constraint } }
     Store.save_auth(mut s, auth)?
     for pk in prekeys {
         if pk.public_key.is_empty() || pk.private_key.is_empty() {

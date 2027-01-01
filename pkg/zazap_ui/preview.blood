@@ -148,9 +148,9 @@ pub fn PreviewState.zoom_by(mut p: PreviewState, delta: i64, from: i64) {
 pub fn PreviewState.fit_width(mut p: PreviewState) { p.fit = true; p.pan = 0.5 }
 
 /// `Página 2 de 5`, empty while there is nothing to count.
-pub fn PreviewState.position(p: PreviewState) -> str {
+pub fn PreviewState.position(p: PreviewState, locale: str) -> str {
     if !(p.phase is PreviewPhase.Ready) || p.pages == 0u64 { return "" }
-    "Página ${p.page + 1u64} de ${p.pages}"
+    tr_with(locale, "Página {0} de {1}", ["${p.page + 1u64}", "${p.pages}"])
 }
 
 /// Percent at which a page `page_w` wide fills `room` points, never above its natural size twice.

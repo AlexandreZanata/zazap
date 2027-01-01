@@ -32,7 +32,7 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("usage: zazap [--db PATH] <command>")
     let _ = say("  version                 show version")
     let _ = say("  login --mock [--pair-code]  deterministic local demo pairing (no network)")
-    let _ = say("  login --live            live transport smoke gated by ZA_LIVE=1")
+    let _ = say("  login --live            link your own account by QR code, or log in again (needs ZA_LIVE=1)")
     let _ = say("  send --to JID --text TEXT  encrypt one 1:1 text into the outbox")
     let _ = say("  watch --wire-file PATH  dispatch one inbound wire frame (message or receipt)")
     let _ = say("  bench --dir PATH [--iterations N]  run deterministic mock message benchmark")
@@ -45,13 +45,14 @@ priv fn print_help() needs { std.sys.Stdio } {
     let _ = say("  report-bug [--crash-log PATH]  print privacy-safe bug report JSON")
     let _ = say("  update-check --manifest PATH  compare version with a local signed-release manifest (no network)")
     let _ = say("  settings --file PATH [--set KEY=VALUE]  show or update desktop settings prefs")
+    let _ = say("  --file PATH --wa-version A.B.C  with --live: proxy settings (password in ZAZAP_PROXY_PASSWORD), and the WhatsApp Web version to present")
     let _ = say("  --profile NAME          use isolated profile DB under the user config dir")
     let _ = say("  status                  show persisted link status")
-    let _ = say("  logout                  wipe persisted credentials and sessions")
+    let _ = say("  logout [--live]         wipe persisted credentials; --live also tells the account (needs ZA_LIVE=1)")
     let _ = say("  Version format: 0.1.NNN-MM-DD-YYYY (see docs/VERSIONING.md)")
 }
 
-priv fn cmd_login(db_path: str, mock: bool, code_mode: bool, live: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+priv fn cmd_login(db_path: str, mock: bool, code_mode: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     if mock || code_mode {
         let seed = fixed32(0x5au8)
         let server_seed = fixed32(0x3cu8)
@@ -85,17 +86,8 @@ priv fn cmd_login(db_path: str, mock: bool, code_mode: bool, live: bool) -> u8 n
         if !res.qr_urls.is_empty() { let _ = say("qr: ${res.qr_urls[0u64]}") }
         return 0u8
     }
-    let live_flag = std.sys.Env.var_non_empty("ZA_LIVE") ?? ""
-    if !live {
-        let _ = say("login: live pairing requires --live with ZA_LIVE=1 (own phone/account); use --mock for the local deterministic demo")
-        return 2u8
-    }
-    if live_flag != "1" {
-        let _ = say("login: ZA_LIVE=1 is required for live network operations")
-        return 2u8
-    }
-    let _ = say("login: live mode enabled, but companion QR approval requires the owner's phone; live transport smoke is a separate explicit step (see docs/BETA.md)")
-    3u8
+    let _ = say("login: linking a real account requires --live with ZA_LIVE=1 and your own phone; use --mock for the local deterministic demo")
+    2u8
 }
 
 priv fn client_error_name(k: waclient.ClientErrorKind) -> str {
@@ -107,6 +99,7 @@ priv fn client_error_name(k: waclient.ClientErrorKind) -> str {
         waclient.ClientErrorKind.Transport => "transport",
         waclient.ClientErrorKind.Protocol => "protocol",
         waclient.ClientErrorKind.NotFound => "not-found",
+        waclient.ClientErrorKind.Busy => "busy",
     }
 }
 
@@ -559,7 +552,7 @@ priv fn cmd_logout(db_path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0u8
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots } {
     let args = std.os.args()
     let db_path = default_db_path()
     let explicit_db = false
@@ -576,6 +569,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     let to = ""
     let text = ""
     let wire_file = ""
+    let wa_version = ""
     let bench_dir = ""
     let iterations = 200u32
     let i = 0u64
@@ -627,6 +621,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
             i += 2u64
             continue
         }
+        if a == "--wa-version" && i + 1u64 < args.len() {
+            wa_version = args[i + 1u64].clone()
+            i += 2u64
+            continue
+        }
         if a == "--dir" && i + 1u64 < args.len() {
             bench_dir = args[i + 1u64].clone()
             i += 2u64
@@ -662,7 +661,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
         let _ = say("zazap ${VERSION} (beta 0.1; follow-up phases F1-F5)")
         return 0u8
     }
-    if cmd == "login" { return cmd_login(db_path, mock, code_mode, live) }
+    if cmd == "login" { return if live && !mock && !code_mode { provide { tls.Unaudited, http.DnsLookup } { cmd_login_live(db_path, file_path, wa_version) } } else { cmd_login(db_path, mock, code_mode) } }
     if cmd == "send" { return cmd_send(db_path, to, text) }
     if cmd == "watch" { return cmd_watch(db_path, wire_file) }
     if cmd == "bench" { return cmd_bench(bench_dir, iterations) }
@@ -676,7 +675,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdi
     if cmd == "update-check" { return cmd_update_check(manifest_path) }
     if cmd == "settings" { return cmd_settings(file_path, set_arg) }
     if cmd == "status" { return cmd_status(db_path) }
-    if cmd == "logout" { return cmd_logout(db_path) }
+    if cmd == "logout" { return if live { provide { tls.Unaudited, http.DnsLookup } { cmd_logout_live(db_path, file_path, wa_version) } } else { cmd_logout(db_path) } }
     let _ = say("zazap: unknown command '${cmd}' (try --help)")
     2u8
 }

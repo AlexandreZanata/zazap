@@ -10,7 +10,8 @@ priv fn screens() -> Vec<str> {
         "section:business,product:1", "section:starred", "section:archived", "settings:appearance", "settings:general", "settings:notifications",
         "settings:privacy", "settings:network,proxy", "settings:devices", "link:qr", "link:expired", "link:phone", "link:code", "link:linking",
         "link:failed", "call:voice", "ring", "call:voice,answer", "call:voice,hangup", "chat:1,preview:3", "chat:5,preview:1", "chat:5,preview:2",
-        "chat:6,preview:1", "privacy", "locale:en",
+        "chat:6,preview:1", "privacy", "locale:en", "chat:3,hear:2:9000", "chat:3,no-sound:2", "tape:7300", "tape:7300:pause", "tape:9000:broken", "tape:0:none",
+        "lock:create", "settings:privacy,lock:set", "lock:set,lock:on", "lock:set,lock:on,lock:wrong", "lock:set,lock:on,lock:forgot", "lock:set,lock:on,lock:wait",
     ]
 }
 
@@ -40,7 +41,7 @@ priv fn audit(theme: zazap_ui.ThemeId) -> str needs { std.sys.Fs } {
         ui.lint_contrast(w, ui.ContrastConfig { theme: look(theme) }, mut found)
         if !found.is_empty() { bad.push(" contrast[${state}]=${found.len()}") }
         let layout = ui.lint_layout(w, ui.LayoutLintConfig { theme: look(theme), min_hit_pt: MIN_TARGET })
-        if !layout.is_empty() { bad.push(" layout[${state}]=${layout.len()}") }
+        if !layout.is_empty() { bad.push(" layout[${state}]=${layout.len()} (${layout[0u64].detail}, ${layout[0u64].measured}, limit ${layout[0u64].limit}, at ${layout[0u64].rect.x} ${layout[0u64].rect.y} ${layout[0u64].rect.w} ${layout[0u64].rect.h})") }
     }
     bad
 }
@@ -275,17 +276,20 @@ test "saving a copy numbers new files and never replaces one" {
         defer std.r#test.TempDir.close(move td)?
         let dir = std.path.join(td.path(), "Downloads")
         let source = std.path.join(td.path(), "nota.txt")
+        let d = new_demo(zazap_ui.ThemeId.ClassicDark)
         std.sys.Fs.write_atomic(source, "original")?
         let a = zazap_ui.attachment(wamedia.MediaKind.Document, "nota.txt", "text/plain", 8u64, zazap_ui.MediaSource.File(source))
-        let first = save_copy(a, "", dir)
+        d.app.preview.file = a
+        let first = save_copy(d.app, d.app.preview.file, "", dir)
         assert first == "Salvo em ${std.path.join(dir, "nota.txt")}"
         std.sys.Fs.write_atomic(std.path.join(dir, "nota.txt"), "editado depois")?
-        let second = save_copy(a, "", dir)
+        let second = save_copy(d.app, d.app.preview.file, "", dir)
         assert second == "Salvo em ${std.path.join(dir, zazap_ui.numbered_name("nota.txt", 2u64))}"
         assert std.sys.Fs.read_text(std.path.join(dir, "nota.txt"))? == "editado depois"
-        assert save_copy(a, "", "") == "Não encontrei a pasta de downloads."
+        assert save_copy(d.app, d.app.preview.file, "", "") == "Não encontrei a pasta de downloads."
         let gone = zazap_ui.attachment(wamedia.MediaKind.Document, "x.txt", "text/plain", 1u64, zazap_ui.MediaSource.Cache("nada"))
-        assert save_copy(gone, td.path(), dir) == "O arquivo não está mais disponível."
+        d.app.preview.file = gone
+        assert save_copy(d.app, d.app.preview.file, td.path(), dir) == "O arquivo não está mais disponível."
     }
 }
 
@@ -325,6 +329,32 @@ test "pictures get one cropped thumbnail each" {
         assert (ratio - MEDIA_W / zazap_ui.PICTURE_H).abs() < 0.03
         d.thumbs.push(Thumb { chat: 1u64, msg: x.0, image: ui.ImageId.none() })
         assert next_thumb(d) is .None
+    }
+}
+
+/// Empty when everything a picture folder should give came out right.
+priv fn photo_folder_fault(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(std.path.join(root, "avatar-1.bin"), zazap_ui.demo_file(1u64))?
+    std.sys.Fs.write(std.path.join(root, "avatar-3.bin"), [0x89u8, 0x50u8, 0x4Eu8, 0x47u8])?
+    let r = photo_raster(root, "avatar-1", 69u64) ?? return "no picture"
+    if r.w != 69u64 || r.h != 69u64 { return "not a square" }
+    if !(photo_raster(root, "avatar-3", 69u64) is .None) { return "damaged file accepted" }
+    if !(photo_raster(root, "avatar-9", 69u64) is .None) { return "missing file accepted" }
+    if !(photo_raster(root, "../avatar-1", 69u64) is .None) { return "left the folder" }
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    if !(notice_picture(d, "avatar-1") is .None) { return "picture without a folder" }
+    d.cache_dir = root.clone()
+    let pic = notice_picture(d, "avatar-1") ?? return "no picture for the notice"
+    if pic.w != NOTICE_SIDE || pic.rgba.len() != NOTICE_SIDE * NOTICE_SIDE * 4u64 || pic.rgba[3] != 0u8 { return "notice picture is not round" }
+    d.photos.push(Photo { name: "avatar-3", side: photo_side(d.glyphs.density, ROW_PORTRAIT), image: ui.ImageId.none() })
+    if !(photo_of(d, "avatar-3", ROW_PORTRAIT) is .None) { return "empty image drawn" }
+    ""
+}
+
+test "a cached picture stands in for the drawing, and a missing or damaged one does not" {
+    provide { std.sys.Host } {
+        let fault = std.test.with_temp_dir("zazap-photo", { dir => photo_folder_fault(dir)? }) ?? "no folder"
+        assert fault == ""
     }
 }
 
@@ -387,4 +417,244 @@ test "the capture script refuses a step it does not know" {
     assert run_script(mut d, "chat:1,voar") is .Some(x) && x == "voar"
     assert d.app.active_chat == 1u64
     for state in screens() { assert run_script(mut d, state) is .None }
+}
+
+/// Starts the demonstration's voice message as if the speaker had answered.
+priv fn hearing(mut d: Demo) {
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Started(24_000u64)))
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Heard(4_000u64)))
+}
+
+test "a voice message is heard, moved and sped up with the pointer and the keyboard" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    assert run_script(mut d, "chat:3") is .None
+    let w = drawn(d)
+    let card = message_list_id().child("msg-2").child("recv-body").child("recv-bubble-2").child("audio")
+    input_scene(mut d, mut w, .Activate { id: card.child("voice-play") })
+    assert d.app.player.phase is waaudio.PlayPhase.Opening
+    hearing(mut d)
+    redraw(mut w, d)
+    let place = must(w, card.child("voice-place"))
+    input_scene(mut d, mut w, .Focus { id: card.child("voice-place") })
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Right, mods: ui.Mods {} })
+    assert d.app.player.at == 5_000u64
+    redraw(mut w, d)
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Left, mods: ui.Mods {} })
+    assert d.app.player.at == 4_000u64 && d.app.player.phase is waaudio.PlayPhase.Opening
+    hearing(mut d)
+    redraw(mut w, d)
+    let y = place.y + place.h / 2.0
+    input_scene(mut d, mut w, .Down { x: place.x + place.w * 0.25, y })
+    redraw(mut w, d)
+    assert d.app.player.phase is waaudio.PlayPhase.Paused && d.app.player.at == 6_000u64
+    input_scene(mut d, mut w, .Move { x: place.x + place.w * 0.5, y })
+    input_scene(mut d, mut w, .Up { x: place.x + place.w * 0.5, y })
+    assert d.app.player.phase is waaudio.PlayPhase.Opening && d.app.player.at == 12_000u64
+    redraw(mut w, d)
+    input_scene(mut d, mut w, .Activate { id: card.child("voice-speed") })
+    assert d.app.player.speed is waaudio.Speed.Faster && d.app.player.at == 12_000u64
+}
+
+test "recording takes the place of the field and gives it back with the keyboard" {
+    let d = new_demo(zazap_ui.ThemeId.MinimalLight)
+    let w = drawn(d)
+    input_scene(mut d, mut w, .Activate { id: composer_id().child("mic") })
+    redraw(mut w, d)
+    assert w.focused() == composer_id().child("voice-hold") && w.rect_of(composer_field_id()) is .None
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Listening))
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Taped(65_000u64, [10u8, 90u8])))
+    redraw(mut w, d)
+    let bar = must(w, composer_id())
+    for key in ["voice-drop", "voice-state", "voice-hold", "voice-send"] { let r = must(w, composer_id().child(key)); assert r.x >= bar.x && r.x + r.w <= bar.x + bar.w }
+    assert spoken(d, [composer_id().child("voice-state")]) == ["Gravando mensagem de voz, 1:05, group"]
+    input_scene(mut d, mut w, .Key { key: ui.KeyIn.Escape, mods: ui.Mods {} })
+    assert d.app.tape.phase is waaudio.RecordPhase.Paused && d.app.tape.ms == 65_000u64
+    redraw(mut w, d)
+    input_scene(mut d, mut w, .Activate { id: composer_id().child("voice-drop") })
+    redraw(mut w, d)
+    assert w.focused() == composer_field_id() && d.app.tape.phase is waaudio.RecordPhase.Idle
+}
+
+test "a file pasted into the message field leaves the text as it was" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let w = drawn(d)
+    input_scene(mut d, mut w, .Focus { id: composer_field_id() })
+    input_scene(mut d, mut w, .Commit { text: "veja" })
+    redraw(mut w, d)
+    input_scene(mut d, mut w, .Commit { text: "file:///tmp/nota.txt" })
+    redraw(mut w, d)
+    // The form waits with the path; the keyboard is already in it.
+    assert d.app.pending_attach is .None && d.app.attach_path == "/tmp/nota.txt" && zazap_ui.current_draft(d.app) == "veja"
+    assert w.focused() != composer_field_id() && d.app.overlay is zazap_ui.Overlay.Attach
+}
+
+test "what the app reports by itself is not taken for someone using it" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let cmds = ui.Cmds.new<Msg>()
+    d.reporting = true
+    update(mut d, Msg.Do(zazap_ui.AppEvent.Receive(3u64, "", "oi")), mut cmds)
+    assert !d.used
+    d.reporting = false
+    update(mut d, act(zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Second)), mut cmds)
+    assert !d.used
+    update(mut d, Msg.Do(zazap_ui.AppEvent.SelectChat(3u64)), mut cmds)
+    assert d.used
+}
+
+test "a lost desktop connection is looked for less and less often" {
+    let r = Retry { at: 0u64, pause: 0u64 }
+    let now = 1_000u64
+    let times = 0u64
+    while now < 3_600_000_000_000u64 { if retry_due(mut r, now) { times += 1u64; assert !retry_due(mut r, now) }; now = r.at }
+    assert times > 8u64 && times < 20u64 && r.pause == RETRY_LONGEST_NS
+}
+
+test "more emoji than fit are shown in part, and loading them ends" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    let many = ""
+    for i in 0..700u32 { many.push_scalar(0x1F300u32 + i) }
+    let texts = [(many, zazap_ui.FONT_MESSAGE), ("😀", zazap_ui.FONT_MESSAGE)]
+    let shown = emoji_in_view(2.0, texts)
+    assert shown.len() == MAX_EMOJI_PICS && emoji_in_view(2.0, texts) == shown
+    for x in shown { d.glyphs.pics.push(EmojiPic { text: x.0.clone(), side: x.1, image: ui.ImageId.none() }) }
+    for x in emoji_in_view(2.0, texts) { assert has_pic(d.glyphs, x.0, x.1) }
+    // Something else comes into view: only what left is let go.
+    let next = [(shown[0].0.clone(), zazap_ui.FONT_MESSAGE), ("😀", zazap_ui.FONT_MESSAGE)]
+    drop_hidden(mut d, emoji_in_view(2.0, next))
+    assert d.glyphs.pics.len() == 1u64 && d.glyphs.pics[0].text == shown[0].0
+}
+
+test "windows share the count of wrong passcodes, and a wait counts for all of them" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_lock_")?
+        defer std.r#test.TempDir.close(move td)?
+        let p = make_passcode("certa") ?? { assert false; return }
+        let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+        d.prefs_dir = td.path().clone()
+        d.lock_path = std.path.join(td.path(), "lock")
+        d.passcode = .Some(p.clone())
+        zazap_ui.start_locked(mut d.app.lock, 0u32)
+        // Another window already had five wrong tries: this one waits too, even with the right one.
+        p.fails = 5u32
+        assert save_lock(d.lock_path, p)
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Typed("certa")))
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Submit))
+        assert lock_work(mut d) && d.app.lock.phase is wadesk.LockState.LockedOut && d.app.lock.fails == 5u32 && d.app.lock.wait_s == 30u32
+        for _i in 0..30u64 { zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Second)) }
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Typed("errada")))
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Submit))
+        assert lock_work(mut d) && d.app.lock.fails == 6u32
+        if load_lock(d.lock_path) is SavedLock.Saved(now) { assert now.fails == 6u32 } else { assert false }
+        for _i in 0..60u64 { zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Second)) }
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Typed("certa")))
+        zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Submit))
+        assert lock_work(mut d) && d.app.lock.phase is wadesk.LockState.Unlocked && d.app.lock.fails == 0u32
+    }
+}
+
+test "an account that leaves takes its recordings, pictures and dialogs with it" {
+    let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+    d.voice.notes.push([1u8, 2u8])
+    d.photos.push(Photo { name: "avatar-1", side: 64u64, image: ui.ImageId.none() })
+    d.told.push(3u64)
+    d.dialog_chat = .Some(3u64)
+    d.saving = .Some(d.app.preview.file.clone())
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.Unlink))
+    assert d.account != d.app.account
+    forget_files(mut d)
+    assert d.account == d.app.account && d.voice.notes.is_empty() && d.photos.is_empty() && d.told.is_empty() && d.dialog_chat is .None && d.saving is .None
+}
+
+test "an attached voice file shows its length and damaged sound is refused by name" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_voice_")?
+        defer std.r#test.TempDir.close(move td)?
+        let good = std.path.join(td.path(), "voz.ogg")
+        let bytes = zazap_ui.demo_file(zazap_ui.DEMO_VOICE)
+        std.sys.Fs.write(good, bytes)?
+        let ev = attach_event(good, "")
+        if ev is zazap_ui.AppEvent.AttachReady(a) { assert a.seconds == 24u64 && zazap_ui.plays_here(a) } else { assert false }
+        let note = zazap_ui.attachment(wamedia.MediaKind.Audio, "voz.ogg", "audio/ogg", 1u64, zazap_ui.MediaSource.File(good.clone()))
+        assert open_voice(note, [], "") is OpenedVoice.Ready(_)
+        bytes[9_000u64] = bytes[9_000u64] ^ 1u8
+        std.sys.Fs.write(good, bytes)?
+        assert open_voice(note, [], "") is OpenedVoice.Bad("Áudio danificado")
+        note.source = zazap_ui.MediaSource.Recorded(3u64)
+        assert open_voice(note, [], "") is OpenedVoice.Bad(_)
+        // The levels of every voice message on screen get measured, and a bad file is not retried.
+        let d = new_demo(zazap_ui.ThemeId.ClassicDark)
+        assert run_script(mut d, "chat:3") is .None
+        let turns = 0u64
+        while scan_levels(mut d) { turns += 1u64; assert turns < 100u64 }
+        let m = zazap_ui.find_message(d.app, 3u64, 2u64) ?? return
+        if m.media is .Some(a) { assert a.wave.len() == waaudio.WAVE_BARS } else { assert false }
+    }
+}
+
+/// Every name the screen reader gets, in tree order.
+pub struct NameList { pub d: Demo, pub names: Vec<str> }
+
+impl ui.engine.Backend for NameList {
+    fn present(mut sh: NameList, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind) {
+        let _ = (decl.len(), shown.live_row_len(), out.hits.len(), kind)
+    }
+    fn access(mut sh: NameList, a: ui.engine.Access) { for n in reader_tree(a, sh.d, true).nodes { sh.names.push(n.name.clone()) } }
+    fn fullscreen(mut sh: NameList) { sh.names.clear() }
+    fn projects_paint() -> bool { false }
+}
+
+priv fn names_on(d: Demo) -> Vec<str> {
+    let w = ui.Scene.open<Msg>(256, d.win_w, d.win_h)
+    w.prefer(.Instant)
+    let sh = NameList { d: d.clone(), names: [] }
+    let _ = w.step_with(d, mut sh, ui.OutlineText {}, test_draw)
+    sh.names
+}
+
+priv fn layout_of(d: Demo) -> Vec<ui.LayoutFinding> {
+    ui.lint_layout(drawn(d), ui.LayoutLintConfig { theme: ui.tokens.Theme.Dark, min_hit_pt: MIN_TARGET })
+}
+
+/// Interface text still in Portuguese on any screen of `locale`, and layouts its words break.
+priv fn untranslated(locale: str) -> str needs { std.sys.Fs } {
+    let bad = ""
+    for state in screens() {
+        if state.starts_with("locale:") { continue }
+        for size in [(793.0f32, 496.0f32), (360.0f32, 560.0f32)] {
+            let d = staged(zazap_ui.ThemeId.ClassicDark, size.0, size.1, if state.is_empty() { "locale:${locale}" } else { "locale:${locale},${state}" })
+            for name in names_on(d) {
+                if zazap_ui.is_translated(name) && zazap_ui.tr(locale, name) != name { bad.push(" ${state}: ${name}") }
+            }
+            let found = layout_of(d)
+            // A picture cut by the edge of the scrolled history is there in every language.
+            if found.len() > layout_of(staged(zazap_ui.ThemeId.ClassicDark, size.0, size.1, state)).len() {
+                for f in found { bad.push(" ${state} ${size.0}: ${f.detail} ${f.measured}/${f.limit}") }
+            }
+        }
+    }
+    bad
+}
+
+test "no screen keeps Portuguese interface text in English" {
+    provide { std.sys.Host } { assert untranslated("en") == "" }
+}
+
+test "no screen keeps Portuguese interface text in Spanish" {
+    provide { std.sys.Host } { assert untranslated("es") == "" }
+}
+
+test "no screen keeps Portuguese interface text in French" {
+    provide { std.sys.Host } { assert untranslated("fr") == "" }
+}
+
+test "no screen keeps Portuguese interface text in German" {
+    provide { std.sys.Host } { assert untranslated("de") == "" }
+}
+
+test "no screen keeps Portuguese interface text in Italian" {
+    provide { std.sys.Host } { assert untranslated("it") == "" }
+}
+
+test "no screen keeps Portuguese interface text in Russian" {
+    provide { std.sys.Host } { assert untranslated("ru") == "" }
 }

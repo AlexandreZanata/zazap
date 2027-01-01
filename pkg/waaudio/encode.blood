@@ -1,0 +1,187 @@
+/// Encodes recorded speech as Opus: one channel, 20 ms packets, music layer only, which any Opus
+/// decoder reads. Around 32 kbit/s, less when it is quiet.
+namespace waaudio
+
+/// Samples the decoder must drop from the start: what the overlap of the first frame adds.
+pub const ENCODER_DELAY: u64 = 120u64
+const FRAME: u64 = 960u64
+
+pub struct OpusEncoder {
+    priv turns: Turns,
+    priv trigs: Vec<Vec<f32>>,
+    /// The end of the last frame, after the boost of high pitches.
+    priv tail: Vec<f32>,
+    priv last: f32,
+    priv energy: Vec<f32>,
+    priv seed: u64,
+    priv loud: f32,
+    priv first: bool,
+    /// State of the entropy coder after the last packet, to compare with a decoder's.
+    pub rng: u64,
+}
+
+pub fn new_opus_encoder() -> OpusEncoder {
+    OpusEncoder { turns: new_turns(), trigs: [trig_table(240u64), trig_table(1920u64)], tail: Vec.filled(OVERLAP, 0.0f32), last: 0.0, energy: Vec.filled(BANDS, 0.0f32), seed: 0u64, loud: 0.0, first: true, rng: 0u64 }
+}
+
+/// Lines of a block of `tr.len()` samples that starts at `from` in `x` and reaches `OVERLAP`
+/// further; they go `stride` apart into `out` from `to` on.
+fn mdct(t: Turns, tr: [f32], x: [f32], from: u64, mut out: Vec<f32>, to: u64, stride: u64) {
+    let n2 = tr.len()
+    let n4 = n2 / 2u64
+    let half = OVERLAP / 2u64
+    let edge = (OVERLAP + 3u64) >> 2u64
+    let y: Vec<f32> = Vec.filled(n2, 0.0f32)
+    for i in 0..n4 {
+        let (a, b) = (from + half + 2u64 * i, from + n2 - 1u64 + half - 2u64 * i)
+        let (re, im) = (x[b], x[a])
+        if i < edge {
+            let (w1, w2) = (t.window[half + 2u64 * i], t.window[half - 1u64 - 2u64 * i])
+            re = w2 * x[a + n2] + w1 * x[b]
+            im = w1 * x[a] - w2 * x[b - n2]
+        } else if i >= n4 - edge {
+            let k = 2u64 * (i + edge - n4)
+            let (w1, w2) = (t.window[k], t.window[OVERLAP - 1u64 - k])
+            re = w2 * x[b] - w1 * x[a - n2]
+            im = w2 * x[a] + w1 * x[b + n2]
+        }
+        y[2u64 * i] = (re * tr[i] - im * tr[n4 + i]) / n4.to_f32()
+        y[2u64 * i + 1u64] = (im * tr[i] + re * tr[n4 + i]) / n4.to_f32()
+    }
+    fft(t, mut y, n4)
+    for i in 0..n4 {
+        let (re, im) = (y[2u64 * i], y[2u64 * i + 1u64])
+        out[to + 2u64 * i * stride] = im * tr[n4 + i] - re * tr[i]
+        out[to + stride * (n2 - 1u64 - 2u64 * i)] = re * tr[n4 + i] + im * tr[i]
+    }
+}
+
+/// True when the frame starts much louder than what came before it, in steps of 2.5 ms.
+priv fn has_attack(x: [f32]) -> bool {
+    let past = 0.0f32
+    for b in 0..9u64 {
+        let e = 1.0f32
+        for i in 0..120u64 { e += x[b * 120u64 + i] * x[b * 120u64 + i] }
+        if b > 0u64 && e > 12.0 * past && e > 4000000.0 { return true }
+        past = if b == 0u64 { e } else { std.num.max<f32>(e, 0.6 * past) }
+    }
+    false
+}
+
+/// Bytes for a frame: more for loud and busy ones.
+priv fn frame_budget(mut e: OpusEncoder, logs: [f32], attack: bool) -> u64 {
+    let level = -28.0f32
+    for v in logs { level = std.num.max<f32>(level, v) }
+    e.loud = std.num.max<f32>(level, e.loud - 0.02)
+    if level < -3.0 { return 12u64 }
+    let below = e.loud - level
+    let n = if below > 7.0 { 30u64 } else if below > 4.0 { 50u64 } else { 80u64 }
+    if attack { n + 30u64 } else { n }
+}
+
+/// Encodes 960 samples of 48 kHz sound, sized as 16-bit, as one packet.
+pub fn OpusEncoder.encode(mut e: OpusEncoder, sound: [f32]) -> Vec<u8> {
+    let x = e.tail.clone()
+    for i in 0..FRAME {
+        let v = if i < sound.len() { sound[i] } else { 0.0f32 }
+        if !std.f32.is_finite(v) { v = 0.0 }
+        x.push(v - 0.8500061 * e.last)
+        e.last = v
+    }
+    for i in 0..OVERLAP { e.tail[i] = x[FRAME + i] }
+    let attack = has_attack(x)
+    let lines: Vec<f32> = Vec.filled(FRAME, 0.0f32)
+    if attack { for b in 0..8u64 { mdct(e.turns, e.trigs[0], x, b * 120u64, mut lines, b, 8u64) } } else { mdct(e.turns, e.trigs[1], x, 0u64, mut lines, 0u64, 1u64) }
+    let logs: Vec<f32> = []
+    for i in 0..BANDS {
+        let (from, to) = (BAND_EDGES[i].to_u64() * 8u64, BAND_EDGES[i + 1u64].to_u64() * 8u64)
+        let sum = 0.000000000000000000000000001f32
+        for j in from..to { sum += lines[j] * lines[j] }
+        let size = std.f32.sqrt(sum)
+        for j in from..to { lines[j] = lines[j] / size }
+        logs.push(std.num.max<f32>(-28.0, std.f32.log2(size) - BAND_MEANS[i]))
+    }
+    let rc = range_writer(frame_budget(mut e, logs, attack))
+    write_celt(mut e, mut rc, mut lines, logs, attack)
+    // 20 ms of full-band music for one channel, one frame.
+    let out: Vec<u8> = [0xF8u8]
+    for b in rc.finish() { out.push(b) }
+    e.rng = rc.rng
+    out
+}
+
+priv fn write_celt(mut e: OpusEncoder, mut rc: RangeCoder, mut lines: Vec<f32>, logs: [f32], attack: bool) {
+    let f = Frame { start: 0u64, end: BANDS, channels: 1u64, size: 3u64 }
+    let bits = (rc.storage * 8u64).to_i64()
+    let _ = rc.flag(false, 15u64)
+    let _ = rc.flag(false, 1u64)
+    let _ = rc.flag(attack, 3u64)
+    let _ = rc.flag(e.first, 3u64)
+    let wrong = write_coarse(mut rc, mut e.energy, f, logs, e.first)
+    e.first = false
+    // Short blocks keep their sharp timing; long ones their sharp pitch.
+    let wish: Vec<bool> = Vec.filled(BANDS, attack)
+    let changes = code_changes(mut rc, f, attack, wish)
+    let _ = rc.icdf(2u64, SPREAD_ICDF, 0u64, 5u64)
+    let caps = band_caps(f)
+    let (boosts, left) = code_boosts(mut rc, f, caps, bits << 3i64)
+    if rc.tell_frac() + 48i64 <= left { let _ = rc.icdf(5u64, TRIM_ICDF, 0u64, 7u64) }
+    let budget = (bits << 3i64) - rc.tell_frac() - 1i64
+    let hole_bit = if attack && budget >= 40i64 { 8i64 } else { 0i64 }
+    let s = share_bits(mut rc, f, boosts, caps, 5i64, budget - hole_bit)
+    for i in 0..BANDS {
+        if s.fine[i] <= 0i64 { continue }
+        let steps = 1u64 << s.fine[i].to_u64()
+        let q = limit(std.f32.floor((wrong[i] + 0.5) * steps.to_f32()).to_i64(), 0i64, steps.to_i64() - 1i64)
+        let _ = rc.raw(q.to_u64(), s.fine[i].to_u64())
+        wrong[i] = wrong[i] - ((q.to_f32() + 0.5) / steps.to_f32() - 0.5)
+        e.energy[i] = e.energy[i] + (q.to_f32() + 0.5) / steps.to_f32() - 0.5
+    }
+    let _ = code_bands(mut rc, mut lines, f, FRAME, s, attack, 2u64, changes, (bits << 3i64) - hole_bit, mut e.seed, true)
+    if hole_bit > 0i64 { let _ = rc.raw(1u64, 1u64) }
+    let spare = bits - rc.tell()
+    for round in 0..2u64 {
+        for i in 0..BANDS {
+            if spare < 1i64 { break }
+            if s.fine[i] >= 8i64 || s.late[i] != (round == 1u64) { continue }
+            let q = if wrong[i] < 0.0 { 0u64 } else { 1u64 }
+            let _ = rc.raw(q, 1u64)
+            let d = (q.to_f32() - 0.5) / (1u64 << (s.fine[i].to_u64() + 1u64)).to_f32()
+            e.energy[i] = e.energy[i] + d
+            wrong[i] = wrong[i] - d
+            spare = spare - 1i64
+        }
+    }
+}
+
+/// Writes the energy of each band to the nearest step, and returns what is left over.
+priv fn write_coarse(mut rc: RangeCoder, mut energy: Vec<f32>, f: Frame, logs: [f32], intra: bool) -> Vec<f32> {
+    let (coef, beta) = energy_memory(f.size, intra)
+    let model = (f.size * 2u64 + if intra { 1u64 } else { 0u64 }) * 42u64
+    let budget = (rc.storage * 8u64).to_i64()
+    let carry = 0.0f32
+    let out: Vec<f32> = []
+    for i in f.start..f.end {
+        let old = std.num.max<f32>(-9.0, energy[i])
+        let d = logs[i] - coef * old - carry
+        let q = std.f32.floor(0.5 + d).to_i64()
+        let room = budget - rc.tell()
+        let spare = room - 3i64 * (f.end - i).to_i64()
+        if i != f.start && spare < 24i64 { q = std.num.min<i64>(1i64, q) }
+        if i != f.start && spare < 16i64 { q = std.num.max<i64>(-1i64, q) }
+        if room >= 15i64 {
+            let at = model + 2u64 * std.num.min<u64>(i, 20u64)
+            q = code_step(mut rc, q, ENERGY_MODEL[at].to_u64() << 7u64, ENERGY_MODEL[at + 1u64].to_u64() << 6u64)
+        } else if room >= 2i64 {
+            q = limit(q, -1i64, 1i64)
+            let _ = rc.icdf(if q == 0i64 { 0u64 } else if q < 0i64 { 1u64 } else { 2u64 }, SMALL_ENERGY_ICDF, 0u64, 2u64)
+        } else if room >= 1i64 {
+            q = limit(q, -1i64, 0i64)
+            let _ = rc.flag(q < 0i64, 1u64)
+        } else { q = -1i64 }
+        out.push(d - q.to_f32())
+        energy[i] = coef * old + carry + q.to_f32()
+        carry += q.to_f32() - beta * q.to_f32()
+    }
+    out
+}

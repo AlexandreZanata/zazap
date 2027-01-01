@@ -64,10 +64,20 @@ SCREENS = [
     ("business", "classic-dark", "section:business,product:1"),
     ("settings-appearance", "classic-dark", "settings:appearance"),
     ("settings-general", "minimal-light", "settings:general"),
-    ("settings-notifications", "classic-light", "settings:notifications"),
+    ("settings-notifications", "classic-light", "desktop,settings:notifications"),
     ("settings-privacy", "minimal-dark", "settings:privacy"),
     ("settings-network", "classic-dark", "settings:network,proxy"),
     ("settings-devices", "minimal-light", "settings:devices"),
+    ("notifications-unavailable", "minimal-dark", "settings:notifications"),
+    ("voice-playing", "classic-dark", "chat:3,hear:2:9000"),
+    ("voice-recording", "classic-light", "chat:3,tape:7300"),
+    ("voice-no-microphone", "minimal-dark", "chat:3,tape:0:none"),
+    ("lock-create", "minimal-light", "settings:privacy,lock:create"),
+    ("lock-screen", "classic-dark", "lock:set,lock:on"),
+    ("lock-wrong", "minimal-dark", "lock:set,lock:on,lock:wrong"),
+    ("lang-de-settings", "classic-light", "locale:de,desktop,settings:notifications"),
+    ("lang-ru-business", "classic-dark", "locale:ru,section:business,product:1"),
+    ("arabic-emoji", "minimal-light", "chat:0,receive:0:مرحبا 👋 كيف حالك اليوم؟ 😀,receive:0:שלום לכולם ❤️🎉"),
 ]
 
 

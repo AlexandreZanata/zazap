@@ -12,7 +12,7 @@ pub fn WsTransport.connect(url: str, headers: [(str, str)], protocol: Option<str
         allow_insecure: false,
         allow_private_ips: false,
         connect_timeout_ms,
-        client: http.WsClientConfig { max_frame_bytes },
+        client: http.WsClientConfig { max_frame_bytes, max_message_bytes: max_frame_bytes },
     }
     let conn = try {
         http.WsConn.connect(url, headers, protocol, cfg)?
@@ -55,6 +55,8 @@ pub fn WsTransport.recv(mut t: WsTransport, timeout_ms: u64) -> Option<Vec<u8>> 
         let ev = try {
             http.WsConn.next_event(mut t.conn, dl)?
         } catch {
+            // Silence is not a loss: the connection stays open and what arrived in part is kept.
+            http.WsConnError.Transport(http.FetchError.Timeout) => return .None
             http.WsConnError.Protocol(_) => {
                 t.phase = TransportPhase.Failed
                 fail TransportError { kind: TransportErrorKind.Protocol }

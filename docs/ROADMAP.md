@@ -8,7 +8,7 @@ not fake success.
 
 ## Immediate beta-0.1 follow-up
 
-- [ ] **M5 live approval gap**: complete real companion QR and pair-code approval against WhatsApp with the
+- [ ] **M5 live approval gap** (QR exchange implemented and tested against an independent local server on 2027-01-01; only the run with the owner's phone is missing, see `docs/BETA.md`; pair code still local only): complete real companion QR and pair-code approval against WhatsApp with the
   owner's phone (Noise application-message protobuf `waWa6` handshake + server certificate verification +
   pair-device/pair-success protobuf validation); `login --live` must only report linked after real server
   acceptance and atomic credential save.
@@ -24,7 +24,7 @@ not fake success.
 - [x] **M8 — Media** (local media core/manager, mock CDN transfer, cache bounds, contract, benchmark; live CDN/account media remains gated by #9): image/audio/video/document download/upload, progressive media, thumbnails,
   download manager, drag-drop/paste, media limits/cache bounds.
 - [x] **M9 — Status / Channels / Communities** (local social core/store/contracts/benchmark; live server sync remains gated by #9): status, channels/newsletters, communities, view events.
-- [x] **M10 — Calls** (local signaling/lifecycle/media-state/permission core, contracts, benchmark; live WebRTC transport and OS capture portal pending): voice/video/group calls, signaling, screen sharing, permissions (platform dependent).
+- [x] **M10 — Calls** (local signaling/lifecycle/media-state/permission core, contracts, benchmark; SRTP, STUN and jitter buffer in `pkg/wartc` tested offline; DTLS, sockets and capture portals pending): voice/video/group calls, signaling, screen sharing, permissions (platform dependent).
 - [x] **M11 — Business** (local profile/catalog/quick-reply/label/order core, contracts, benchmark; live business server sync/payments pending #9/external): catalog, business profile, quick replies, labels, commerce features.
 - [x] **M12 — Desktop UX / WhatSie parity** (desktop settings/state/platform seams core, contracts, diagnostics; native tray/OS notification/portal/UI panel wiring remains documented platform gap): notifications, tray/unread badge, single-instance/profile lock,
   autostart, follow-system theme, interactive zoom/accessibility, clipboard/drag-drop/file dialogs, URL
@@ -51,3 +51,10 @@ not fake success.
 5. **F5 — CLI settings/profiles:** `--profile`, `settings --file [--set]`, `report-bug`, `update-check`.
 
 All F1–F5 implemented and validated locally in beta `0.1.013-12-31-2026`; live account validation (#9) remains pending.
+
+## Next milestone: messages with the real account
+
+Linking leaves the device passive. To receive and send, in this order: contact lookup on the server, other
+people's keys, one message to several devices, server acknowledgements, retry of messages that fail
+to open, and only then the active mode. Starting with the active mode would take messages from the server that
+this client cannot keep yet.

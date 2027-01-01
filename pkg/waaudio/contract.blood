@@ -1,0 +1,59 @@
+/// What the player and the recorder may do next. See docs/CONTRACTS.md.
+namespace waaudio
+
+@derive(Copy, Eq, Show)
+pub enum PlayPhase {
+    Stopped,
+    /// Waiting for the sound device.
+    Opening,
+    Playing,
+    Paused,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlayEvent { Play, Ready, Pause, Finish, Stop, Break }
+
+@derive(Copy, Eq, Show)
+pub enum RecordPhase {
+    Idle,
+    /// Waiting for the microphone.
+    Opening,
+    Recording,
+    Paused,
+    /// The microphone is gone; what was recorded is kept.
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RecordEvent { Start, Ready, Pause, Send, Discard, Break }
+
+@derive(Copy, Eq, Show)
+pub enum VoiceStepError { InvalidTransition }
+
+pub fn all_play_phases() -> Vec<PlayPhase> { [.Stopped, .Opening, .Playing, .Paused, .Failed] }
+pub fn all_play_events() -> Vec<PlayEvent> { [.Play, .Ready, .Pause, .Finish, .Stop, .Break] }
+pub fn all_record_phases() -> Vec<RecordPhase> { [.Idle, .Opening, .Recording, .Paused, .Failed] }
+pub fn all_record_events() -> Vec<RecordEvent> { [.Start, .Ready, .Pause, .Send, .Discard, .Break] }
+
+/// Total transition function: 5 phases x 6 events = 30 pairs, 14 valid.
+pub fn play_step(p: PlayPhase, ev: PlayEvent) -> Result<PlayPhase, VoiceStepError> {
+    match p {
+        .Stopped => match ev { .Play => .Ok(.Opening), _ => .Err(.InvalidTransition) },
+        .Opening => match ev { .Ready => .Ok(.Playing), .Pause => .Ok(.Paused), .Stop => .Ok(.Stopped), .Break => .Ok(.Failed), _ => .Err(.InvalidTransition) },
+        .Playing => match ev { .Pause => .Ok(.Paused), .Finish | .Stop => .Ok(.Stopped), .Break => .Ok(.Failed), _ => .Err(.InvalidTransition) },
+        .Paused => match ev { .Play => .Ok(.Opening), .Stop => .Ok(.Stopped), .Break => .Ok(.Failed), _ => .Err(.InvalidTransition) },
+        .Failed => match ev { .Play => .Ok(.Opening), .Stop => .Ok(.Stopped), _ => .Err(.InvalidTransition) },
+    }
+}
+
+/// Total transition function: 5 phases x 6 events = 30 pairs, 16 valid.
+pub fn record_step(p: RecordPhase, ev: RecordEvent) -> Result<RecordPhase, VoiceStepError> {
+    match p {
+        .Idle => match ev { .Start => .Ok(.Opening), _ => .Err(.InvalidTransition) },
+        .Opening => match ev { .Ready => .Ok(.Recording), .Pause => .Ok(.Paused), .Discard => .Ok(.Idle), .Break => .Ok(.Failed), _ => .Err(.InvalidTransition) },
+        .Recording => match ev { .Pause => .Ok(.Paused), .Send | .Discard => .Ok(.Idle), .Break => .Ok(.Failed), _ => .Err(.InvalidTransition) },
+        .Paused => match ev { .Start => .Ok(.Opening), .Send | .Discard => .Ok(.Idle), .Break => .Ok(.Failed), _ => .Err(.InvalidTransition) },
+        .Failed => match ev { .Start => .Ok(.Opening), .Send | .Discard => .Ok(.Idle), _ => .Err(.InvalidTransition) },
+    }
+}

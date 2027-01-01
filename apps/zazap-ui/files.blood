@@ -49,6 +49,8 @@ fn read_bounded(path: str, limit: u64) -> Loaded needs { std.sys.Fs } {
 
 fn read_source(a: zazap_ui.Attachment, cache_dir: str) -> Loaded needs { std.sys.Fs } {
     match a.source {
+        // Only the player has these.
+        zazap_ui.MediaSource.Recorded(_) => Loaded.Missing,
         zazap_ui.MediaSource.Demo(id) => Loaded.Bytes(zazap_ui.demo_file(id)),
         zazap_ui.MediaSource.Cache(id) => match cache_path(cache_dir, id) {
             .Some(path) => read_bounded(path, zazap_ui.MAX_DOC_BYTES),
@@ -138,31 +140,52 @@ fn turn_document(mut d: Demo) -> zazap_ui.AppEvent {
     zazap_ui.AppEvent.PreviewPartial(gen, partial)
 }
 
-/// Writes a copy of the open file to `dir`; the text is what the header announces.
-fn save_copy(a: zazap_ui.Attachment, cache_dir: str, dir: str) -> str needs { std.sys.Fs } {
-    if dir.is_empty() { return "Não encontrei a pasta de downloads." }
-    let name = if wamedia.valid_filename(a.name) && !a.name.contains("/") { a.name.clone() } else {
-        if a.mime == "image/jpeg" { "imagem.jpg" } else if a.mime == "image/png" { "imagem.png" } else { "arquivo" }
+/// A safe file name for a copy.
+fn copy_name(a: zazap_ui.Attachment) -> str {
+    if wamedia.valid_filename(a.name) && !a.name.contains("/") { return a.name.clone() }
+    if a.mime == "image/jpeg" { "imagem.jpg" } else if a.mime == "image/png" { "imagem.png" } else { "arquivo" }
+}
+
+/// Writes a copy where the system's dialog said; the dialog already asked about replacing a file.
+fn save_to(s: zazap_ui.AppState, file: zazap_ui.Attachment, cache_dir: str, path: str) -> str needs { std.sys.Fs } {
+    match read_source(file, cache_dir) {
+        Loaded.Bytes(bytes) => {
+            try { std.sys.Fs.write_atomic(path, bytes)? } catch { std.sys.IoError { .. } => return say_with(s, "Não consegui salvar em {0}.", [path.clone()]) }
+            say_with(s, "Salvo em {0}", [path.clone()])
+        }
+        _ => say(s, "O arquivo não está mais disponível."),
     }
+}
+
+/// Writes a copy of `a` to `dir`; the text is what the header announces.
+fn save_copy(s: zazap_ui.AppState, a: zazap_ui.Attachment, cache_dir: str, dir: str) -> str needs { std.sys.Fs } {
+    if dir.is_empty() { return say(s, "Não encontrei a pasta de downloads.") }
+    let name = copy_name(a)
     match read_source(a, cache_dir) {
         Loaded.Bytes(bytes) => {
-            if !ensure_dir(dir) { return "Não consegui abrir ${dir}." }
+            if !ensure_dir(dir) { return say_with(s, "Não consegui abrir {0}.", [dir.clone()]) }
             let n = 1u64
             while n < 1_000u64 {
                 let path = std.path.join(dir, zazap_ui.numbered_name(name, n))
                 if !(std.sys.Fs.exists(path) ?? true) {
-                    try { std.sys.Fs.write_atomic(path, bytes)? } catch { std.sys.IoError { .. } => return "Não consegui salvar em ${dir}." }
-                    return "Salvo em ${path}"
+                    try { std.sys.Fs.write_atomic(path, bytes)? } catch { std.sys.IoError { .. } => return say_with(s, "Não consegui salvar em {0}.", [dir.clone()]) }
+                    return say_with(s, "Salvo em {0}", [path])
                 }
                 n += 1u64
             }
-            "Já existem cópias demais deste arquivo em ${dir}."
+            say_with(s, "Já existem cópias demais deste arquivo em {0}.", [dir.clone()])
         }
-        _ => "O arquivo não está mais disponível.",
+        _ => say(s, "O arquivo não está mais disponível."),
     }
 }
 
 /// Checks the file the person typed and describes it, or says why it cannot be attached.
+/// Length of a voice message; 0 when the file is not one, and the player then says why.
+priv fn voice_seconds(bytes: [u8]) -> u64 {
+    let f = waaudio.open_opus(bytes) ?? return 0u64
+    std.num.max<u64>(1u64, f.samples / 48_000u64)
+}
+
 fn attach_event(path: str, home: str) -> zazap_ui.AppEvent needs { std.sys.Fs } {
     let full = if path.starts_with("~/") && !home.is_empty() { std.path.join(home, path[2u64..path.len()].clone()) } else { path.clone() }
     let name = std.path.file_name(full) ?? ""
@@ -181,6 +204,7 @@ fn attach_event(path: str, home: str) -> zazap_ui.AppEvent needs { std.sys.Fs } 
             a.phase = wamedia.TransferPhase.Queued
             a.upload = true
             a.done = 0u64
+            if zazap_ui.plays_here(a) { a.seconds = voice_seconds(bytes) }
             zazap_ui.AppEvent.AttachReady(move a)
         }
     }

@@ -23,7 +23,7 @@ fn link_screen(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayou
         v.spacer("link-gap", fx(0.0), fx(10.0))
         link_demo(mut v, s)
     }
-    v.describe_pane_title("Vincular dispositivo")
+    v.describe_pane_title(say(s, "Vincular dispositivo"))
 }
 
 priv fn link_words(mut v: ui.View<Msg>, s: zazap_ui.AppState, short: bool) {
@@ -35,12 +35,12 @@ priv fn link_words(mut v: ui.View<Msg>, s: zazap_ui.AppState, short: bool) {
             icon_mark(mut v, "logo", Icon.ZazapLogo, 28.0, col(mark), col(letter))
             label(mut v, "name", "Zazap", t, zazap_ui.ColorRole.Text, 17.0, ui.FACE_BOLD)
         }
-        label(mut v, "title", "Vincule este computador", t, zazap_ui.ColorRole.Text, 14.0, ui.FACE_SEMIBOLD)
+        label(mut v, "title", say(s, "Vincule este computador"), t, zazap_ui.ColorRole.Text, 14.0, ui.FACE_SEMIBOLD)
         v.describe_heading()
         let steps = if phone {
-            ["Informe o número do celular com DDI e DDD.", "Digite no celular o código mostrado aqui.", "Aprove o novo dispositivo no celular."]
+            [say(s, "Informe o número do celular com DDI e DDD."), say(s, "Digite no celular o código mostrado aqui."), say(s, "Aprove o novo dispositivo no celular.")]
         } else {
-            ["Abra o WhatsApp no celular.", "Entre em Dispositivos conectados e toque em Conectar dispositivo.", "Aponte a câmera para o código ao lado."]
+            [say(s, "Abra o WhatsApp no celular."), say(s, "Entre em Dispositivos conectados e toque em Conectar dispositivo."), say(s, "Aponte a câmera para o código ao lado.")]
         }
         if !short || phone {
             for i in 0..steps.len() {
@@ -59,40 +59,40 @@ priv fn link_side(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
         match s.link {
             zazap_ui.LinkPhase.ShowingQr | zazap_ui.LinkPhase.QrExpired => {
                 let expired = s.link is zazap_ui.LinkPhase.QrExpired
-                qr_frame(mut v, expired)
+                qr_frame(mut v, s, expired)
                 if expired {
-                    label(mut v, "state", "O código expirou", t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
+                    label(mut v, "state", say(s, "O código expirou"), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
                     v.describe_live_polite()
-                    text_button(mut v, t, "refresh", Icon.Retry, "Gerar novo código", Tone.Primary, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.RefreshQr)))
-                } else { label(mut v, "state", "Exemplo: não é um código válido", t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR) }
-                text_button(mut v, t, "use-phone", Icon.Phone, "Usar número de telefone", Tone.Plain, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.UsePhone)))
+                    text_button(mut v, t, "refresh", Icon.Retry, say(s, "Gerar novo código"), Tone.Primary, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.RefreshQr)))
+                } else { label(mut v, "state", say(s, "Exemplo: não é um código válido"), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR) }
+                text_button(mut v, t, "use-phone", Icon.Phone, say(s, "Usar número de telefone"), Tone.Plain, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.UsePhone)))
             }
             zazap_ui.LinkPhase.EnteringPhone => {
                 let ok = zazap_ui.valid_phone(s.phone)
-                form_field(mut v, t, "phone", FieldWords { name: "Número de telefone com DDI", hint: "+55 11 98765-4321" }, zazap_ui.phone_label(s.phone), .Fill, false, { move text => act(zazap_ui.AppEvent.LinkPhone(move text)) })
+                form_field(mut v, t, "phone", FieldWords { name: say(s, "Número de telefone com DDI"), hint: "+55 11 98765-4321" }, zazap_ui.phone_label(s.phone), .Fill, false, { move text => act(zazap_ui.AppEvent.LinkPhone(move text)) })
                 v.key(ui.KeyIn.Enter, ui.Mods {}, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.SubmitPhone)))
-                label(mut v, "hint", if ok || s.phone.is_empty() { "Entre 10 e 15 dígitos, com o código do país" } else { "Número incompleto" }, t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+                label(mut v, "hint", if ok || s.phone.is_empty() { say(s, "Entre 10 e 15 dígitos, com o código do país") } else { say(s, "Número incompleto") }, t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
                 v.describe_live_polite()
-                text_button(mut v, t, "submit", Icon.None, "Gerar código", Tone.Primary, ok, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.SubmitPhone)))
-                text_button(mut v, t, "use-qr", Icon.QrCode, "Usar QR code", Tone.Plain, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.UseQr)))
+                text_button(mut v, t, "submit", Icon.None, say(s, "Gerar código"), Tone.Primary, ok, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.SubmitPhone)))
+                text_button(mut v, t, "use-qr", Icon.QrCode, say(s, "Usar QR code"), Tone.Plain, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.UseQr)))
             }
             zazap_ui.LinkPhase.ShowingCode => {
                 v.row("code", ui.Box { w: .Fill, h: fx(46.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Field))), radius: 8.0, border_w: 0.75, border: .Some(col(hue(t, zazap_ui.ColorRole.ControlBorder))) }) }) { mut v => label(mut v, "text", zazap_ui.DEMO_PAIR_CODE, t, zazap_ui.ColorRole.Text, 20.0, ui.FACE_MONO) }
-                label(mut v, "state", "Código de exemplo para ${zazap_ui.phone_label(s.phone)}", t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
-                text_button(mut v, t, "use-qr", Icon.QrCode, "Usar QR code", Tone.Plain, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.UseQr)))
+                label(mut v, "state", say_with(s, "Código de exemplo para {0}", [zazap_ui.phone_label(s.phone)]), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+                text_button(mut v, t, "use-qr", Icon.QrCode, say(s, "Usar QR code"), Tone.Plain, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.UseQr)))
             }
             zazap_ui.LinkPhase.Linking => {
                 icon(mut v, "icon", Icon.Laptop, 44.0, hue(t, zazap_ui.ColorRole.Text))
-                label(mut v, "state", "Vinculando…", t, zazap_ui.ColorRole.Text, 12.0, ui.FACE_MEDIUM)
+                label(mut v, "state", say(s, "Vinculando…"), t, zazap_ui.ColorRole.Text, 12.0, ui.FACE_MEDIUM)
                 v.describe_live_polite()
-                label(mut v, "hint", "Mantenha o celular conectado", t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+                label(mut v, "hint", say(s, "Mantenha o celular conectado"), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
             }
             zazap_ui.LinkPhase.Failed => {
                 icon(mut v, "icon", Icon.Alert, 40.0, hue(t, zazap_ui.ColorRole.Danger))
-                label(mut v, "state", "Não foi possível vincular", t, zazap_ui.ColorRole.Text, 12.0, ui.FACE_MEDIUM)
+                label(mut v, "state", say(s, "Não foi possível vincular"), t, zazap_ui.ColorRole.Text, 12.0, ui.FACE_MEDIUM)
                 v.describe_live_polite()
-                label(mut v, "hint", "Verifique a internet do celular e tente de novo", t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
-                text_button(mut v, t, "refresh", Icon.Retry, "Tentar novamente", Tone.Primary, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.RefreshQr)))
+                label(mut v, "hint", say(s, "Verifique a internet do celular e tente de novo"), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+                text_button(mut v, t, "refresh", Icon.Retry, say(s, "Tentar novamente"), Tone.Primary, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.RefreshQr)))
             }
             zazap_ui.LinkPhase.Linked => {}
         }
@@ -100,7 +100,7 @@ priv fn link_side(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
 }
 
 /// Dark modules on white in every theme, like a real code, dimmed when expired.
-priv fn qr_frame(mut v: ui.View<Msg>, expired: bool) {
+priv fn qr_frame(mut v: ui.View<Msg>, s: zazap_ui.AppState, expired: bool) {
     let n = zazap_ui.MOCK_QR_SIZE
     let cell = 5.0f32
     let side = n.to_f32() * cell + 20.0
@@ -124,7 +124,7 @@ priv fn qr_frame(mut v: ui.View<Msg>, expired: bool) {
         }
         if expired { v.col("again", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", Icon.Retry, 44.0, 0x101010u32) } }
     }
-    v.describe_image(if expired { "Código expirado" } else { "Exemplo de QR code, sem dados" })
+    v.describe_image(if expired { say(s, "Código expirado") } else { say(s, "Exemplo de QR code, sem dados") })
 }
 
 /// Explicit controls for the events a phone would cause.
@@ -132,10 +132,10 @@ priv fn link_demo(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
     let t = s.theme
     let steps: Vec<(zazap_ui.LinkEvent, str)> = []
     for x in [
-        (zazap_ui.LinkEvent.Confirmed, "Simular aprovação"), (zazap_ui.LinkEvent.Complete, "Simular conclusão"),
-        (zazap_ui.LinkEvent.Expire, "Simular expiração"), (zazap_ui.LinkEvent.Fail, "Simular falha"),
+        (zazap_ui.LinkEvent.Confirmed, say(s, "Simular aprovação")), (zazap_ui.LinkEvent.Complete, say(s, "Simular conclusão")),
+        (zazap_ui.LinkEvent.Expire, say(s, "Simular expiração")), (zazap_ui.LinkEvent.Fail, say(s, "Simular falha")),
     ] { if zazap_ui.link_step(s.link, x.0) is .Ok(_) { steps.push((x.0, x.1.clone())) } }
-    label(mut v, "demo-note", "Demonstração local: vincular de verdade exige aprovação no celular.", t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+    label(mut v, "demo-note", say(s, "Demonstração local: vincular de verdade exige aprovação no celular."), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
     if !steps.is_empty() {
         v.spacer("demo-gap", fx(0.0), fx(7.0))
         v.row("demo-steps", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>

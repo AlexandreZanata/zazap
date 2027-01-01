@@ -374,6 +374,12 @@ fn timed_file(kind: wamedia.MediaKind, name: str, bytes: u64, seconds: u64) -> A
     a
 }
 
+fn voice_file(name: str, bytes: u64, seconds: u64) -> Attachment {
+    let a = attachment(wamedia.MediaKind.Audio, name, mime_for_name(name), bytes, MediaSource.Demo(DEMO_VOICE))
+    a.seconds = seconds
+    a
+}
+
 pub fn demo_chats() -> Vec<ChatData> {
     let out: Vec<ChatData> = []
     // 0 — Abastevo Dev (five messages from the references).
@@ -411,7 +417,7 @@ pub fn demo_chats() -> Vec<ChatData> {
     ] })
     out.push(ChatData { chat_id: 3u64, messages: [
         outgoing(1u64, "Consegue me explicar o caminho?", "14:50"),
-        with_media(incoming(2u64, "", "", "14:55"), timed_file(wamedia.MediaKind.Audio, "audio-1455.ogg", 98_304u64, 24u64)),
+        with_media(incoming(2u64, "", "", "14:55"), voice_file("audio-1455.ogg", 98_304u64, 24u64)),
     ] })
     out.push(ChatData { chat_id: 4u64, messages: [
         with_media(incoming(1u64, "Pai", "Aniversário da vovó", "13:58"), in_transfer(timed_file(wamedia.MediaKind.Video, "aniversario.mp4", 18_874_368u64, 73u64), wamedia.TransferPhase.Evicted, 0u64)),

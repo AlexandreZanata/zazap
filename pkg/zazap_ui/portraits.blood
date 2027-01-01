@@ -1,0 +1,56 @@
+/// Which profile pictures the screen needs. They come from the cache folder; a missing or damaged
+/// file leaves the drawn portrait in place.
+namespace zazap_ui
+
+/// Picture of the person using the app.
+pub const MY_PHOTO: str = "avatar-me"
+
+pub fn photo_name(contact: u64) -> str { "avatar-${contact}" }
+
+/// Picture of a message's author. Only people with a conversation of their own have one.
+pub fn author_photo(s: AppState, author: str) -> str {
+    for c in s.contacts { if !c.is_group && c.name == author { return photo_name(c.id) } }
+    ""
+}
+
+/// The call screen is open, including the moment after the call ended.
+pub fn in_call(s: AppState) -> bool { !(s.call.phase is wacall.CallPhase.Idle) }
+
+/// Contacts of the chat list rows that are on screen, or nearly.
+pub fn rows_in_view(s: AppState) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if !lists_chats(s.section) { return out }
+    let l = frame(s)
+    let ids = filtered_chat_ids(s)
+    let (first, end) = visible_uniform_range(s.list_scroll, list_view_h(l), l.row_h, ids.len(), 2u64)
+    for i in first..end { out.push(ids[i]) }
+    out
+}
+
+/// Names of the pictures to draw now, without repetition. Blurred names hide the faces too.
+pub fn photos_in_view(s: AppState, rows: [u64]) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.settings.privacy_blur || is_locked(s.lock) { return out }
+    out.push(MY_PHOTO.clone())
+    want_photo(mut out, photo_name(s.active_chat))
+    for id in rows { want_photo(mut out, photo_name(id)) }
+    if in_call(s) { want_photo(mut out, photo_name(s.call.contact)) }
+    if shows_chat(s.section) {
+        if chat_index(s, s.active_chat) is .Some(ci) {
+            let seen = s.msg_index.visible(s.msg_scroll, message_view_units(frame(s), composer_extra(s)), 2u64)
+            for i in seen.first..std.num.min<u64>(seen.end, s.chats[ci].messages.len()) {
+                let m = s.chats[ci].messages[i]
+                if !m.from_me && !m.author.is_empty() { want_photo(mut out, author_photo(s, m.author)) }
+            }
+        }
+    }
+    if !lists_chats(s.section) {
+        for x in section_items(s) { want_photo(mut out, x.photo) }
+        if s.section is Section.Communities { for x in demo_communities() { for g in x.groups { want_photo(mut out, photo_name(g)) } } }
+    }
+    out
+}
+
+priv fn want_photo(mut out: Vec<str>, name: str) {
+    if !name.is_empty() && !out.contains(name) { out.push(name.clone()) }
+}

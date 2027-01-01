@@ -1,0 +1,293 @@
+namespace zazap_ui
+
+priv fn all_lock_ui_events() -> Vec<LockUiEvent> {
+    [
+        LockUiEvent.Now, LockUiEvent.Form(LockForm.Create), LockUiEvent.Form(LockForm.Remove), LockUiEvent.Form(LockForm.None), LockUiEvent.Typed("x"), LockUiEvent.Again("x"),
+        LockUiEvent.Submit, LockUiEvent.Done(true), LockUiEvent.Done(false), LockUiEvent.Second, LockUiEvent.Forgot, LockUiEvent.Erase,
+    ]
+}
+
+/// Every situation the lock can be in when an event arrives, job included.
+priv fn all_lock_situations() -> Vec<LockUi> {
+    let out: Vec<LockUi> = []
+    for phase in wadesk.all_lock_states() {
+        for form in [LockForm.None, LockForm.Create, LockForm.Remove] {
+            for job in 0..5u64 {
+                let l = new_lock()
+                l.phase = phase
+                l.form = form
+                l.typed = "1234"
+                l.again = "1234"
+                l.forgot = true
+                l.wait_s = if phase is wadesk.LockState.LockedOut { 1u32 } else { 0u32 }
+                l.job = match job { 1u64 => .Some(LockJob.Create("1234")), 2u64 => .Some(LockJob.Check("1234")), 3u64 => .Some(LockJob.Remove("1234")), 4u64 => .Some(LockJob.Erase), _ => .None }
+                out.push(move l)
+            }
+        }
+    }
+    out
+}
+
+/// Where each situation may go, written from the rules and not from the code.
+priv fn lock_oracle(l: LockUi, ev: LockUiEvent) -> wadesk.LockState {
+    let open = l.phase is wadesk.LockState.Unlocked
+    let shut = l.phase is wadesk.LockState.Locked
+    let out = l.phase is wadesk.LockState.LockedOut
+    let none = l.phase is wadesk.LockState.Unconfigured
+    if ev is LockUiEvent.Now && open { return wadesk.LockState.Locked }
+    if ev is LockUiEvent.Second && out { return wadesk.LockState.Locked }
+    if ev is LockUiEvent.Done(ok) && ok {
+        if l.job is .Some(LockJob.Create(_)) && none { return wadesk.LockState.Unlocked }
+        if l.job is .Some(LockJob.Remove(_)) && open { return wadesk.LockState.Unconfigured }
+        if l.job is .Some(LockJob.Check(_)) && shut { return wadesk.LockState.Unlocked }
+        if l.job is .Some(LockJob.Erase) && (shut || out) { return wadesk.LockState.Unconfigured }
+    }
+    l.phase
+}
+
+test "lock screen: every situation and event goes where the rules say, and only a right answer opens it" {
+    let pairs = 0u64
+    for start in all_lock_situations() {
+        for ev in all_lock_ui_events() {
+            let l = start.clone()
+            let locked_now = lock_apply(mut l, ev)
+            assert l.phase == lock_oracle(start, ev)
+            assert locked_now == (ev is LockUiEvent.Now && start.phase is wadesk.LockState.Unlocked)
+            // Leaving a locked screen always took a finished check or an erase.
+            if is_locked(start) && !is_locked(l) { assert ev is LockUiEvent.Done(ok) && ok && !(start.job is .None) }
+            // A finished job never leaves the passcode in memory.
+            if ev is LockUiEvent.Done(_) && !(start.job is .None) { assert l.typed.is_empty() && l.again.is_empty() && l.job is .None }
+            pairs += 1u64
+        }
+    }
+    assert pairs == 4u64 * 3u64 * 5u64 * 12u64
+}
+
+priv fn answer_lock(mut l: LockUi, typed: str, ok: bool) {
+    let _ = lock_apply(mut l, LockUiEvent.Typed(typed.clone()))
+    let _ = lock_apply(mut l, LockUiEvent.Submit)
+    let _ = lock_apply(mut l, LockUiEvent.Done(ok))
+}
+
+test "a passcode is created, checked, limited after wrong tries and removed" {
+    let l = new_lock()
+    let _ = lock_apply(mut l, LockUiEvent.Form(LockForm.Create))
+    let _ = lock_apply(mut l, LockUiEvent.Typed("123"))
+    let _ = lock_apply(mut l, LockUiEvent.Submit)
+    assert l.job is .None && l.error == "Use de 4 a 64 caracteres."
+    let _ = lock_apply(mut l, LockUiEvent.Typed("senha"))
+    let _ = lock_apply(mut l, LockUiEvent.Again("senhas"))
+    let _ = lock_apply(mut l, LockUiEvent.Submit)
+    assert l.job is .None && l.error == "As senhas não são iguais."
+    let _ = lock_apply(mut l, LockUiEvent.Again("senha"))
+    let _ = lock_apply(mut l, LockUiEvent.Submit)
+    assert l.job is .Some(LockJob.Create(p)) && p == "senha"
+    let _ = lock_apply(mut l, LockUiEvent.Done(true))
+    assert l.phase is wadesk.LockState.Unlocked && l.form is LockForm.None
+    assert lock_apply(mut l, LockUiEvent.Now)
+    for _i in 0..4u64 { answer_lock(mut l, "nada", false) }
+    assert l.phase is wadesk.LockState.Locked && l.fails == 4u32 && l.error == "Senha incorreta."
+    answer_lock(mut l, "nada", false)
+    assert l.phase is wadesk.LockState.LockedOut && l.wait_s == 30u32
+    answer_lock(mut l, "senha", true)
+    assert is_locked(l)
+    for _i in 0..30u64 { let _ = lock_apply(mut l, LockUiEvent.Second) }
+    assert l.phase is wadesk.LockState.Locked && l.fails == 5u32
+    answer_lock(mut l, "senha", true)
+    assert l.phase is wadesk.LockState.Unlocked && l.fails == 0u32
+    let _ = lock_apply(mut l, LockUiEvent.Form(LockForm.Remove))
+    answer_lock(mut l, "senha", true)
+    assert l.phase is wadesk.LockState.Unconfigured
+    let waits: Vec<u32> = []
+    for n in 4u32..14u32 { waits.push(lockout_seconds(n)) }
+    assert waits == [0u32, 30u32, 60u32, 120u32, 240u32, 480u32, 900u32, 900u32, 900u32, 900u32]
+    let again = new_lock()
+    start_locked(mut again, 7u32)
+    assert again.phase is wadesk.LockState.LockedOut && again.wait_s == 120u32
+}
+
+test "the passcode field shows bullets and recovers every kind of edit" {
+    assert hidden_text("aé🙂") == "•••"
+    for (secret, shown, want) in [
+        ("", "a", "a"), ("ab", "••c", "abc"), ("abc", "••", "ab"), ("abc", "x•••", "xabc"), ("abc", "•é••", "aébc"), ("abc", "", ""), ("abc", "novo", "novo"), ("aé🙂", "•••z", "aé🙂z"), ("aé🙂", "••", "aé"),
+    ] { assert merge_hidden(secret, shown) == want }
+}
+
+test "a saved passcode round-trips and a damaged file is never read as no passcode" {
+    let salt = [0u8; 16]
+    salt[3] = 0xABu8
+    let hash: Vec<u8> = []
+    for i in 0..32u64 { hash.push((i * 7u64).to_u8()) }
+    let p = Passcode { salt, rounds: 200_000u32, hash: move hash, fails: 6u32 }
+    let text = passcode_encode(p)
+    assert passcode_decode(text) is .Some(back) && back == p
+    for bad in ["", "zazap-lock 2\n", text.replace("rounds=200000", "rounds=1"), text.replace("salt=", "sal="), text.replace("ab", "zz"), text[0u64..60u64].clone()] { assert passcode_decode(bad) is .None }
+}
+
+priv fn away_state() -> AppState {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.WindowFocus(false))
+    s
+}
+
+test "a received message counts, notifies once and goes away when the conversation opens" {
+    let s = away_state()
+    let before = unread_chats(s)
+    apply(mut s, AppEvent.Receive(5u64, "", "Chegou o material <b>agora</b>"))
+    assert s.notices.len() == 1u64 && s.notices[0].chat is .Some(5u64) && s.notices[0].title == "Pedro Alves" && !s.notices[0].silent
+    assert unread_chats(s) == before + 1u64 && window_title(s) == "(${before + 1u64}) Zazap"
+    apply(mut s, AppEvent.WindowFocus(true))
+    apply(mut s, AppEvent.OpenNotice(5u64))
+    assert s.active_chat == 5u64 && unread_chats(s) == before
+    s.notices = []
+    apply(mut s, AppEvent.Receive(5u64, "", "Está na sua frente"))
+    assert s.notices.is_empty() && unread_chats(s) == before && s.msg_scroll == max_message_scroll(s)
+    apply(mut s, AppEvent.Receive(99u64, "", "ninguém"))
+    assert s.notices.is_empty()
+}
+
+priv fn noticed(mut s: AppState) -> u64 {
+    s.notices = []
+    apply(mut s, AppEvent.Receive(5u64, "", "segredo"))
+    s.notices.len()
+}
+
+test "settings and privacy decide what a notice shows" {
+    let s = away_state()
+    apply(mut s, AppEvent.Toggle(Switch.Dnd))
+    assert noticed(mut s) == 0u64
+    apply(mut s, AppEvent.Toggle(Switch.Dnd))
+    apply(mut s, AppEvent.ToggleMute(5u64))
+    assert noticed(mut s) == 0u64
+    apply(mut s, AppEvent.ToggleMute(5u64))
+    apply(mut s, AppEvent.Toggle(Switch.Sounds))
+    apply(mut s, AppEvent.Toggle(Switch.Previews))
+    assert noticed(mut s) == 1u64 && s.notices[0].silent && s.notices[0].body == "Nova mensagem" && s.notices[0].title == "Pedro Alves"
+    apply(mut s, AppEvent.Toggle(Switch.Previews))
+    apply(mut s, AppEvent.Toggle(Switch.PrivacyBlur))
+    assert noticed(mut s) == 1u64 && s.notices[0].title == "Zazap" && s.notices[0].body == "Nova mensagem"
+    apply(mut s, AppEvent.Toggle(Switch.PrivacyBlur))
+    apply(mut s, AppEvent.Toggle(Switch.Notifications))
+    assert noticed(mut s) == 0u64
+    assert shorten("ação", 3u64) == "aç…" && shorten("ação", 2u64) == "a…" && shorten("ok", 2u64) == "ok"
+}
+
+test "behind a locked screen messages arrive but nothing of them shows or changes" {
+    let s = new_state(ThemeId.ClassicDark)
+    s.lock.phase = wadesk.LockState.Unlocked
+    apply(mut s, AppEvent.OpenOverlay(Overlay.ChatMenu))
+    apply(mut s, AppEvent.Away)
+    assert is_locked(s.lock) && s.overlay is Overlay.None
+    let chat = s.active_chat
+    let sent = s.chats[0].messages.len()
+    for ev in [AppEvent.SelectChat(2u64), AppEvent.OpenSettings, AppEvent.ComposerChanged("oi"), AppEvent.SendDraft, AppEvent.OpenNotice(3u64), AppEvent.Toggle(Switch.Previews), AppEvent.Link(LinkEvent.Unlink), AppEvent.SearchChanged("a")] { apply(mut s, ev) }
+    assert s.active_chat == chat && s.chats[0].messages.len() == sent && current_draft(s).is_empty() && s.search_query.is_empty() && s.settings.notification_previews
+    // The open conversation is not being read while the screen is locked.
+    apply(mut s, AppEvent.Receive(0u64, "Ana Souza", "oi?"))
+    assert s.notices.len() == 1u64 && s.notices[0].title == "Zazap" && s.notices[0].body == "Nova mensagem"
+    apply(mut s, AppEvent.Lock(LockUiEvent.Forgot))
+    apply(mut s, AppEvent.Lock(LockUiEvent.Erase))
+    apply(mut s, AppEvent.Lock(LockUiEvent.Done(true)))
+    assert s.lock.phase is wadesk.LockState.Unconfigured && s.link is LinkPhase.ShowingQr
+    let free = new_state(ThemeId.ClassicDark)
+    apply(mut free, AppEvent.Away)
+    assert !is_locked(free.lock)
+}
+
+test "a locked screen counts nothing outside the window and drops what was about to be told" {
+    let s = away_state()
+    s.lock.phase = wadesk.LockState.Unlocked
+    apply(mut s, AppEvent.Receive(5u64, "", "segredo"))
+    assert s.notices.len() == 1u64 && shown_unread(s) > 0u64
+    apply(mut s, AppEvent.OpenOverlay(Overlay.Attach))
+    apply(mut s, AppEvent.AttachPath("/home/a/segredo.pdf"))
+    apply(mut s, AppEvent.SubmitAttach)
+    s.spoken.push("Pedro Alves: segredo")
+    apply(mut s, AppEvent.Lock(LockUiEvent.Now))
+    assert is_locked(s.lock) && s.notices.is_empty() && s.spoken.is_empty() && s.pending_attach is .None && s.attach_path.is_empty()
+    assert unread_chats(s) > 0u64 && shown_unread(s) == 0u64 && window_title(s) == "Zazap" && tray_detail(s) == "O Zazap está bloqueado"
+    apply(mut s, AppEvent.Receive(5u64, "", "mais"))
+    assert s.notices.len() == 1u64 && s.notices[0].title == "Zazap" && shown_unread(s) == 0u64
+}
+
+test "an account that leaves takes what was written and received with it, and nothing arrives after" {
+    let s = away_state()
+    apply(mut s, AppEvent.Zoom(10i32))
+    apply(mut s, AppEvent.Viewport(1_000.0, 700.0))
+    let (zoom, sent) = (s.settings.zoom_percent, s.chats[0].messages.len())
+    apply(mut s, AppEvent.ComposerChanged("rascunho"))
+    apply(mut s, AppEvent.SendDraft)
+    apply(mut s, AppEvent.ComposerChanged("outro rascunho"))
+    apply(mut s, AppEvent.Receive(5u64, "", "segredo"))
+    apply(mut s, AppEvent.Link(LinkEvent.Unlink))
+    assert s.link is LinkPhase.ShowingQr && s.account == 1u64 && s.notices.is_empty() && current_draft(s).is_empty() && s.chats[0].messages.len() == sent
+    for c in s.chats { for m in c.messages { assert m.text != "segredo" && m.text != "rascunho" } }
+    for c in s.contacts { assert c.preview != "segredo" && c.preview != "rascunho" }
+    assert s.settings.zoom_percent == zoom && s.view_w == 1_000.0 && tray_detail(s) == "Vincule este computador" && window_title(s) == "Zazap"
+    apply(mut s, AppEvent.Receive(5u64, "", "tarde demais"))
+    assert s.notices.is_empty() && unread_chats(s) == unread_chats(new_state(ThemeId.ClassicDark))
+}
+
+test "removing the passcode shares the wrong tries with unlocking, and locks when they run out" {
+    let s = new_state(ThemeId.ClassicDark)
+    s.lock.phase = wadesk.LockState.Unlocked
+    apply(mut s, AppEvent.Lock(LockUiEvent.Form(LockForm.Remove)))
+    for i in 1u32..6u32 {
+        apply(mut s, AppEvent.Lock(LockUiEvent.Typed("errada")))
+        apply(mut s, AppEvent.Lock(LockUiEvent.Submit))
+        apply(mut s, AppEvent.Lock(LockUiEvent.Done(false)))
+        assert s.lock.fails == i && is_locked(s.lock) == (i == 5u32)
+    }
+    assert s.lock.phase is wadesk.LockState.LockedOut && s.lock.wait_s == 30u32 && s.lock.form is LockForm.None
+    for _i in 0..30u64 { apply(mut s, AppEvent.Lock(LockUiEvent.Second)) }
+    apply(mut s, AppEvent.Lock(LockUiEvent.Typed("certa")))
+    apply(mut s, AppEvent.Lock(LockUiEvent.Submit))
+    apply(mut s, AppEvent.Lock(LockUiEvent.Done(true)))
+    assert s.lock.phase is wadesk.LockState.Unlocked && s.lock.fails == 0u32
+}
+
+test "a mail link says only to whom, about what and the text" {
+    assert safe_link("mailto:a@b.co?subject=Oi&attach=/etc/passwd&Body=x&cc=c@d.e") == "mailto:a@b.co?subject=Oi&Body=x"
+    assert safe_link("MAILTO:a@b.co?attachment=/x") == "MAILTO:a@b.co" && safe_link("https://a.b/?attach=1") == "https://a.b/?attach=1"
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.OpenLink("mailto:a@b.co?attach=/etc/passwd"))
+    assert s.pending_link is .Some("mailto:a@b.co")
+}
+
+test "the list shows the start of a long message" {
+    let s = away_state()
+    let long = ""
+    for _i in 0..20_000u64 { long.push("é ") }
+    apply(mut s, AppEvent.Receive(5u64, "", long))
+    let line = preview_line(s, s.contacts[contact_index(s, 5u64) ?? 0u64])
+    assert line.len() < 400u64 && line.ends_with("…")
+}
+
+test "the unread filter keeps the conversation just read until the filter changes" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.SetFilter(Filter.Unread))
+    let listed = filtered_chat_ids(s)
+    apply(mut s, AppEvent.SelectChat(listed[0]))
+    assert filtered_chat_ids(s) == listed
+    apply(mut s, AppEvent.SetFilter(Filter.Unread))
+    assert filtered_chat_ids(s).len() == listed.len() - 1u64
+}
+
+test "the tray offers the lock only when there is a passcode, and counts unread conversations" {
+    let s = new_state(ThemeId.ClassicDark)
+    assert tray_lines(s).len() == 3u64 && tray_detail(s) == "2 conversas não lidas"
+    s.lock.phase = wadesk.LockState.Unlocked
+    let lines = tray_lines(s)
+    assert lines.len() == all_tray_acts().len()
+    for i in 0..lines.len() { assert lines[i].act == all_tray_acts()[i] }
+    apply(mut s, AppEvent.Toggle(Switch.Badge))
+    assert window_title(s) == "Zazap" && tray_detail(s) == "Nenhuma mensagem nova"
+    for seconds in idle_choices() { assert !idle_label("ru", seconds).is_empty() }
+    assert idle_label("pt-BR", 60u32) == "Depois de 1 minuto" && idle_label("pt-BR", 3600u32) == "Depois de 1 hora"
+}
+
+test "only web and mail links leave, without the end of the sentence" {
+    assert first_link("Veja (https://example.org/a?b=1).") is .Some(x) && x == "https://example.org/a?b=1"
+    assert first_link("nada aqui") is .None && first_link("file:///etc/passwd javascript:alert(1)") is .None
+    assert is_web_link("MAILTO:a@b.co") && !is_web_link("https://a\"b") && !is_web_link("https://a b")
+}

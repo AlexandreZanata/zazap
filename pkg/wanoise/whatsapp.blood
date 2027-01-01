@@ -1,0 +1,115 @@
+/// WhatsApp's use of the handshake: a first message without payload, a server that proves itself
+/// with a chain of two certificates, and frames cut across network messages.
+namespace wanoise
+
+/// Key of "WhatsAppLongTerm1", which signs the intermediate certificates.
+pub const WA_ROOT_KEY: [u8; 32] = [
+    0x14u8, 0x23u8, 0x75u8, 0x57u8, 0x4Du8, 0x0Au8, 0x58u8, 0x71u8, 0x66u8, 0xAAu8, 0xE7u8, 0x1Eu8, 0xBEu8, 0x51u8, 0x64u8, 0x37u8,
+    0xC4u8, 0xA2u8, 0x8Bu8, 0x73u8, 0xE3u8, 0x69u8, 0x5Cu8, 0x6Cu8, 0xE1u8, 0xF7u8, 0xF9u8, 0x54u8, 0x5Du8, 0xA8u8, 0xEEu8, 0x6Bu8,
+]
+/// Serial number of the root, named by every intermediate certificate.
+pub const WA_ROOT_SERIAL: u32 = 0u32
+
+/// First message: only the key. The Noise text also hashes an empty payload; WhatsApp does not,
+/// so `write_message` cannot be used for it.
+pub fn Handshake.write_hello(mut h: Handshake) -> Vec<u8> fails { NoiseError } {
+    if !(h.role is Role.Initiator) || !(h.phase is NoisePhase.Init) {
+        h.phase = NoisePhase.Failed
+        fail NoiseError { kind: NoiseErrorKind.InvalidState }
+    }
+    sym_mix_hash(mut h.sym, h.local_ephemeral_pub)
+    advance(mut h, NoiseEvent.Msg1Written)?
+    let out: Vec<u8> = []
+    out.push_bytes(h.local_ephemeral_pub)
+    out
+}
+
+/// The server's side of `write_hello`, for simulated servers.
+pub fn Handshake.read_hello(mut h: Handshake, ephemeral: [u8]) fails { NoiseError } {
+    if !(h.role is Role.Responder) || !(h.phase is NoisePhase.Init) || ephemeral.len() != 32u64 {
+        h.phase = NoisePhase.Failed
+        fail NoiseError { kind: if ephemeral.len() == 32u64 { NoiseErrorKind.InvalidState } else { NoiseErrorKind.Truncated } }
+    }
+    h.remote_ephemeral = copy32(ephemeral)
+    sym_mix_hash(mut h.sym, h.remote_ephemeral)
+    advance(mut h, NoiseEvent.Msg1Read)?
+}
+
+/// Reads the server's answer and checks who it is. On any doubt the handshake ends here, before
+/// this device says anything about itself.
+pub fn Handshake.read_server_hello(mut h: Handshake, hello: waproto.ServerHello, root: [u8; 32]) fails { NoiseError } {
+    if hello.ephemeral.len() != 32u64 || hello.sealed_static.len() != 48u64 {
+        h.phase = NoisePhase.Failed
+        fail NoiseError { kind: NoiseErrorKind.BadLength }
+    }
+    let joined: Vec<u8> = []
+    joined.push_bytes(hello.ephemeral)
+    joined.push_bytes(hello.sealed_static)
+    joined.push_bytes(hello.sealed_payload)
+    let chain = h.read_message(joined)?
+    if !server_is_proven(chain, h.remote_static, root) {
+        h.phase = NoisePhase.Failed
+        fail NoiseError { kind: NoiseErrorKind.BadCertificate }
+    }
+}
+
+/// The last message, split as the server expects: the sealed key and the sealed introduction.
+pub fn Handshake.write_finish(mut h: Handshake, introduction: [u8]) -> waproto.ClientFinish fails { NoiseError } {
+    let joined = h.write_message(introduction)?
+    let key: Vec<u8> = []
+    let payload: Vec<u8> = []
+    key.push_bytes(joined[0u64..48u64])
+    payload.push_bytes(joined[48u64..joined.len()])
+    waproto.ClientFinish { sealed_static: key, sealed_payload: payload }
+}
+
+/// True when the root signed the intermediate, the intermediate signed the leaf, and the leaf holds
+/// the very key this server used. Dates are not looked at, as in WhatsApp Web.
+pub fn server_is_proven(chain: [u8], server_static: [u8; 32], root: [u8; 32]) -> bool {
+    try {
+        let c = waproto.decode_cert_chain(chain)?
+        let middle = waproto.decode_cert_details(c.intermediate.details)?
+        let leaf = waproto.decode_cert_details(c.leaf.details)?
+        let serial = middle.serial ?? return false
+        if c.intermediate.signature.len() != 64u64 || c.leaf.signature.len() != 64u64 || middle.key.len() != 32u64 { return false }
+        // A field left out means zero, which is the root's number.
+        (middle.issuer ?? 0u32) == WA_ROOT_SERIAL && wacrypto.xeddsa_verify(root, c.intermediate.details, c.intermediate.signature)
+            && leaf.issuer == .Some(serial) && wacrypto.xeddsa_verify(middle.key, c.leaf.details, c.leaf.signature)
+            && !(leaf.serial is .None) && std.crypto.ct_eq(leaf.key, server_static)
+    } catch { waproto.WireError { .. } => false }
+}
+
+/// Collects bytes as the network delivers them and gives back whole frames.
+pub struct FrameReader {
+    priv held: Vec<u8>,
+    /// Where the next frame starts; what is before it was read already.
+    priv at: u64,
+}
+
+pub fn FrameReader.new() -> FrameReader { FrameReader { held: [], at: 0u64 } }
+
+pub fn FrameReader.feed(mut r: FrameReader, data: [u8]) { r.held.push_bytes(data) }
+
+/// Length the next frame says it has, known before the rest of it arrives.
+pub fn FrameReader.announced(r: FrameReader) -> Option<u64> {
+    if r.waiting() < FRAME_HEADER_LEN { return .None }
+    .Some(r.held[r.at].to_u64() * 65_536u64 + r.held[r.at + 1u64].to_u64() * 256u64 + r.held[r.at + 2u64].to_u64())
+}
+
+/// The next whole frame, without its length. `.None` until the rest arrives.
+pub fn FrameReader.next(mut r: FrameReader) -> Option<Vec<u8>> {
+    let n = r.announced() ?? return .None
+    let start = r.at + FRAME_HEADER_LEN
+    if r.held.len() < start + n { return .None }
+    let frame = r.held[start..start + n].to_vec()
+    r.at = start + n
+    // What was read is thrown away once it is at least half, so each byte is moved only once or twice.
+    if r.at * 2u64 >= r.held.len() {
+        r.held = r.held[r.at..r.held.len()].to_vec()
+        r.at = 0u64
+    }
+    .Some(frame)
+}
+
+/// Bytes waiting for the rest of their frame.
+pub fn FrameReader.waiting(r: FrameReader) -> u64 { r.held.len() - r.at }

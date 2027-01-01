@@ -1,0 +1,309 @@
+/// Sound in and out through the PulseAudio protocol on its local socket, which PipeWire also
+/// speaks. One connection carries one stream: a speaker or a microphone, 16-bit at 48 kHz.
+namespace platform
+
+@derive(Copy, Eq, Show)
+pub enum SoundPhase {
+    Closed,
+    /// Waiting for the server to accept the user.
+    Greeting,
+    /// Waiting for the stream to exist.
+    Opening,
+    Running,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SoundEvent { Connect, Accepted, Opened, Refused, Lost }
+
+pub fn all_sound_phases() -> Vec<SoundPhase> { [.Closed, .Greeting, .Opening, .Running] }
+pub fn all_sound_events() -> Vec<SoundEvent> { [.Connect, .Accepted, .Opened, .Refused, .Lost] }
+
+/// Total transition function: 4 phases x 5 events = 20 pairs, 8 valid.
+pub fn sound_step(p: SoundPhase, ev: SoundEvent) -> Result<SoundPhase, BusStepError> {
+    match p {
+        .Closed => match ev { .Connect => .Ok(.Greeting), _ => .Err(.InvalidTransition) },
+        .Greeting => match ev { .Accepted => .Ok(.Opening), .Refused | .Lost => .Ok(.Closed), _ => .Err(.InvalidTransition) },
+        .Opening => match ev { .Opened => .Ok(.Running), .Refused | .Lost => .Ok(.Closed), _ => .Err(.InvalidTransition) },
+        .Running => match ev { .Lost => .Ok(.Closed), _ => .Err(.InvalidTransition) },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SoundKind { Speaker, Microphone }
+
+const SOUND_RATE: u32 = 48000u32
+/// Protocol version spoken: old enough for every server in use, and lets the system keep the
+/// volume it remembers for this app.
+const PULSE_VERSION: u32 = 15u32
+const NO_INDEX: u32 = 0xFFFFFFFFu32
+const MAX_SOUND_FRAME: u64 = 1_048_576u64
+/// Bytes of sound kept ready by the server: 400 ms for each channel, so a busy moment of the
+/// window leaves no hole.
+const AHEAD_BYTES: u32 = 38400u32
+
+const TAG_AUTH: u32 = 0u32
+const TAG_NAME: u32 = 1u32
+const TAG_STREAM: u32 = 2u32
+const TAG_CLOCK: u32 = 3u32
+const TAG_OTHER: u32 = 4u32
+
+pub linear struct Sound {
+    priv fd: std.os.Fd,
+    priv inbox: std.bytes.Bytes,
+    priv outbox: std.bytes.Bytes,
+    pub phase: SoundPhase,
+    pub kind: SoundKind,
+    priv channels: u32,
+    priv stream: u32,
+    /// Bytes the server asked for and has not got.
+    pub wanted: u64,
+    /// Bytes heard so far, as the server last said.
+    pub heard: u64,
+    priv asking: bool,
+    /// Sound from the microphone not taken yet.
+    priv captured: Vec<u8>,
+}
+
+/// Where the sound server listens: `PULSE_SERVER` when it names a local socket, or the usual place.
+pub fn sound_address(server: str, runtime: str) -> Option<str> {
+    for one in server.split(" ") {
+        // An address may start with the name of the machine it is for, in braces.
+        let parts = one.split("}")
+        let bare = if one.starts_with("{") && parts.len() == 2u64 { parts[1].clone() } else { one.clone() }
+        if bare.starts_with("/") { return .Some(bare) }
+        let path = bare.strip_prefix("unix:") ?? ""
+        if !path.is_empty() { return .Some(path.clone()) }
+    }
+    // A server on another machine was chosen on purpose: this app stays local.
+    if !server.is_empty() || runtime.is_empty() { return .None }
+    .Some("${runtime}/pulse/native")
+}
+
+priv fn put_be(mut out: std.bytes.Bytes, v: u32) { for i in 0..4u32 { out.push_byte((v >> (24u32 - 8u32 * i) & 255u32).to_u8()) } }
+
+priv fn tag_u32(mut out: std.bytes.Bytes, v: u32) { out.push_byte(76u8); put_be(mut out, v) }
+
+priv fn tag_flag(mut out: std.bytes.Bytes, yes: bool) { out.push_byte(if yes { 49u8 } else { 48u8 }) }
+
+priv fn tag_flags(mut out: std.bytes.Bytes, count: u64) { for _i in 0..count { tag_flag(mut out, false) } }
+
+priv fn tag_str(mut out: std.bytes.Bytes, s: str) { out.push_byte(116u8); out.push_str(s); out.push_byte(0u8) }
+
+/// Named facts about this app, for the system's sound settings.
+priv fn tag_facts(mut out: std.bytes.Bytes, facts: [(str, str)]) {
+    out.push_byte(80u8)
+    for fact in facts {
+        let (k, v) = fact
+        tag_str(mut out, k)
+        tag_u32(mut out, v.len().to_u32() + 1u32)
+        out.push_byte(120u8)
+        put_be(mut out, v.len().to_u32() + 1u32)
+        out.push_str(v)
+        out.push_byte(0u8)
+    }
+    out.push_byte(78u8)
+}
+
+priv fn put_shape(mut out: std.bytes.Bytes, channels: u32) {
+    out.push_byte(97u8)
+    out.push_byte(3u8)
+    out.push_byte(channels.to_u8())
+    put_be(mut out, SOUND_RATE)
+    out.push_byte(109u8)
+    out.push_byte(channels.to_u8())
+    if channels == 1u32 { out.push_byte(0u8) } else { out.push_byte(1u8); out.push_byte(2u8) }
+}
+
+/// Queues one request. `args` are its tagged values.
+priv fn request(mut s: Sound, command: u32, tag: u32, args: std.bytes.Bytes) {
+    put_be(mut s.outbox, args.len().to_u32() + 10u32)
+    put_be(mut s.outbox, NO_INDEX)
+    for _i in 0..3u64 { put_be(mut s.outbox, 0u32) }
+    tag_u32(mut s.outbox, command)
+    tag_u32(mut s.outbox, tag)
+    s.outbox.push_bytes(args.view_of())
+}
+
+/// Starts a connection; the stream opens in later calls of `pump`. The server knows the user from
+/// the socket itself, so the login file of the sound server is never read.
+pub fn open_sound(path: str, kind: SoundKind, channels: u32) -> Sound needs { std.sys.Unix, std.sys.Net } fails { BusError } {
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => fail BusError.Closed }
+    start_sound(move fd, kind, channels)?
+}
+
+pub fn start_sound(move fd: std.os.Fd, kind: SoundKind, channels: u32) -> Sound needs { std.sys.Net } fails { BusError } {
+    let quiet = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    if !quiet { std.sys.Net.close_quiet(move fd); fail BusError.Closed }
+    let s = Sound { fd: move fd, inbox: std.bytes.Bytes.with_capacity(65_536u64), outbox: std.bytes.Bytes.with_capacity(65_536u64), phase: .Greeting, kind: kind, channels: if channels > 1u32 { 2u32 } else { 1u32 }, stream: NO_INDEX, wanted: 0u64, heard: 0u64, asking: false, captured: [] }
+    let args = std.bytes.Bytes.with_capacity(300u64)
+    tag_u32(mut args, PULSE_VERSION)
+    args.push_byte(120u8)
+    put_be(mut args, 256u32)
+    for _i in 0..256u64 { args.push_byte(0u8) }
+    request(mut s, 8u32, TAG_AUTH, args)
+    send_waiting(mut s)
+    s
+}
+
+pub fn Sound.raw_fd(s: Sound) -> i32 { s.fd.borrow().raw_fd() }
+
+/// Silences the stream at once. The window may still be waiting on this socket, which keeps it
+/// alive after closing, so the server is told first that nothing more comes.
+pub fn Sound.close(move s: Sound) needs { std.sys.Net } {
+    let Sound { fd, .. } = move s
+    // A server that is already gone needs no goodbye.
+    let _ = std.sys.Net.shutdown_write(fd) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn sound_event(mut s: Sound, ev: SoundEvent) { if sound_step(s.phase, ev) is .Ok(next) { s.phase = next } }
+
+priv fn send_waiting(mut s: Sound) needs { std.sys.Net } {
+    let sent = 0u64
+    while sent < s.outbox.len() {
+        let n = try { std.sys.Net.send_from(s.fd, s.outbox, sent)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => 0u64,
+            std.sys.IoError { .. } => { sound_event(mut s, .Lost); 0u64 }
+        }
+        if n == 0u64 { break }
+        sent += n
+    }
+    s.outbox.consume(sent)
+}
+
+priv fn open_stream(mut s: Sound) {
+    let name = std.bytes.Bytes.with_capacity(128u64)
+    tag_facts(mut name, [("application.name", "Zazap"), ("application.icon_name", "zazap")])
+    request(mut s, 9u32, TAG_NAME, name)
+    let speaker = s.kind is SoundKind.Speaker
+    let a = std.bytes.Bytes.with_capacity(256u64)
+    put_shape(mut a, s.channels)
+    tag_u32(mut a, NO_INDEX)
+    a.push_byte(78u8)
+    // The server picks the largest buffer.
+    tag_u32(mut a, NO_INDEX)
+    tag_flag(mut a, false)
+    if speaker {
+        tag_u32(mut a, AHEAD_BYTES * s.channels)
+        // Starts at once, and asks for more in steps of 80 ms.
+        tag_u32(mut a, 0u32)
+        tag_u32(mut a, AHEAD_BYTES * s.channels / 5u32)
+        tag_u32(mut a, 0u32)
+        a.push_byte(118u8)
+        a.push_byte(s.channels.to_u8())
+        for _c in 0..s.channels { put_be(mut a, 65536u32) }
+    } else { tag_u32(mut a, 4800u32 * s.channels) }
+    tag_flags(mut a, 7u64)
+    tag_flag(mut a, false)
+    tag_flag(mut a, true)
+    tag_facts(mut a, [("media.name", if speaker { "Mensagem de voz" } else { "Gravação de voz" }), ("media.role", if speaker { "music" } else { "phone" })])
+    if speaker { tag_flags(mut a, 5u64) } else { tag_u32(mut a, NO_INDEX); tag_flags(mut a, 3u64) }
+    request(mut s, if speaker { 3u32 } else { 5u32 }, TAG_STREAM, a)
+}
+
+/// Takes everything that arrived and sends what fits.
+pub fn Sound.pump(mut s: Sound) needs { std.sys.Net } {
+    if s.phase is SoundPhase.Closed { return }
+    let open = true
+    while open && !(s.phase is SoundPhase.Closed) {
+        let n = try { std.sys.Net.recv_upto(s.fd, mut s.inbox, 65_536u64)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => { open = false; 1u64 }
+            std.sys.IoError { .. } => 0u64,
+        }
+        if n == 0u64 { sound_event(mut s, .Lost) }
+        if open { take_frames(mut s) }
+    }
+    send_waiting(mut s)
+}
+
+/// Asks how much was heard; the answer shows up in `heard`. Once every tenth of a second is
+/// plenty: each answer also wakes the window.
+pub fn Sound.ask_clock(mut s: Sound) needs { std.sys.Net } {
+    if !(s.phase is SoundPhase.Running) || !(s.kind is SoundKind.Speaker) || s.asking { return }
+    let a = std.bytes.Bytes.with_capacity(16u64)
+    tag_u32(mut a, s.stream)
+    a.push_byte(84u8)
+    put_be(mut a, 0u32)
+    put_be(mut a, 0u32)
+    request(mut s, 14u32, TAG_CLOCK, a)
+    s.asking = true
+    send_waiting(mut s)
+}
+
+priv fn be_at(b: [u8], at: u64) -> u32 {
+    if at + 4u64 > b.len() { return 0u32 }
+    (b[at].to_u32() << 24u32) | (b[at + 1u64].to_u32() << 16u32) | (b[at + 2u64].to_u32() << 8u32) | b[at + 3u64].to_u32()
+}
+
+priv fn take_frames(mut s: Sound) {
+    while s.inbox.len() >= 20u64 && !(s.phase is SoundPhase.Closed) {
+        let size = be_at(s.inbox.view_range(0u64, 20u64), 0u64).to_u64()
+        let channel = be_at(s.inbox.view_range(0u64, 20u64), 4u64)
+        // Framing is lost: nothing after this can be trusted.
+        if size > MAX_SOUND_FRAME { sound_event(mut s, .Lost); return }
+        if s.inbox.len() < 20u64 + size { return }
+        let body = s.inbox.view_range(20u64, 20u64 + size).to_vec()
+        s.inbox.consume(20u64 + size)
+        if channel == NO_INDEX { take_command(mut s, body) } else if s.kind is SoundKind.Microphone && s.captured.len() < MAX_SOUND_FRAME { for b in body { s.captured.push(b) } }
+    }
+}
+
+/// The number after the tag at `at`, when it is one.
+priv fn number_at(b: [u8], at: u64) -> Option<u32> { if at + 5u64 <= b.len() && b[at] == 76u8 { .Some(be_at(b, at + 1u64)) } else { .None } }
+
+priv fn take_command(mut s: Sound, b: [u8]) {
+    let command = number_at(b, 0u64) ?? NO_INDEX
+    let tag = number_at(b, 5u64) ?? NO_INDEX
+    match command {
+        0u32 => if tag <= TAG_STREAM { sound_event(mut s, if tag == TAG_NAME { .Lost } else { .Refused }) } else if tag == TAG_CLOCK { s.asking = false },
+        2u32 => take_reply(mut s, b, tag),
+        61u32 => if number_at(b, 10u64) == .Some(s.stream) { s.wanted += (number_at(b, 15u64) ?? 0u32).to_u64() },
+        // The server ended the stream: the device is gone or the user stopped it there.
+        64u32 | 65u32 => sound_event(mut s, .Lost),
+        _ => {}
+    }
+}
+
+priv fn take_reply(mut s: Sound, b: [u8], tag: u32) {
+    if tag == TAG_AUTH && s.phase is SoundPhase.Greeting {
+        sound_event(mut s, .Accepted)
+        open_stream(mut s)
+    } else if tag == TAG_STREAM && s.phase is SoundPhase.Opening {
+        let stream: Option<u32> = number_at(b, 10u64)
+        match stream {
+            .Some(n) => { s.stream = n; s.wanted = if s.kind is SoundKind.Speaker { (number_at(b, 20u64) ?? 0u32).to_u64() } else { 0u64 }; sound_event(mut s, .Opened) }
+            .None => sound_event(mut s, .Refused),
+        }
+    } else if tag == TAG_CLOCK {
+        s.asking = false
+        // Two times (9 bytes each), a flag, two dates (9 each), then bytes written and read.
+        if b.len() >= 65u64 {
+            let delay = (be_at(b, 11u64).to_u64() << 32u64) | be_at(b, 15u64).to_u64()
+            let read = (be_at(b, 57u64).to_u64() << 32u64) | be_at(b, 61u64).to_u64()
+            let late = std.num.min<u64>(delay, 10_000_000u64) * 96u64 * s.channels.to_u64() / 1000u64
+            if read < 0x8000000000000000u64 { s.heard = std.num.max<u64>(s.heard, if read > late { read - late } else { 0u64 }) }
+        }
+    }
+}
+
+/// Hands over sound for the speaker.
+pub fn Sound.play(mut s: Sound, pcm: [u8]) needs { std.sys.Net } {
+    if !(s.phase is SoundPhase.Running) || pcm.len() == 0u64 { return }
+    put_be(mut s.outbox, pcm.len().to_u32())
+    put_be(mut s.outbox, s.stream)
+    for _i in 0..3u64 { put_be(mut s.outbox, 0u32) }
+    s.outbox.push_bytes(pcm)
+    s.wanted = s.wanted - std.num.min<u64>(s.wanted, pcm.len())
+    send_waiting(mut s)
+}
+
+/// Takes the sound that came from the microphone.
+pub fn Sound.take(mut s: Sound) -> Vec<u8> {
+    let out = std.mem.take(mut s.captured)
+    // Half a sample waits for its other half.
+    if out.len() % 2u64 == 1u64 { s.captured.push(out.pop() ?? 0u8) }
+    out
+}
+
+/// Bytes waiting to leave this process.
+pub fn Sound.backlog(s: Sound) -> u64 { s.outbox.len() }

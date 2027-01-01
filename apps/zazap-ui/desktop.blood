@@ -1,0 +1,431 @@
+/// The app's side of the desktop: connections to the local buses, the window's controls for
+/// screen readers, and what each desktop event does here.
+namespace zazap_ui_app
+
+/// When to try a connection again, and the pause before the next time.
+@derive(Copy)
+struct Retry { at: u64, pause: u64 }
+
+const RETRY_FIRST_NS: u64 = 2_000_000_000u64
+const RETRY_LONGEST_NS: u64 = 600_000_000_000u64
+/// A connection that lasted this long was a good one.
+const RETRY_STEADY_NS: u64 = 60_000_000_000u64
+
+/// Whether to try now. The pause doubles each time, so a bus that keeps failing costs nothing.
+fn retry_due(mut r: Retry, now: u64) -> bool {
+    if now < r.at { return false }
+    r.pause = if r.pause == 0u64 { RETRY_FIRST_NS } else { std.num.min<u64>(r.pause * 2u64, RETRY_LONGEST_NS) }
+    r.at = now + r.pause
+    true
+}
+
+/// Open connections. Each one is optional: without it the app keeps working on its own.
+pub linear struct Links {
+    priv session: Option<platform.Bus>,
+    priv access: Option<platform.Bus>,
+    priv system: Option<platform.Bus>,
+    /// Open only while something is heard or recorded.
+    priv speaker: Option<platform.Sound>,
+    priv microphone: Option<platform.Sound>,
+    priv session_retry: Retry,
+    priv system_retry: Retry,
+    /// Changes of the accessibility tree already handed over.
+    priv told: u64,
+    priv focus: u64,
+    priv active: bool,
+}
+
+pub fn no_links() -> Links { Links { session: .None, access: .None, system: .None, speaker: .None, microphone: .None, session_retry: Retry { at: 0u64, pause: 0u64 }, system_retry: Retry { at: 0u64, pause: 0u64 }, told: 0u64, focus: 0u64, active: false } }
+
+priv fn close_one(move b: Option<platform.Bus>) needs { std.sys.Net } {
+    match move b { .Some(x) => x.close(), .None => {} }
+}
+
+pub fn Links.close(move l: Links) needs { std.sys.Net } {
+    let Links { session, access, system, speaker, microphone, .. } = move l
+    close_one(move session)
+    close_one(move access)
+    close_one(move system)
+    close_sound(move speaker)
+    close_sound(move microphone)
+}
+
+priv fn open_one(address: str) -> Option<platform.Bus> needs { std.sys.Unix, std.sys.Net } {
+    try { .Some(platform.open_bus(address)?) } catch { platform.BusError.Malformed | platform.BusError.TooLarge | platform.BusError.Closed | platform.BusError.Refused => .None }
+}
+
+priv fn steady(mut r: Retry, b: Option<platform.Bus>, now: u64) { if b is .Some(bus) { if bus.phase is platform.BusPhase.Ready && now >= r.at + RETRY_STEADY_NS { r.pause = 0u64 } } }
+
+/// Connects to the user's bus and the system's, and again when one is lost. Called after the first
+/// frame is on screen. Returns when to come back for one that is missing.
+fn connect_desktop(mut l: Links, now: u64) -> Option<u64> needs { std.sys.Unix, std.sys.Net, std.sys.Env } {
+    steady(mut l.session_retry, l.session, now)
+    steady(mut l.system_retry, l.system, now)
+    if l.session is .None && retry_due(mut l.session_retry, now) {
+        let runtime = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
+        let session = std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? if runtime.is_empty() { "" } else { "unix:path=${runtime}/bus" }
+        close_one(std.mem.replace(mut l.session, open_one(session)))
+    }
+    if l.system is .None && retry_due(mut l.system_retry, now) { close_one(std.mem.replace(mut l.system, open_one(std.sys.Env.var_non_empty("DBUS_SYSTEM_BUS_ADDRESS") ?? "unix:path=/run/dbus/system_bus_socket"))) }
+    match (l.session is .None, l.system is .None) {
+        (true, true) => .Some(std.num.min<u64>(l.session_retry.at, l.system_retry.at)),
+        (true, false) => .Some(l.session_retry.at),
+        (false, true) => .Some(l.system_retry.at),
+        (false, false) => .None,
+    }
+}
+
+/// Takes the connection out for a change; `keep` puts it back.
+priv fn take_bus(mut b: Option<platform.Bus>) -> Option<platform.Bus> { std.mem.replace(mut b, Option<platform.Bus>.None) }
+
+priv fn keep(mut b: Option<platform.Bus>, move bus: platform.Bus) needs { std.sys.Net } { close_one(std.mem.replace(mut b, Option<platform.Bus>.Some(move bus))) }
+
+priv fn pump_one(mut b: Option<platform.Bus>, mut d: platform.Desk, wire: platform.Wire, mut events: Vec<platform.DeskEvent>) needs { std.sys.Net } {
+    match move take_bus(mut b) {
+        .Some(held) => {
+            let bus = move held
+            let was = bus.phase
+            let messages = bus.pump()
+            if !(was is platform.BusPhase.Ready) && bus.phase is platform.BusPhase.Ready { platform.desk_ready(mut d, wire, bus.name) }
+            for m in messages { for ev in move platform.desk_message(mut d, wire, m) { events.push(move ev) } }
+            if bus.phase is platform.BusPhase.Closed {
+                bus.close()
+                platform.desk_lost(mut d, wire)
+            } else {
+                keep(mut b, move bus)
+            }
+        }
+        .None => {}
+    }
+}
+
+priv fn send_on(mut b: Option<platform.Bus>, m: platform.Message) needs { std.sys.Net } {
+    match move take_bus(mut b) {
+        .Some(held) => {
+            let bus = move held
+            bus.send(m)
+            keep(mut b, move bus)
+        }
+        .None => {}
+    }
+}
+
+/// Sends what the desktop state queued.
+fn flush_desk(mut l: Links, mut d: platform.Desk) needs { std.sys.Net } {
+    for p in std.mem.take(mut d.out) {
+        match p.wire {
+            platform.Wire.Session => send_on(mut l.session, p.message),
+            platform.Wire.Access => send_on(mut l.access, p.message),
+            platform.Wire.System => send_on(mut l.system, p.message),
+        }
+    }
+}
+
+/// A screen reader asks one question at a time and waits for each answer. Staying with it for a
+/// moment answers hundreds of them in one turn instead of one per frame.
+const READER_TURN_NS: u64 = 25_000_000u64
+const READER_PAUSE_NS: u64 = 1_500_000u64
+
+priv fn talk_to_reader(mut l: Links, mut d: platform.Desk, mut events: Vec<platform.DeskEvent>) needs { std.sys.Net, std.sys.Poll } {
+    let end = std.perf.now_ns() + READER_TURN_NS
+    while !d.out.is_empty() && events.is_empty() && std.perf.now_ns() < end {
+        flush_desk(mut l, mut d)
+        if l.access is .Some(bus) { if !platform.wait_readable(bus.raw_fd(), READER_PAUSE_NS) { return } }
+        pump_one(mut l.access, mut d, platform.Wire.Access, mut events)
+    }
+}
+
+/// Takes what arrived on every bus, answers it and returns what concerns the app.
+fn pump_desk(mut l: Links, mut d: platform.Desk) -> Vec<platform.DeskEvent> needs { std.sys.Unix, std.sys.Net, std.sys.Poll } {
+    let events: Vec<platform.DeskEvent> = []
+    pump_one(mut l.session, mut d, platform.Wire.Session, mut events)
+    pump_one(mut l.system, mut d, platform.Wire.System, mut events)
+    flush_desk(mut l, mut d)
+    pump_one(mut l.access, mut d, platform.Wire.Access, mut events)
+    talk_to_reader(mut l, mut d, mut events)
+    for ev in events {
+        if ev is platform.DeskEvent.OpenAccess(address) { close_one(std.mem.replace(mut l.access, open_one(address))) }
+        if ev is platform.DeskEvent.CloseAccess { close_one(take_bus(mut l.access)) }
+    }
+    flush_desk(mut l, mut d)
+    events
+}
+
+priv fn add_fd(b: Option<platform.Bus>, mut out: Vec<i32>) { if b is .Some(bus) { out.push(bus.raw_fd()) } }
+
+/// Descriptors that wake the window when something arrives.
+fn desk_fds(l: Links) -> Vec<i32> {
+    let out: Vec<i32> = []
+    add_fd(l.session, mut out)
+    add_fd(l.access, mut out)
+    add_fd(l.system, mut out)
+    if l.speaker is .Some(x) { out.push(x.raw_fd()) }
+    if l.microphone is .Some(x) { out.push(x.raw_fd()) }
+    out
+}
+
+// ---- Screen readers ----
+
+priv fn a11y_role(raw: u8) -> platform.A11yRole {
+    match raw {
+        1u8 => platform.A11yRole.Table, 2u8 => platform.A11yRole.ScrollArea, 3u8 => platform.A11yRole.List, 4u8 => platform.A11yRole.ListItem,
+        5u8 => platform.A11yRole.Heading, 6u8 => platform.A11yRole.Label, 7u8 => platform.A11yRole.Button, 8u8 => platform.A11yRole.Entry,
+        9u8 => platform.A11yRole.Switch, 10u8 => platform.A11yRole.Dialog, 11u8 => platform.A11yRole.Embedded, 12u8 => platform.A11yRole.Radio,
+        13u8 => platform.A11yRole.Image, _ => platform.A11yRole.Group,
+    }
+}
+
+priv fn text_at(bytes: Vec<u8>, at: u32, len: u32) -> str {
+    let from = at.to_u64()
+    let end = from + len.to_u64()
+    if len == 0u32 || end > bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes[from..end])
+}
+
+/// The controls of the frame on screen, in the form `platform` serves to screen readers.
+pub fn reader_tree(a: ui.engine.Access, d: Demo, active: bool) -> platform.A11yTree {
+    let nodes: Vec<ui.engine.A11yNode> = []
+    let removed: Vec<u64> = []
+    let bytes: Vec<u8> = []
+    let focus = a.pack_full(mut nodes, mut removed, mut bytes)
+    let out: Vec<platform.A11yNode> = []
+    let corners: Map<u64, (f32, f32)> = Map.new<u64, (f32, f32)>()
+    for n in nodes {
+        // The toolkit gives each place relative to its parent.
+        let base = corners.lookup(n.parent) ?? (0.0f32, 0.0f32)
+        let x = base.0 + n.x
+        let y = base.1 + n.y
+        corners.insert(n.id, (x, y))
+        out.push(platform.A11yNode {
+            id: n.id, parent: n.parent, role: a11y_role(n.role), name: text_at(bytes, n.label_at, n.label_len), value: text_at(bytes, n.value_at, n.value_len),
+            x: std.f32.round(x).to_i32(), y: std.f32.round(y).to_i32(), w: std.f32.round(n.w).to_i32(), h: std.f32.round(n.h).to_i32(),
+            flags: n.flags, pos: n.pos_in_set, of: n.set_size,
+        })
+    }
+    platform.tidy_tree(platform.A11yTree {
+        app: "Zazap", title: "Zazap", locale: zazap_ui.locale_of(d.app).replace("-", "_"), w: d.win_w.to_i32(), h: d.win_h.to_i32(), active,
+        focus: match focus { .Some(id) => id.bits, .None => 0u64 }, nodes: move out,
+    })
+}
+
+/// Hands the tree over when it changed and a screen reader is listening.
+fn tell_reader(mut l: Links, mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    // The next reader starts from nothing, whatever the last one heard.
+    if !d.desk.reader { l.told = std.u64.MAX; return }
+    let active = match r.window(ui.app.MAIN) { .Some(info) => info.focused, .None => false }
+    let slot = r.find_slot(ui.app.MAIN) ?? return
+    let .Some(lw) = r.take_slot(slot) else { return }
+    // A frame is drawn at the start of a turn, just before the wait for input. Skipping that wait
+    // once tells the reader about the frame now, not at the next key press.
+    let pending = lw.session.has_work()
+    let changes = lw.session.scene.a11y.diffs
+    let focus = lw.session.scene.focused().bits
+    if changes != l.told || focus != l.focus || active != l.active {
+        let tree = reader_tree(lw.session.scene.a11y, d, active)
+        l.told = changes
+        // The tree learns about a new focus on the next frame; until then it is asked again.
+        l.focus = tree.focus
+        l.active = active
+        platform.desk_tree(mut d.desk, move tree)
+    }
+    r.restore_slot(slot, move lw)
+    if pending { r.wake_now() }
+}
+
+/// Does what the reader asked as if it came from the keyboard.
+fn reader_action(r: ui.app.Runner<ui.app.Main, Msg>, a: platform.A11yAction) needs { ui.WindowHost } {
+    let (id, kind) = match a { platform.A11yAction.Press(x) => (x, 1u64), platform.A11yAction.Focus(x) => (x, 2u64) }
+    let _ = ui.WindowHost.post_event(r.window_handle(ui.app.MAIN), ui.engine.EV_A11Y_ACTION.to_u64(), kind, (id & 4294967295u64).to_i64(), (id >> 32u64).to_i64())
+}
+
+// ---- What the desktop means here ----
+
+priv const TRAY_ICON_PX: u32 = 44u32
+
+priv fn chat_tag(chat: u64) -> str { "chat-${chat}" }
+
+priv fn chat_of_tag(tag: str) -> Option<u64> {
+    if !tag.starts_with("chat-") { return .None }
+    let none = std.u64.MAX
+    let n = std.num.parse_u64(tag[5u64..tag.len()]) ?? none
+    if n == none { .None } else { .Some(n) }
+}
+
+/// The tray for the current state; `.None` while the person does not want it.
+fn tray_of(s: zazap_ui.AppState) -> Option<platform.Tray> {
+    if !s.settings.tray_icon { return .None }
+    let (mark, letter) = zazap_ui.logo_colors(zazap_ui.ThemeId.ClassicDark)
+    let unread = zazap_ui.shown_unread(s) > 0u64
+    let items: Vec<platform.TrayItem> = []
+    let lines = zazap_ui.tray_lines(s)
+    for i in 0..lines.len() {
+        if lines[i].act is zazap_ui.TrayAct.Quit { items.push(platform.TrayItem { id: 90u32, label: "", separator: true }) }
+        items.push(platform.TrayItem { id: tray_id(lines[i].act), label: lines[i].text.clone(), checked: lines[i].checked })
+    }
+    .Some(platform.Tray {
+        title: "Zazap", detail: zazap_ui.tray_detail(s), attention: unread,
+        icon: platform.TrayIcon { size: TRAY_ICON_PX, argb: icon_argb(Icon.ZazapLogo, TRAY_ICON_PX, mark, letter, if unread { .Some(0xE5484Du32) } else { .None }) },
+        items: move items,
+    })
+}
+
+priv fn tray_id(a: zazap_ui.TrayAct) -> u32 {
+    match a { zazap_ui.TrayAct.Open => 1u32, zazap_ui.TrayAct.Dnd => 2u32, zazap_ui.TrayAct.Lock => 3u32, zazap_ui.TrayAct.Quit => 4u32 }
+}
+
+priv fn show_window(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if d.hidden { d.hidden = false; return }
+    if d.app.window_focused { return }
+    // The toolkit cannot raise a window; showing it again puts it in front.
+    let _ = r.with_window(ui.app.MAIN, |mut sh| { sh.set_visible(false); sh.set_visible(true) })
+}
+
+priv fn press_tray(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, id: u32) needs { ui.WindowHost } {
+    for a in zazap_ui.all_tray_acts() {
+        if tray_id(a) != id { continue }
+        match a {
+            zazap_ui.TrayAct.Open => show_window(mut d, mut r),
+            zazap_ui.TrayAct.Dnd => report(mut d, mut r, zazap_ui.AppEvent.Toggle(zazap_ui.Switch.Dnd)),
+            zazap_ui.TrayAct.Lock => report(mut d, mut r, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Now)),
+            zazap_ui.TrayAct.Quit => r.request_quit(),
+        }
+    }
+}
+
+priv fn attach_all(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, paths: [str]) needs { ui.WindowHost, std.sys.Fs } {
+    for i in 0..std.num.min<u64>(paths.len(), 10u64) {
+        let ev = attach_event(paths[i], d.home)
+        if ev is zazap_ui.AppEvent.AttachFailed(_) {
+            // The form shows the reason and lets the person try another file.
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Attach))
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.AttachPath(paths[i].clone()))
+            report(mut d, mut r, move ev)
+            return
+        }
+        report(mut d, mut r, move ev)
+    }
+}
+
+/// The system's file dialog answered with files. They go to the conversation that asked for them,
+/// even if another one was opened meanwhile.
+priv fn take_files(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, paths: [str]) needs { ui.WindowHost, std.sys.Fs } {
+    let chat = std.mem.replace(mut d.dialog_chat, .None) ?? return
+    if zazap_ui.is_locked(d.app.lock) || zazap_ui.chat_index(d.app, chat) is .None { return }
+    if d.app.active_chat != chat || !zazap_ui.shows_chat(d.app.section) { report(mut d, mut r, zazap_ui.AppEvent.OpenNotice(chat)) }
+    attach_all(mut d, mut r, paths)
+}
+
+fn withdraw_notices(mut d: Demo) { for chat in std.mem.take(mut d.told) { platform.desk_withdraw(mut d.desk, chat_tag(chat)) } }
+
+priv fn desk_event(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, move ev: platform.DeskEvent) needs { ui.WindowHost, std.sys.Fs } {
+    match ev {
+        platform.DeskEvent.Reader(a) => reader_action(r, a),
+        platform.DeskEvent.LookChanged(look) => {
+            d.look_signal = true
+            let theme = match look { platform.Look.Light => wadesk.SystemTheme.Light, platform.Look.Dark => wadesk.SystemTheme.Dark, platform.Look.Unset => d.app.system_theme }
+            let locale = d.app.system_locale.clone()
+            report(mut d, mut r, zazap_ui.AppEvent.SystemLook(theme, locale))
+        }
+        platform.DeskEvent.ScreenLocked => report(mut d, mut r, zazap_ui.AppEvent.Away),
+        platform.DeskEvent.Resumed => {
+            report(mut d, mut r, zazap_ui.AppEvent.Away)
+            // The clock that counts idle time stops while the computer sleeps.
+            if !(idle_ns(d) is .None) { report(mut d, mut r, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Now)) }
+        }
+        platform.DeskEvent.NoticePressed(tag) => {
+            d.used = true
+            show_window(mut d, mut r)
+            if chat_of_tag(tag) is .Some(chat) { report(mut d, mut r, zazap_ui.AppEvent.OpenNotice(chat)) }
+        }
+        platform.DeskEvent.FilesChosen(paths) => take_files(mut d, mut r, paths),
+        platform.DeskEvent.SaveChosen(path) => {
+            let file = std.mem.replace(mut d.saving, .None) ?? return
+            if zazap_ui.is_locked(d.app.lock) { return }
+            let text = save_to(d.app, file, d.cache_dir, path)
+            report(mut d, mut r, zazap_ui.AppEvent.PreviewSaved(text))
+        }
+        platform.DeskEvent.DialogDismissed => {
+            d.saving = .None
+            d.dialog_chat = .None
+            report(mut d, mut r, zazap_ui.AppEvent.PreviewSaved(""))
+        }
+        platform.DeskEvent.DialogMissing => {
+            // The form with a path, or the downloads folder, take over.
+            zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Desktop(zazap_ui.DesktopFacts { dialogs: false, ..d.app.desktop }))
+            let asked = !(std.mem.replace(mut d.dialog_chat, .None) is .None)
+            if std.mem.replace(mut d.saving, .None) is .Some(file) {
+                let text = save_copy(d.app, file, d.cache_dir, downloads(d))
+                report(mut d, mut r, zazap_ui.AppEvent.PreviewSaved(text))
+            } else if asked { report(mut d, mut r, zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Attach)) }
+        }
+        platform.DeskEvent.Tray(platform.TrayClick.Show) => { d.used = true; show_window(mut d, mut r) }
+        platform.DeskEvent.Tray(platform.TrayClick.Item(id)) => { d.used = true; press_tray(mut d, mut r, id) }
+        platform.DeskEvent.OpenAccess(_) | platform.DeskEvent.CloseAccess => {}
+    }
+}
+
+/// Hands the desktop what the state decided: notices, tray, count, dialogs and links.
+priv fn tell_desktop(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Fs } {
+    // What was told before the lock goes away with it; what arrives after it says nothing.
+    let locked = zazap_ui.is_locked(d.app.lock)
+    if locked && !d.was_locked { withdraw_notices(mut d) }
+    d.was_locked = locked
+    for n in std.mem.take(mut d.app.notices) {
+        let tag = match n.chat { .Some(chat) => chat_tag(chat), .None => "test" }
+        let picture = notice_picture(d, n.photo)
+        platform.desk_notify(mut d.desk, platform.Notice { tag, picture, title: n.title.clone(), body: n.body.clone(), open: say(d.app, "Abrir"), silent: n.silent })
+        if n.chat is .Some(chat) { if !d.told.contains(chat) { d.told.push(chat) } }
+    }
+    let waiting: Vec<u64> = []
+    for chat in d.told {
+        let read = match zazap_ui.contact_index(d.app, chat) { .Some(i) => d.app.contacts[i].unread == 0u64, .None => true }
+        if read { platform.desk_withdraw(mut d.desk, chat_tag(chat)) } else { waiting.push(chat) }
+    }
+    d.told = move waiting
+    platform.desk_tray(mut d.desk, tray_of(d.app))
+    d.tray_shown = d.desk.has_tray && d.app.settings.tray_icon
+    // Without a tray there would be no way back to a hidden window.
+    if d.hidden && !d.tray_shown { show_window(mut d, mut r) }
+    let count = zazap_ui.shown_unread(d.app)
+    if !d.desk.has_notices { d.badge = 0u64 }
+    if count != d.badge && d.desk.has_notices { d.badge = count; platform.desk_badge(mut d.desk, count) }
+    if d.app.choose_requested {
+        d.app.choose_requested = false
+        let title = say(d.app, "Anexar arquivo")
+        if platform.desk_open_files(mut d.desk, title) { d.dialog_chat = .Some(d.app.active_chat); zazap_ui.apply(mut d.app, zazap_ui.AppEvent.CloseOverlay) }
+    }
+    if d.app.save_requested && d.app.desktop.dialogs {
+        d.app.save_requested = false
+        let title = say(d.app, "Salvar uma cópia")
+        let file = d.app.preview.file.clone()
+        if platform.desk_save_file(mut d.desk, title, copy_name(file)) { d.saving = .Some(move file) }
+    }
+    if d.app.pending_link.clone() is .Some(address) {
+        d.app.pending_link = .None
+        // Without a portal the address goes to the clipboard, so the person can paste it.
+        if !platform.desk_open_uri(mut d.desk, address) { d.app.pending_copy = .Some(address) }
+    }
+    for words in std.mem.take(mut d.app.spoken) { platform.desk_announce(mut d.desk, words) }
+}
+
+/// One round with the desktop: what arrived, what it means here and what to tell it.
+fn serve_desktop(mut d: Demo, mut l: Links, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    d.retry_ns = connect_desktop(mut l, r.now_ns())
+    if d.used || d.used_ns == 0u64 { d.used = false; d.used_ns = r.now_ns() }
+    if d.idle_due {
+        d.idle_due = false
+        if idle_ns(d) is .Some(wait) { if r.now_ns() >= d.used_ns + wait { report(mut d, mut r, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Now)) } }
+    }
+    let focused = match r.window(ui.app.MAIN) { .Some(info) => info.focused, .None => false }
+    if focused != d.app.window_focused { report(mut d, mut r, zazap_ui.AppEvent.WindowFocus(focused)) }
+    tell_reader(mut l, mut d, mut r)
+    for ev in move pump_desk(mut l, mut d.desk) { desk_event(mut d, mut r, move ev) }
+    let facts = zazap_ui.DesktopFacts { notices: d.desk.has_notices, dialogs: d.desk.has_dialogs, tray: d.desk.has_tray }
+    if facts != d.app.desktop { report(mut d, mut r, zazap_ui.AppEvent.Desktop(facts)) }
+    if d.desk.has_notices && !d.arrivals.is_empty() { for ev in std.mem.take(mut d.arrivals) { report(mut d, mut r, ev.clone()) } }
+    tell_desktop(mut d, mut r)
+    flush_desk(mut l, mut d.desk)
+    serve_speaker(mut d, mut l, mut r)
+    serve_microphone(mut d, mut l, mut r)
+    d.fds = desk_fds(l)
+}

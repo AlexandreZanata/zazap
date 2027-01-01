@@ -1,0 +1,70 @@
+/// RTP packets (RFC 3550).
+namespace wartc
+
+@derive(Copy, Eq, Show)
+pub enum RtcFault {
+    /// Cut, or not the kind of packet expected.
+    Malformed,
+    /// The seal does not match: changed on the way, or sealed with other keys.
+    Forged,
+    /// Seen before, or too old to tell.
+    Repeated,
+    /// This key has sealed as many packets as it may.
+    WornOut,
+}
+
+@derive(Eq, Show)
+pub struct RtpPacket {
+    /// Kind of sound or picture, agreed on when the call starts; up to 127.
+    pub kind: u8,
+    /// First packet after a silence.
+    pub marker: bool,
+    pub sequence: u16,
+    pub timestamp: u32,
+    pub source: u32,
+    pub payload: Vec<u8>,
+}
+
+priv const RTP_HEADER: u64 = 12u64
+
+pub fn encode_rtp(p: RtpPacket) -> Vec<u8> {
+    let out: Vec<u8> = [0x80u8]
+    out.push_byte((p.kind & 127u8) | (if p.marker { 128u8 } else { 0u8 }))
+    out.push_byte((p.sequence.to_u64() >> 8u64).to_u8())
+    out.push_byte((p.sequence.to_u64() & 255u64).to_u8())
+    out.push_u32_be(p.timestamp)
+    out.push_u32_be(p.source)
+    out.push_bytes(p.payload)
+    out
+}
+
+fn be(data: [u8], at: u64, count: u64) -> u64 {
+    let v = 0u64
+    for i in 0..count { v = v * 256u64 + data[at + i].to_u64() }
+    v
+}
+
+/// Where the payload starts, after the contributing sources and the extension.
+fn rtp_payload_start(data: [u8]) -> u64 fails { RtcFault } {
+    if data.len() < RTP_HEADER || data[0] >> 6u8 != 2u8 { fail RtcFault.Malformed }
+    let at = RTP_HEADER + (data[0] & 15u8).to_u64() * 4u64
+    if data[0] & 16u8 != 0u8 {
+        if data.len() < at + 4u64 { fail RtcFault.Malformed }
+        at += 4u64 + be(data, at + 2u64, 2u64) * 4u64
+    }
+    if data.len() < at { fail RtcFault.Malformed }
+    at
+}
+
+pub fn decode_rtp(data: [u8]) -> RtpPacket fails { RtcFault } {
+    let start = rtp_payload_start(data)?
+    let end = data.len()
+    if data[0] & 32u8 != 0u8 {
+        let padding = data[end - 1u64].to_u64()
+        if padding == 0u64 || padding > end - start { fail RtcFault.Malformed }
+        end -= padding
+    }
+    let payload: Vec<u8> = []
+    payload.push_bytes(data[start..end])
+    RtpPacket { kind: data[1] & 127u8, marker: data[1] & 128u8 != 0u8, sequence: be(data, 2u64, 2u64).to_u16(), timestamp: be(data, 4u64, 4u64).to_u32(), source: be(data, 8u64, 4u64).to_u32(), payload }
+}

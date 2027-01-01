@@ -212,16 +212,34 @@ test "system theme detection reads COSMIC, GTK and KDE files and admits when it 
     assert parse_system_theme("talvez", "", "") is .None
 }
 
-test "every interface string exists in every supported locale" {
-    for locale in wadesk.supported_locales() {
-        for k in [
-            Str.Chats, Str.Status, Str.Channels, Str.Communities, Str.Archived, Str.Starred, Str.Calls, Str.Business, Str.Settings,
-            Str.SearchChats, Str.NewChat, Str.More, Str.FilterAll, Str.FilterUnread, Str.FilterFavorites, Str.FilterGroups,
-            Str.NoChats, Str.TypeMessage, Str.Attach, Str.Emoji, Str.CodeBlock, Str.VoiceMessage, Str.SendMessage,
-            Str.Today, Str.Copy, Str.Copied, Str.CopyFailed, Str.Back, Str.Close,
-        ] { assert !tr(locale, k).is_empty() }
+test "the catalogue is sorted, complete and keeps the values of every text" {
+    let langs = ["en", "es", "fr", "de", "it", "ru"]
+    for i in 0..CATALOG_SIZE {
+        let key = CATALOG_KEYS[i]
+        assert i == 0u64 || CATALOG_KEYS[i - 1u64] < key
+        assert is_translated(key) && !tr("pt-BR", key).contains("##")
+        for l in langs {
+            let text = tr(l, key)
+            assert !text.is_empty() && !text.contains("##")
+            for hole in ["{0}", "{1}", "{2}"] { assert text.contains(hole) == key.contains(hole) }
+        }
     }
-    assert tr("pt-BR", Str.SearchChats) == "Buscar conversas" && tr("xx", Str.SearchChats) == "Search chats"
+    for l in wadesk.supported_locales() { assert !tr(l, "Configurações").is_empty() }
+}
+
+test "text lookup: contexts, unknown text, values and plurals" {
+    assert tr("pt-BR", "Buscar conversas") == "Buscar conversas" && tr("xx", "Buscar conversas") == "Search chats"
+    assert tr("pt-BR", "Favoritas##conversas") == "Favoritas" && tr("en", "Favoritas##conversas") == "Favorites" && tr("en", "Favoritas") == "Starred"
+    assert tr("de", "Texto sem entrada##x") == "Texto sem entrada"
+    assert fill("{1} de {0}", ["a", "b"]) == "b de a" && fill("{0}", ["{1}"]) == "{1}" && fill("{9}{x} {", []) == "{x} {"
+    for (n, want) in [(1u64, "1 grupo"), (2u64, "2 grupos"), (0u64, "0 grupos")] { assert tr_count("pt-BR", n, "{0} grupo", "{0} grupos") == want }
+    for (n, want) in [(1u64, "1 группа"), (3u64, "3 группы"), (5u64, "5 групп"), (11u64, "11 групп"), (12u64, "12 групп"), (21u64, "21 группа"), (22u64, "22 группы"), (111u64, "111 групп")] {
+        assert tr_count("ru", n, "{0} grupo", "{0} grupos") == want
+    }
+    assert tr_count("fr", 0u64, "{0} grupo", "{0} grupos") == "0 groupe" && tr_count("en", 0u64, "{0} grupo", "{0} grupos") == "0 groups"
+}
+
+test "right-to-left text is recognised by its first strong letter" {
     assert is_rtl_text("مرحبا! ok") && is_rtl_text("  123 שלום") && !is_rtl_text("Olá مرحبا") && !is_rtl_text("16:00")
 }
 
@@ -311,4 +329,32 @@ test "text search ignores ASCII case and handles the edges" {
     assert contains_ci("Conversa 12", "conversa") && contains_ci("abcABD", "abd") && contains_ci("x", "")
     assert contains_ci("aab", "ab") && contains_ci("fim", "fim") && contains_ci("AÇÃO", "Ç")
     assert !contains_ci("", "a") && !contains_ci("curto", "curtos") && !contains_ci("abc", "ac")
+}
+
+test "every label the library chooses has an entry, and lists follow the language" {
+    let labels: Vec<str> = []
+    for p in all_settings_pages() { labels.push(settings_page_label(p)) }
+    for k in all_switches() { labels.push(switch_title(k)); labels.push(switch_help(k)) }
+    for t in all_themes() { labels.push(theme_label_pt(t)) }
+    for r in [Receipt.Pending, Receipt.Sent, Receipt.Delivered, Receipt.Read, Receipt.Failed] { labels.push(receipt_label(r)) }
+    for k in [wamedia.MediaKind.Image, wamedia.MediaKind.Video, wamedia.MediaKind.Audio, wamedia.MediaKind.Document] { labels.push(kind_name(k)) }
+    for k in [DocErrorKind.Unsupported, DocErrorKind.Encrypted, DocErrorKind.Malformed, DocErrorKind.TooLarge] { labels.push(doc_error_text(k)) }
+    for p in [wabiz.OrderPhase.Empty, wabiz.OrderPhase.Cart, wabiz.OrderPhase.Placed, wabiz.OrderPhase.Confirmed, wabiz.OrderPhase.Completed, wabiz.OrderPhase.Cancelled] { labels.push(order_status(p)) }
+    for d in demo_devices() { labels.push(d.0.clone()); labels.push(d.1.clone()) }
+    for text in labels { assert is_translated(text) }
+    let s = new_state(ThemeId.ClassicDark)
+    // The line under each name is the last message, as the demonstration wrote it.
+    for c in s.contacts { assert preview_line(s, c) == c.preview }
+    let voice = s.contacts[3u64].clone()
+    s.settings.locale = wadesk.LocaleChoice.De
+    assert preview_line(s, voice) == "Audio • 0:24"
+    s.section = Section.Calls
+    assert section_items(s)[0u64].subtitle == "Sprache • Verpasst" && section_items(s)[0u64].time == "Heute, 13:12"
+    s.section = Section.Communities
+    assert section_items(s)[0u64].subtitle == "3 Gruppen"
+    for (n, pt, en, ru) in [(1u64, "1 seguidor", "1 follower", "1 подписчик"), (999u64, "999 seguidores", "999 followers", "999 подписчиков"), (1_240u64, "1,2 mil seguidores", "1.2K followers", "1,2 тыс. подписчиков"), (84_300u64, "84 mil seguidores", "84K followers", "84 тыс. подписчиков"), (2_000_000u64, "2 mi de seguidores", "2M followers", "2 млн подписчиков")] {
+        assert followers_label("pt-BR", n) == pt && followers_label("en", n) == en && followers_label("ru", n) == ru
+    }
+    assert size_label("en", 2_516_582u64) == "2.3 MB" && size_label("fr", 2_516_582u64) == "2,3 Mo" && size_label("ru", 412u64) == "412 Б"
+    assert tr_when("en", "agora") == "now" && tr_when("es", "Ontem, 09:22") == "Ayer, 09:22" && tr_when("fr", "15:39") == "15:39"
 }

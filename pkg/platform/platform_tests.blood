@@ -1,0 +1,579 @@
+namespace platform
+
+/// Messages written by an independent library (jeepney).
+priv const GOLDEN_NOTIFY: str = "6c01000184000000090000009b00000001016f001e0000002f6f72672f667265656465736b746f702f4e6f74696669636174696f6e730000020173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e7300000003017300060000004e6f746966790000060173001d0000006f72672e667265656465736b746f702e4e6f74696669636174696f6e73000000080167000d73757373736173617b73767d69000000000000050000005a617a6170000000070000000000000000000000020000004f6900000a00000061c3a7c3a36f203c623e0000160000000700000064656661756c74000500000041627269720000003000000007000000757267656e6379000179000101000000780004286964290000000000fbffffff00000000000000000000f83fffffffff"
+priv const GOLDEN_SIGNAL: str = "6c04000120000000020100005f00000001016f00040000002f6e2f3100000000020173001b0000006f72672e613131792e61747370692e4576656e742e4f626a6563740000000000030173000c00000053746174654368616e67656400000000080167000973696976617b73767d000007000000666f6375736564000100000000000000016900000000000000000000"
+
+priv fn unhex(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(s.len / 2u64)
+    let _ = b.push_hex_decoded(s) ?? 0u64
+    b.view_of().to_vec()
+}
+
+test "messages match an independent D-Bus library byte for byte, both ways" {
+    let notify = call(Target { destination: "org.freedesktop.Notifications", path: "/org/freedesktop/Notifications", interface: "org.freedesktop.Notifications" }, "Notify", [
+        text("Zazap"), Arg.U32(7u32), text(""), text("Oi"), text("ação <b>"), Arg.List("s", [text("default"), text("Abrir")]),
+        Arg.List("{sv}", [pair("urgency", Arg.Byte(1u8)), pair("x", Arg.Tuple([Arg.I32(-5i32), Arg.F64(1.5)]))]), Arg.I32(-1i32),
+    ])
+    assert encode(notify, 9u32) == unhex(GOLDEN_NOTIFY)
+    let back = decode(unhex(GOLDEN_NOTIFY))?
+    assert back.serial == 9u32 && back.member == "Notify" && back.body == notify.body
+    let focus = signal("/n/1", "org.a11y.atspi.Event.Object", "StateChanged", [text("focused"), Arg.I32(1i32), Arg.I32(0i32), any(Arg.I32(0i32)), Arg.List("{sv}", [])])
+    // The optional "no reply expected" flag is the one thing the other library leaves out.
+    focus.no_reply = false
+    assert encode(focus, 258u32) == unhex(GOLDEN_SIGNAL)
+    assert decode(unhex(GOLDEN_SIGNAL))?.body == focus.body
+}
+
+test "every value type survives a round trip, nested and empty" {
+    let body: Vec<Arg> = [
+        Arg.Byte(255u8), Arg.Bool(true), Arg.I16(-2i16), Arg.U16(65535u16), Arg.I32(-7i32), Arg.U32(4294967295u32), Arg.I64(-9i64), Arg.U64(18446744073709551615u64),
+        Arg.F64(-0.25), text("olá 🙂"), Arg.Path("/a/b"), Arg.Sig("a{sv}"), Arg.List("(so)", []), Arg.List("as", [Arg.List("s", [text("x")]), Arg.List("s", [])]),
+        any(any(Arg.List("{sv}", [pair("k", Arg.Byte(3u8))]))),
+    ]
+    let m = decode(encode(signal("/a", "b.c", "D", body.clone()), 1u32))?
+    assert m.body == body
+    assert signature_of(body) == "ybnqiuxtdsoga(so)aasv"
+}
+
+test "a zero inside a text is left out instead of breaking the message" {
+    let m = decode(encode(signal("/a", "b.c", "D", [text("a\u{0}b"), text("\u{0}"), text("fim")]), 2u32))?
+    assert m.body == [text("ab"), text(""), text("fim")]
+}
+
+test "cut, altered and hostile messages end in an error and never in a crash" {
+    let good = unhex(GOLDEN_NOTIFY)
+    for n in 0..good.len() {
+        let ok = try { let _ = decode(good[0..n])?; true } catch { BusError.Malformed | BusError.TooLarge | BusError.Closed | BusError.Refused => false }
+        assert !ok
+    }
+    let parsed = 0u64
+    for i in 0..good.len() {
+        for bit in [1u8, 128u8, 255u8] {
+            let b = good.clone()
+            b[i] = b[i] ^ bit
+            parsed += try { let _ = decode(b)?; 1u64 } catch { BusError.Malformed | BusError.TooLarge | BusError.Closed | BusError.Refused => 0u64 }
+        }
+    }
+    assert parsed > 0u64 && parsed < good.len() * 3u64
+    let huge = good.clone()
+    huge[7] = 255u8
+    assert (try { let _ = message_size(huge)?; false } catch { BusError.TooLarge => true, BusError.Malformed | BusError.Closed | BusError.Refused => false })
+    let deep = Arg.Byte(1u8)
+    for _i in 0..40u64 { deep = any(move deep) }
+    assert (try { let _ = decode(encode(signal("/a", "b.c", "D", [move deep]), 1u32))?; false } catch { BusError.TooLarge => true, BusError.Malformed | BusError.Closed | BusError.Refused => false })
+}
+
+priv fn bus_oracle(phase: BusPhase, ev: BusEvent) -> Option<BusPhase> {
+    let table: [(BusPhase, BusEvent, BusPhase); 8] = [
+        (BusPhase.Closed, BusEvent.Connect, BusPhase.Authenticating), (BusPhase.Authenticating, BusEvent.Accepted, BusPhase.Naming),
+        (BusPhase.Authenticating, BusEvent.Reject, BusPhase.Closed), (BusPhase.Authenticating, BusEvent.Lost, BusPhase.Closed),
+        (BusPhase.Naming, BusEvent.Named, BusPhase.Ready), (BusPhase.Naming, BusEvent.Reject, BusPhase.Closed),
+        (BusPhase.Naming, BusEvent.Lost, BusPhase.Closed), (BusPhase.Ready, BusEvent.Lost, BusPhase.Closed),
+    ]
+    for row in table { if row.0 == phase && row.1 == ev { return .Some(row.2) } }
+    .None
+}
+
+test "bus contract: all 20 pairs match the oracle, every phase is reachable and can close" {
+    let seen: Vec<BusPhase> = [BusPhase.Closed]
+    let valid = 0u64
+    for p in all_bus_phases() {
+        for e in all_bus_events() {
+            let got = match bus_step(p, e) { .Ok(next) => Option<BusPhase>.Some(next), .Err(_) => Option<BusPhase>.None }
+            assert got == bus_oracle(p, e)
+            if got is .Some(next) { valid += 1u64; if !seen.contains(next) { seen.push(next) } }
+        }
+        assert p is BusPhase.Closed || bus_step(p, BusEvent.Lost) is .Ok(BusPhase.Closed)
+    }
+    assert valid == 8u64 && all_bus_phases().len() * all_bus_events().len() == 20u64 && seen.len() == 4u64
+    assert !(bus_step(BusPhase.Authenticating, BusEvent.Named) is .Ok(_))
+}
+
+test "addresses: only local sockets, with escapes undone" {
+    assert socket_path("unix:path=/run/user/1000/bus,guid=ab") is .Some("/run/user/1000/bus")
+    assert socket_path("tcp:host=example.org,port=1;unix:guid=1,path=/tmp/a%20b") is .Some("/tmp/a b")
+    assert socket_path("tcp:host=example.org,port=1") is .None
+    assert socket_path("") is .None
+    assert auth_line(1000u32) == "AUTH EXTERNAL 31303030\r\n"
+}
+
+test "a connection logs in, gets its name and frames split messages over a real socket" {
+    // Windows has no local sockets of this kind, and no desktop service is offered there yet.
+    if std.os.windows() { return }
+    provide { std.sys.Unix.Live, std.sys.Net.Live } { connection_story()? }
+}
+
+priv fn connection_story() needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, BusError } {
+    let (near, far) = std.sys.Unix.pair()?
+    defer { std.sys.Net.close_quiet(move far) }
+    let bus = start_bus(move near)?
+    defer { bus.close() }
+    let got = std.bytes.Bytes.with_capacity(512u64)
+    let _ = std.sys.Net.recv_upto(far, mut got, 512u64)?
+    assert got.view_of()[0] == 0u8 && std.text.from_utf8_lossy(got.view_range(1u64, got.len())).starts_with("AUTH EXTERNAL 3")
+    std.sys.Net.send(far, std.bytes.of_str("OK 0123\r\n"))?
+    assert bus.pump().is_empty() && bus.phase is BusPhase.Naming
+    got.clear()
+    let _ = std.sys.Net.recv_upto(far, mut got, 512u64)?
+    assert std.text.from_utf8_lossy(got.view_range(0u64, 7u64)) == "BEGIN\r\n"
+    let hello = decode(got.view_range(7u64, got.len()))?
+    assert hello.member == "Hello"
+    std.sys.Net.send(far, encode(answer(hello, [text(":1.9")]), 1u32))?
+    assert bus.pump().is_empty() && bus.phase is BusPhase.Ready && bus.name == ":1.9"
+    let wire = encode(signal("/a", "b.c", "D", [text("x")]), 2u32)
+    std.sys.Net.send(far, wire[0..20])?
+    assert bus.pump().is_empty()
+    std.sys.Net.send(far, wire[20..wire.len()])?
+    std.sys.Net.send(far, wire)?
+    assert bus.pump().len() == 2u64
+    // A message any program can send: right size, senseless inside. Only that one is lost.
+    let odd = wire.clone()
+    for i in 16u64..odd.len() { odd[i] = 0xEEu8 }
+    std.sys.Net.send(far, odd)?
+    std.sys.Net.send(far, wire)?
+    assert bus.pump().len() == 1u64 && bus.phase is BusPhase.Ready
+    std.sys.Net.shutdown_write(far)?
+    assert bus.pump().is_empty() && bus.phase is BusPhase.Closed
+}
+
+// ---- Screen reader ----
+
+priv fn node(id: u64, parent: u64, role: A11yRole, name: str) -> A11yNode {
+    A11yNode { id, parent, role, name: name.clone(), value: "", x: 10i32 * id.to_i32(), y: 0i32, w: 10i32, h: 10i32, flags: 0u8, pos: 0u32, of: 0u32 }
+}
+
+priv fn sample() -> A11yTree {
+    let entry = node(4u64, 1u64, A11yRole.Entry, "Mensagem")
+    entry.value = "olá mundo"
+    let row = node(3u64, 2u64, A11yRole.ListItem, "Ana")
+    row.pos = 1u32
+    row.of = 9u32
+    row.flags = A11Y_SELECTABLE | A11Y_SELECTED
+    A11yTree {
+        app: "Zazap", title: "Zazap", locale: "pt_BR", w: 800i32, h: 500i32, active: true, focus: 4u64,
+        nodes: [node(1u64, 0u64, A11yRole.Group, "Conversa"), node(2u64, 0u64, A11yRole.List, "Conversas"), move row, move entry, node(5u64, 1u64, A11yRole.Button, "Enviar")],
+    }
+}
+
+priv fn query(t: A11yTree, path: str, method: str, move body: Vec<Arg>) -> A11yReply {
+    let cut = method.find(":") ?? 0u64
+    let m = call(Target { destination: ":1.2", path: "/org/a11y/atspi/accessible/${path}", interface: "org.a11y.atspi.${method[0..cut]}" }, method[cut + 1u64..method.len].clone(), move body)
+    m.serial = 5u32
+    atspi_answer(t, ":1.2", m)
+}
+
+priv fn prop(t: A11yTree, path: str, interface: str, name: str) -> Option<Arg> {
+    let m = call(Target { destination: ":1.2", path: "/org/a11y/atspi/accessible/${path}", interface: "org.freedesktop.DBus.Properties" }, "Get", [text("org.a11y.atspi.${interface}"), text(name)])
+    let r = atspi_answer(t, ":1.2", m)
+    if r.say.kind is MessageKind.Return { if r.say.body[0] is Arg.Any(v) { return .Some(v[0].clone()) } }
+    .None
+}
+
+test "a reader walks from the application to a control and back" {
+    let t = sample()
+    assert query(t, "root", "Accessible:GetChildren", []).say.body == [Arg.List("(so)", [Arg.Tuple([text(":1.2"), Arg.Path("/org/a11y/atspi/accessible/window")])])]
+    assert prop(t, "window", "Accessible", "ChildCount") is .Some(Arg.I32(2i32))
+    assert query(t, "n2", "Accessible:GetChildAtIndex", [Arg.I32(0i32)]).say.body == [Arg.Tuple([text(":1.2"), Arg.Path("/org/a11y/atspi/accessible/n3")])]
+    assert (prop(t, "n3", "Accessible", "Parent") ?? Arg.Byte(0u8)) == Arg.Tuple([text(":1.2"), Arg.Path("/org/a11y/atspi/accessible/n2")])
+    assert query(t, "n5", "Accessible:GetIndexInParent", []).say.body == [Arg.I32(1i32)]
+    assert prop(t, "n3", "Accessible", "Name") is .Some(Arg.Str("Ana"))
+    assert query(t, "n3", "Accessible:GetAttributes", []).say.body[0] == Arg.List("{ss}", [
+        Arg.Pair([text("toolkit"), text("Zazap")]), Arg.Pair([text("posinset"), text("1")]), Arg.Pair([text("setsize"), text("9")]),
+    ])
+    assert query(t, "n9", "Accessible:GetRole", []).say.error == "org.freedesktop.DBus.Error.UnknownObject"
+    assert query(t, "n3", "Accessible:Nothing", []).say.kind is MessageKind.Failure
+}
+
+priv fn bits(t: A11yTree, path: str) -> u64 {
+    if query(t, path, "Accessible:GetState", []).say.body[0] is Arg.List(_, w) { return (arg_number(w, 0u64) ?? 0u64) | ((arg_number(w, 1u64) ?? 0u64) << 32u64) }
+    0u64
+}
+
+test "states say what is focused, selected, checked and unavailable" {
+    let t = sample()
+    assert (bits(t, "n4") >> 12u64) & 1u64 == 1u64 && (bits(t, "n4") >> 7u64) & 1u64 == 1u64
+    assert (bits(t, "n5") >> 12u64) & 1u64 == 0u64 && (bits(t, "n5") >> 11u64) & 1u64 == 1u64
+    assert (bits(t, "n3") >> 23u64) & 1u64 == 1u64
+    t.nodes[4].flags = A11Y_DISABLED
+    t.nodes[4].role = A11yRole.Switch
+    assert (bits(t, "n5") >> 24u64) & 1u64 == 0u64 && (bits(t, "n5") >> 41u64) & 1u64 == 1u64
+}
+
+test "a reader can press and focus controls, but not disabled ones" {
+    let t = sample()
+    assert query(t, "n5", "Action:DoAction", [Arg.I32(0i32)]).act is .Some(A11yAction.Press(5u64))
+    assert query(t, "n5", "Action:DoAction", [Arg.I32(1i32)]).act is .None
+    assert query(t, "n4", "Component:GrabFocus", []).act is .Some(A11yAction.Focus(4u64))
+    assert query(t, "n4", "Action:DoAction", [Arg.I32(0i32)]).act is .None
+    t.nodes[4].flags = A11Y_DISABLED
+    assert query(t, "n5", "Action:DoAction", [Arg.I32(0i32)]).act is .None
+    assert query(t, "window", "Component:GetAccessibleAtPoint", [Arg.I32(55i32), Arg.I32(5i32), Arg.U32(1u32)]).say.body == [Arg.Tuple([text(":1.2"), Arg.Path("/org/a11y/atspi/accessible/n5")])]
+}
+
+test "an entry is read by character, word and line, counted in characters" {
+    let t = sample()
+    assert prop(t, "n4", "Text", "CharacterCount") is .Some(Arg.I32(9i32))
+    assert query(t, "n4", "Text:GetText", [Arg.I32(0i32), Arg.I32(-1i32)]).say.body == [text("olá mundo")]
+    assert query(t, "n4", "Text:GetStringAtOffset", [Arg.I32(2i32), Arg.U32(0u32)]).say.body == [text("á"), Arg.I32(2i32), Arg.I32(3i32)]
+    assert query(t, "n4", "Text:GetStringAtOffset", [Arg.I32(1i32), Arg.U32(1u32)]).say.body == [text("olá "), Arg.I32(0i32), Arg.I32(4i32)]
+    assert query(t, "n4", "Text:GetStringAtOffset", [Arg.I32(6i32), Arg.U32(1u32)]).say.body == [text("mundo"), Arg.I32(4i32), Arg.I32(9i32)]
+    assert query(t, "n4", "Text:GetStringAtOffset", [Arg.I32(6i32), Arg.U32(3u32)]).say.body == [text("olá mundo"), Arg.I32(0i32), Arg.I32(9i32)]
+    assert query(t, "n4", "Text:GetCharacterAtOffset", [Arg.I32(2i32)]).say.body == [Arg.I32(225i32)]
+    assert query(t, "n5", "Text:GetText", [Arg.I32(0i32), Arg.I32(-1i32)]).say.kind is MessageKind.Failure
+}
+
+priv fn brief(ms: Vec<Message>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in ms { out.push("${m.path.replace("/org/a11y/atspi/accessible/", "")} ${m.member} ${arg_text(m.body, 0u64)} ${arg_text(m.body, 3u64)}") }
+    out
+}
+
+test "changes become events: text, focus, added and removed controls, nothing when equal" {
+    let a = sample()
+    assert atspi_changes(a, sample(), ":1.2").is_empty()
+    let b = sample()
+    b.nodes[3].value = "olá novo mundo"
+    assert brief(atspi_changes(a, b, ":1.2")) == ["n4 TextChanged insert novo ", "n4 TextCaretMoved  "]
+    let c = sample()
+    c.focus = 5u64
+    assert brief(atspi_changes(a, c, ":1.2")) == ["n4 StateChanged focused ", "n5 StateChanged focused "]
+    let d = sample()
+    d.nodes = [a.nodes[0].clone(), a.nodes[3].clone(), a.nodes[4].clone()]
+    // The list left with its row: one event is enough.
+    assert brief(atspi_changes(a, d, ":1.2")) == ["window ChildrenChanged remove "]
+    assert brief(atspi_changes(d, a, ":1.2")) == ["window ChildrenChanged add "]
+    let e = sample()
+    e.active = false
+    assert brief(atspi_changes(a, e, ":1.2")) == ["window Deactivate  Zazap", "window StateChanged active ", "n4 StateChanged focused "]
+}
+
+// ---- Desktop services ----
+
+priv fn sent(mut d: Desk, member: str) -> Option<Message> {
+    for p in d.out { if p.message.member == member { return .Some(p.message.clone()) } }
+    .None
+}
+
+priv fn reply(mut d: Desk, member: str, move body: Vec<Arg>) -> Vec<DeskEvent> {
+    let wire = Wire.Session
+    let asked: Option<Message> = .None
+    for p in d.out { if p.message.member == member { asked = .Some(p.message.clone()); wire = p.wire } }
+    let .Some(m) = asked else { return [] }
+    let back = answer(m, move body)
+    let owner = owner_of(d, wire, m.destination)
+    back.sender = if owner.is_empty() { DBUS } else { owner }
+    desk_message(mut d, wire, back)
+}
+
+priv fn refused(mut d: Desk, m: Message) -> Vec<DeskEvent> {
+    let back = refuse(m, "org.freedesktop.DBus.Error.ServiceUnknown", "")
+    back.sender = DBUS
+    desk_message(mut d, Wire.Session, back)
+}
+
+/// A signal from whoever has `name` now.
+priv fn heard(mut d: Desk, wire: Wire, name: str, move m: Message) -> Vec<DeskEvent> {
+    m.sender = if name == DBUS { DBUS } else { owner_of(d, wire, name) }
+    desk_message(mut d, wire, m)
+}
+
+priv fn owner_change(mut d: Desk, wire: Wire, name: str, unique: str) -> Vec<DeskEvent> {
+    heard(mut d, wire, DBUS, signal("/org/freedesktop/DBus", DBUS, "NameOwnerChanged", [text(name), text(""), text(unique)]))
+}
+
+priv fn ready_desk() -> Desk {
+    let d = new_desk()
+    desk_ready(mut d, Wire.Session, ":1.7")
+    let owners = [(PORTAL, ":1.20"), (NOTICES, ":1.21"), (SAVER, ":1.22"), (A11Y, ":1.23")]
+    for o in owners { let _ = owner_change(mut d, Wire.Session, o.0, o.1) }
+    let _ = reply(mut d, "GetCapabilities", [Arg.List("s", [])])
+    let _ = reply(mut d, "Get", [any(Arg.U32(3u32))])
+    d
+}
+
+test "nothing is asked of services the desktop does not have" {
+    let d = new_desk()
+    desk_notify(mut d, Notice { tag: "1", title: "a", body: "b", open: "Abrir", silent: false })
+    assert d.out.is_empty() && !desk_open_files(mut d, "x") && !desk_open_uri(mut d, "https://a.b")
+    desk_ready(mut d, Wire.Session, ":1.7")
+    let asked = sent(mut d, "GetCapabilities") ?? signal("", "", "", [])
+    let _ = refused(mut d, asked)
+    assert !d.has_notices
+}
+
+test "a notice escapes markup, replaces the previous one of its chat and opens it when pressed" {
+    let d = ready_desk()
+    desk_notify(mut d, Notice { tag: "chat-1", title: "Ana", body: "<b>1 & 2</b>", open: "Abrir", silent: true })
+    let first = sent(mut d, "Notify") ?? signal("", "", "", [])
+    assert arg_text(first.body, 4u64) == "&lt;b&gt;1 &amp; 2&lt;/b&gt;" && dict_get(first.body[6], "suppress-sound") is .Some(Arg.Bool(true))
+    let _ = reply(mut d, "Notify", [Arg.U32(40u32)])
+    d.out = []
+    desk_notify(mut d, Notice { tag: "chat-1", title: "Ana", body: "3", open: "Abrir", silent: false })
+    let second = sent(mut d, "Notify") ?? signal("", "", "", [])
+    assert second.body[1] == Arg.U32(40u32)
+    let _ = reply(mut d, "Notify", [Arg.U32(40u32)])
+    let events = heard(mut d, Wire.Session, NOTICES, signal("/org/freedesktop/Notifications", "org.freedesktop.Notifications", "ActionInvoked", [Arg.U32(40u32), text("default")]))
+    assert events.len() == 1u64 && events[0] is DeskEvent.NoticePressed("chat-1")
+    desk_withdraw(mut d, "chat-1")
+    assert !(sent(mut d, "CloseNotification") is .None)
+    assert heard(mut d, Wire.Session, NOTICES, signal("/x", "org.freedesktop.Notifications", "ActionInvoked", [Arg.U32(40u32), text("default")])).is_empty()
+}
+
+test "a notice carries the picture of who wrote in the layout the desktop expects" {
+    let d = ready_desk()
+    desk_notify(mut d, Notice { tag: "1", title: "Ana", body: "oi", open: "Abrir", silent: false, picture: .Some(Picture { w: 1u64, h: 2u64, rgba: [1u8, 2u8, 3u8, 255u8, 4u8, 5u8, 6u8, 0u8] }) })
+    let m = sent(mut d, "Notify") ?? signal("", "", "", [])
+    let want = Arg.Tuple([Arg.I32(1i32), Arg.I32(2i32), Arg.I32(4i32), Arg.Bool(true), Arg.I32(8i32), Arg.I32(4i32), Arg.List("y", [Arg.Byte(1u8), Arg.Byte(2u8), Arg.Byte(3u8), Arg.Byte(255u8), Arg.Byte(4u8), Arg.Byte(5u8), Arg.Byte(6u8), Arg.Byte(0u8)])])
+    assert dict_get(m.body[6], "image-data") == .Some(want)
+}
+
+test "file dialogs return local paths, one at a time, and report dismissal and absence" {
+    let d = ready_desk()
+    d.out = []
+    assert desk_open_files(mut d, "Anexar") && !desk_open_files(mut d, "Anexar")
+    let path = "/org/freedesktop/portal/desktop/request/1_7/zazap1"
+    let chosen = signal(path, "org.freedesktop.portal.Request", "Response", [Arg.U32(0u32), Arg.List("{sv}", [
+        pair("uris", Arg.List("s", [text("file:///home/a/rela%C3%A7%C3%A3o%201.pdf"), text("https://x.y/z")])),
+    ])])
+    let other = signal("/org/freedesktop/portal/desktop/request/1_8/x", "org.freedesktop.portal.Request", "Response", [Arg.U32(0u32), Arg.List("{sv}", [])])
+    assert heard(mut d, Wire.Session, PORTAL, move other).is_empty()
+    let events = heard(mut d, Wire.Session, PORTAL, move chosen)
+    assert events.len() == 1u64 && events[0] is DeskEvent.FilesChosen(paths) && paths == ["/home/a/relação 1.pdf"]
+    assert desk_save_file(mut d, "Salvar", "a.pdf")
+    let dismissed = signal("/org/freedesktop/portal/desktop/request/1_7/zazap2", "org.freedesktop.portal.Request", "Response", [Arg.U32(1u32), Arg.List("{sv}", [])])
+    assert heard(mut d, Wire.Session, PORTAL, move dismissed)[0] is DeskEvent.DialogDismissed
+    d.out = []
+    assert desk_open_files(mut d, "Anexar")
+    let asked = sent(mut d, "OpenFile") ?? signal("", "", "", [])
+    assert refused(mut d, asked)[0] is DeskEvent.DialogMissing
+    assert !desk_open_files(mut d, "Anexar")
+}
+
+test "theme, lock, sleep and links: only what each signal means" {
+    let d = ready_desk()
+    assert reply(mut d, "Read", [any(any(Arg.U32(1u32)))])[0] is DeskEvent.LookChanged(Look.Dark)
+    let changed = signal("/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "SettingChanged", [text("org.freedesktop.appearance"), text("color-scheme"), any(Arg.U32(2u32))])
+    assert heard(mut d, Wire.Session, PORTAL, move changed)[0] is DeskEvent.LookChanged(Look.Light)
+    desk_ready(mut d, Wire.System, ":1.80")
+    let _ = owner_change(mut d, Wire.System, LOGIN, ":1.3")
+    let _ = reply(mut d, "GetSession", [Arg.Path("/org/freedesktop/login1/session/_32")])
+    assert heard(mut d, Wire.System, LOGIN, signal("/org/freedesktop/login1/session/_32", "org.freedesktop.login1.Session", "Lock", []))[0] is DeskEvent.ScreenLocked
+    assert heard(mut d, Wire.System, LOGIN, signal("/org/freedesktop/login1/session/_9", "org.freedesktop.login1.Session", "Lock", [])).is_empty()
+    assert heard(mut d, Wire.System, LOGIN, signal("/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep", [Arg.Bool(false)]))[0] is DeskEvent.Resumed
+    assert is_open_uri("https://a.b/c") && is_open_uri("MAILTO:a@b.c")
+    for bad in ["file:///etc/passwd", "javascript:alert(1)", "https://a b", "ssh://x", ""] { assert !is_open_uri(bad) }
+}
+
+test "readers are served only when one is running, and hear changes after joining" {
+    let d = ready_desk()
+    assert reply(mut d, "GetAll", [Arg.List("{sv}", [pair("IsEnabled", Arg.Bool(false)), pair("ScreenReaderEnabled", Arg.Bool(false))])]).is_empty()
+    assert !d.reader && sent(mut d, "GetAddress") is .None
+    let on = signal("/org/a11y/bus", "org.freedesktop.DBus.Properties", "PropertiesChanged", [text("org.a11y.Status"), Arg.List("{sv}", [pair("ScreenReaderEnabled", Arg.Bool(true))]), Arg.List("s", [])])
+    let _ = heard(mut d, Wire.Session, A11Y, move on)
+    assert d.reader
+    assert reply(mut d, "GetAddress", [text("unix:path=/tmp/x")])[0] is DeskEvent.OpenAccess("unix:path=/tmp/x")
+    desk_tree(mut d, sample())
+    d.out = []
+    desk_ready(mut d, Wire.Access, ":1.2")
+    let _ = reply(mut d, "Embed", [Arg.Tuple([text(":1.0"), Arg.Path("/org/a11y/atspi/accessible/root")])])
+    d.out = []
+    let next = sample()
+    next.focus = 5u64
+    desk_tree(mut d, move next)
+    assert d.out.len() == 2u64
+    let press = call(Target { destination: ":1.2", path: "/org/a11y/atspi/accessible/n5", interface: "org.a11y.atspi.Action" }, "DoAction", [Arg.I32(0i32)])
+    assert desk_message(mut d, Wire.Access, press)[0] is DeskEvent.Reader(A11yAction.Press(5u64))
+    // A bus that ends is looked for again, but not forever.
+    for _i in 0..MAX_ACCESS_LOSSES {
+        desk_lost(mut d, Wire.Access)
+        assert !d.reader && !d.tree.nodes.is_empty()
+        assert reply(mut d, "GetAll", [Arg.List("{sv}", [pair("ScreenReaderEnabled", Arg.Bool(true))])]).is_empty() && d.reader
+        assert reply(mut d, "GetAddress", [text("unix:path=/tmp/x")]).len() == 1u64
+        desk_ready(mut d, Wire.Access, ":1.2")
+        d.out = []
+    }
+    desk_lost(mut d, Wire.Access)
+    assert !d.reader && d.tree.nodes.is_empty() && d.out.is_empty()
+    desk_tree(mut d, sample())
+    assert d.out.is_empty()
+}
+
+priv fn reader_is(on: bool) -> Message { signal("/org/a11y/bus", PROPERTIES, "PropertiesChanged", [text("org.a11y.Status"), Arg.List("{sv}", [pair("ScreenReaderEnabled", Arg.Bool(on))]), Arg.List("s", [])]) }
+
+test "when the last reader leaves, its bus is closed and what was on screen is forgotten" {
+    let d = ready_desk()
+    let _ = heard(mut d, Wire.Session, A11Y, reader_is(true))
+    desk_tree(mut d, sample())
+    assert d.reader && !d.tree.nodes.is_empty()
+    let events = heard(mut d, Wire.Session, A11Y, reader_is(false))
+    assert events.len() == 1u64 && events[0] is DeskEvent.CloseAccess && !d.reader && d.tree.nodes.is_empty()
+    assert heard(mut d, Wire.Session, A11Y, reader_is(false)).is_empty()
+}
+
+test "a signal or an answer from anyone but the service itself does nothing" {
+    let d = ready_desk()
+    desk_ready(mut d, Wire.System, ":1.80")
+    let _ = owner_change(mut d, Wire.System, LOGIN, ":1.3")
+    let _ = reply(mut d, "GetSession", [Arg.Path("/s")])
+    desk_notify(mut d, Notice { tag: "chat-1", title: "Ana", body: "1", open: "Abrir", silent: false })
+    let asked = sent(mut d, "Notify") ?? signal("", "", "", [])
+    let _ = reply(mut d, "Notify", [Arg.U32(40u32)])
+    assert desk_open_files(mut d, "Anexar")
+    let forged = [
+        signal("/org/freedesktop/Notifications", NOTICES, "ActionInvoked", [Arg.U32(40u32), text("default")]),
+        signal("/org/freedesktop/portal/desktop/request/1_7/zazap1", "org.freedesktop.portal.Request", "Response", [Arg.U32(0u32), Arg.List("{sv}", [pair("uris", Arg.List("s", [text("file:///etc/passwd")]))])]),
+        signal("/x", "org.freedesktop.portal.Settings", "SettingChanged", [text("org.freedesktop.appearance"), text("color-scheme"), any(Arg.U32(2u32))]),
+        signal("/org/a11y/bus", PROPERTIES, "PropertiesChanged", [text("org.a11y.Status"), Arg.List("{sv}", [pair("ScreenReaderEnabled", Arg.Bool(true))]), Arg.List("s", [])]),
+        signal("/x", SAVER, "ActiveChanged", [Arg.Bool(true)]),
+        signal("/org/freedesktop/DBus", DBUS, "NameOwnerChanged", [text(PORTAL), text(""), text(":1.66")]),
+    ]
+    for m in forged { for who in ["", ":1.66", ":1.7"] { let sent = m.clone(); sent.sender = who.clone(); assert desk_message(mut d, Wire.Session, sent).is_empty() } }
+    let lock = signal("/s", SEAT, "Lock", [])
+    lock.sender = ":1.66"
+    assert desk_message(mut d, Wire.System, lock).is_empty()
+    assert owner_of(d, Wire.Session, PORTAL) == ":1.20" && !d.reader && !(d.dialog is .None)
+    // A guessed answer is not taken, and the true one still is.
+    desk_notify(mut d, Notice { tag: "chat-2", title: "Bia", body: "1", open: "Abrir", silent: false })
+    let second = asked.clone()
+    for p in d.out { if p.message.member == "Notify" { second = p.message.clone() } }
+    let guess = answer(second, [Arg.U32(7u32)])
+    guess.sender = ":1.66"
+    assert second.serial != asked.serial && desk_message(mut d, Wire.Session, guess).is_empty() && d.shown[1].id is .None
+    let _ = reply(mut d, "Notify", [Arg.U32(41u32)])
+    assert d.shown[1].id is .Some(41u64)
+}
+
+priv fn closed_numbers(d: Desk) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in d.out { if p.message.member == "CloseNotification" { out.push(arg_number(p.message.body, 0u64) ?? 0u64) } }
+    out
+}
+
+priv fn note(body: str) -> Notice { Notice { tag: "chat-1", title: "Ana", body: body.clone(), open: "Abrir", silent: false } }
+
+priv fn notify_count(d: Desk) -> u64 {
+    let n = 0u64
+    for p in d.out { if p.message.member == "Notify" { n += 1u64 } }
+    n
+}
+
+test "notices changed or withdrawn before their number arrives end up as asked" {
+    // A second message while the first is on its way: one notice, with the last text.
+    let d = ready_desk()
+    desk_notify(mut d, note("1"))
+    desk_notify(mut d, note("2"))
+    desk_notify(mut d, note("3"))
+    assert notify_count(d) == 1u64
+    let _ = reply(mut d, "Notify", [Arg.U32(40u32)])
+    assert notify_count(d) == 2u64 && d.shown.len() == 1u64
+    let last = d.out[d.out.len() - 1u64].message.clone()
+    assert last.body[1] == Arg.U32(40u32) && arg_text(last.body, 4u64) == "3"
+    // Read before the number came: it closes as soon as there is one.
+    let gone = ready_desk()
+    desk_notify(mut gone, note("1"))
+    desk_withdraw(mut gone, "chat-1")
+    assert closed_numbers(gone).is_empty()
+    let _ = reply(mut gone, "Notify", [Arg.U32(50u32)])
+    assert closed_numbers(gone) == [50u64] && gone.shown.is_empty()
+    // Read while a replacement is on its way, and the desktop gives it another number.
+    let both = ready_desk()
+    desk_notify(mut both, note("1"))
+    let _ = reply(mut both, "Notify", [Arg.U32(60u32)])
+    desk_notify(mut both, note("2"))
+    desk_withdraw(mut both, "chat-1")
+    let _ = reply(mut both, "Notify", [Arg.U32(61u32)])
+    assert closed_numbers(both) == [60u64, 61u64] && both.shown.is_empty()
+    // The person closed the first one while the replacement was on its way: the new one stays.
+    let kept = ready_desk()
+    desk_notify(mut kept, note("1"))
+    let _ = reply(mut kept, "Notify", [Arg.U32(70u32)])
+    desk_notify(mut kept, note("2"))
+    let _ = heard(mut kept, Wire.Session, NOTICES, signal("/org/freedesktop/Notifications", NOTICES, "NotificationClosed", [Arg.U32(70u32), Arg.U32(2u32)]))
+    let _ = reply(mut kept, "Notify", [Arg.U32(71u32)])
+    assert closed_numbers(kept).is_empty() && kept.shown.len() == 1u64 && kept.shown[0].id is .Some(71u64)
+    // A refusal leaves nothing behind.
+    let none = ready_desk()
+    desk_notify(mut none, note("1"))
+    let asked = sent(mut none, "Notify") ?? signal("", "", "", [])
+    let _ = refused(mut none, asked)
+    assert none.shown.is_empty()
+}
+
+test "a service that leaves takes its dialog and its notices with it" {
+    let d = ready_desk()
+    desk_notify(mut d, Notice { tag: "chat-1", title: "Ana", body: "1", open: "Abrir", silent: false })
+    let _ = reply(mut d, "Notify", [Arg.U32(40u32)])
+    assert owner_change(mut d, Wire.Session, NOTICES, ":1.91").is_empty() && d.shown.is_empty()
+    assert desk_open_files(mut d, "Anexar")
+    let events = owner_change(mut d, Wire.Session, PORTAL, "")
+    assert events.len() == 1u64 && events[0] is DeskEvent.DialogDismissed
+    assert desk_open_files(mut d, "Anexar")
+    assert owner_change(mut d, Wire.Session, PORTAL, "").is_empty()
+}
+
+test "file addresses that are not plain text lead nowhere" {
+    assert uri_path("file:///home/a/rela%C3%A7%C3%A3o.pdf") is .Some("/home/a/relação.pdf")
+    for bad in ["file:///tmp/a%00b", "file:///tmp/%ff", "file:///tmp/%C3", "file://server/a", "http://a/b"] { assert uri_path(bad) is .None }
+}
+
+// ---- Tray ----
+
+priv fn sample_tray() -> Tray {
+    Tray {
+        title: "Zazap", detail: "2 conversas não lidas", attention: false, icon: TrayIcon { size: 1u32, argb: [255u8, 1u8, 2u8, 3u8] },
+        items: [TrayItem { id: 1u32, label: "Abrir" }, TrayItem { id: 2u32, label: "Não_perturbe", checked: .Some(true) }, TrayItem { id: 3u32, label: "", separator: true }],
+    }
+}
+
+priv fn tray_query(path: str, interface: str, member: str, move body: Vec<Arg>) -> TrayReply {
+    tray_answer(sample_tray(), 4u32, call(Target { destination: ":1.7", path: path.clone(), interface: interface.clone() }, member, move body))
+}
+
+test "the tray shows its icon and menu, and clicks come back" {
+    let all = tray_query(TRAY_PATH, "org.freedesktop.DBus.Properties", "GetAll", [text("org.kde.StatusNotifierItem")]).say
+    assert dict_get(all.body[0], "Menu") is .Some(Arg.Path("/MenuBar")) && dict_get(all.body[0], "Status") is .Some(Arg.Str("Active"))
+    assert tray_query(TRAY_PATH, "org.kde.StatusNotifierItem", "Activate", [Arg.I32(0i32), Arg.I32(0i32)]).click is .Some(TrayClick.Show)
+    let menu = tray_query(TRAY_MENU_PATH, "com.canonical.dbusmenu", "GetLayout", [Arg.I32(0i32), Arg.I32(-1i32), Arg.List("s", [])]).say
+    assert signature_of(menu.body) == "u(ia{sv}av)"
+    let label = tray_query(TRAY_MENU_PATH, "com.canonical.dbusmenu", "GetProperty", [Arg.I32(2i32), text("label")]).say
+    assert label.body == [any(text("Não__perturbe"))]
+    let click = tray_query(TRAY_MENU_PATH, "com.canonical.dbusmenu", "Event", [Arg.I32(2i32), text("clicked"), any(Arg.I32(0i32)), Arg.U32(0u32)]).click
+    assert click is .Some(TrayClick.Item(2u32))
+    assert tray_query(TRAY_MENU_PATH, "com.canonical.dbusmenu", "Event", [Arg.I32(2i32), text("hovered"), any(Arg.I32(0i32)), Arg.U32(0u32)]).click is .None
+    assert tray_query("/other", "org.kde.StatusNotifierItem", "Activate", []).say.kind is MessageKind.Failure
+}
+
+test "a tray is registered again when the watcher restarts, and sends only what changed" {
+    let d = ready_desk()
+    desk_tray(mut d, .Some(sample_tray()))
+    let _ = reply(mut d, "RegisterStatusNotifierItem", [])
+    assert d.has_tray
+    d.out = []
+    desk_tray(mut d, .Some(sample_tray()))
+    assert d.out.is_empty()
+    let next = sample_tray()
+    next.attention = true
+    next.items[1].checked = .Some(false)
+    desk_tray(mut d, .Some(move next))
+    assert !(sent(mut d, "NewStatus") is .None) && !(sent(mut d, "LayoutUpdated") is .None) && sent(mut d, "NewIcon") is .None
+    d.out = []
+    let _ = owner_change(mut d, Wire.Session, "org.kde.StatusNotifierWatcher", ":1.90")
+    assert !(sent(mut d, "RegisterStatusNotifierItem") is .None)
+    desk_tray(mut d, .None)
+    assert !(sent(mut d, "ReleaseName") is .None) || !d.has_tray
+}
+
+test "a tidy tree drops layout groups and repeated words, and keeps named groups, order and focus" {
+    let t = sample()
+    t.nodes = [
+        node(1u64, 0u64, A11yRole.Group, ""), node(2u64, 1u64, A11yRole.List, "Conversas"), node(3u64, 2u64, A11yRole.Group, ""), node(4u64, 3u64, A11yRole.ListItem, "Ana, oi"),
+        node(5u64, 4u64, A11yRole.Group, ""), node(6u64, 5u64, A11yRole.Label, "Ana"), node(7u64, 5u64, A11yRole.Button, "Opções"), node(8u64, 1u64, A11yRole.Group, "Mensagem"),
+        node(9u64, 8u64, A11yRole.Label, "oi"), node(10u64, 1u64, A11yRole.Group, ""),
+    ]
+    t.focus = 10u64
+    let tidy = tidy_tree(move t)
+    let brief: Vec<str> = []
+    for n in tidy.nodes { brief.push("${n.id}<${n.parent}") }
+    assert brief == ["2<0", "4<2", "7<4", "8<0", "9<8", "10<0"]
+}

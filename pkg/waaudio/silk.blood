@@ -1,0 +1,397 @@
+/// The speech layer of Opus (SILK, RFC 6716, section 4.2).
+namespace waaudio
+
+/// One coded voice: the middle channel, or the side one in stereo.
+struct Voice {
+    khz: u64,
+    parts: u64,
+    /// The last 20 ms at its own rate, with room for two more parts.
+    past: Vec<i64>,
+    filter_past: Vec<i64>,
+    lines: Vec<i64>,
+    gain: i64,
+    gain_step: i64,
+    lag_index: i64,
+    was_voiced: bool,
+    fresh: bool,
+    active: Vec<bool>,
+    extra: Vec<bool>,
+    resampler: Resampler,
+}
+
+struct Silk { channels: u64, coded: u64, voices: Vec<Voice>, guess: Vec<i64>, mid: Vec<i64>, side: Vec<i64>, mid_only: bool }
+
+priv fn new_voice() -> Voice {
+    Voice { khz: 0u64, parts: 0u64, past: Vec.filled(480u64, 0i64), filter_past: Vec.filled(16u64, 0i64), lines: Vec.filled(16u64, 0i64), gain: 65536i64, gain_step: 10i64, lag_index: 0i64, was_voiced: false, fresh: true, active: [], extra: [], resampler: new_resampler(8u64) }
+}
+
+fn new_silk(channels: u64) -> Silk {
+    Silk { channels: channels, coded: 0u64, voices: [new_voice(), new_voice()], guess: Vec.filled(2u64, 0i64), mid: Vec.filled(2u64, 0i64), side: Vec.filled(2u64, 0i64), mid_only: false }
+}
+
+fn reset_silk(mut s: Silk) {
+    for i in 0..2u64 {
+        let keep = s.voices[i].resampler.clone()
+        let khz = s.voices[i].khz
+        s.voices[i] = new_voice()
+        s.voices[i].khz = khz
+        s.voices[i].resampler = keep
+    }
+    s.guess = Vec.filled(2u64, 0i64)
+    s.mid = Vec.filled(2u64, 0i64)
+    s.side = Vec.filled(2u64, 0i64)
+    s.mid_only = false
+}
+
+/// Forgets the sound but not the rate.
+priv fn forget(mut v: Voice) {
+    v.past = Vec.filled(480u64, 0i64)
+    v.filter_past = Vec.filled(16u64, 0i64)
+    v.gain_step = 10i64
+    v.was_voiced = false
+    v.fresh = true
+}
+
+@derive(Copy, Eq)
+enum Follows { Nothing, NothingPlain, Last }
+
+/// What the packet says about one frame.
+struct Choices {
+    kind: u64,
+    loud: bool,
+    gains: Vec<i64>,
+    lines: Vec<i64>,
+    mix: i64,
+    lag: i64,
+    contour: u64,
+    taps: Vec<i64>,
+    scale: i64,
+    seed: i64,
+}
+
+priv fn read_choices(mut v: Voice, mut rc: RangeCoder, active: bool, follows: Follows) -> Choices {
+    let kind = if active { rc.icdf(0u64, TYPE_ACTIVE_ICDF, 0u64, 8u64) + 2u64 } else { rc.icdf(0u64, TYPE_QUIET_ICDF, 0u64, 8u64) }
+    let c = Choices { kind: kind >> 1u64, loud: (kind & 1u64) == 1u64, gains: [], lines: [], mix: 4i64, lag: 0i64, contour: 0u64, taps: [], scale: 0i64, seed: 0i64 }
+    if follows == .Last { c.gains.push(rc.icdf(0u64, DELTA_GAIN_ICDF, 0u64, 8u64).to_i64()) } else {
+        let high = rc.icdf(0u64, GAIN_ICDF, c.kind * 8u64, 8u64)
+        c.gains.push((high * 8u64 + rc.icdf(0u64, UNIFORM8_ICDF, 0u64, 8u64)).to_i64())
+    }
+    for _part in 1..v.parts { c.gains.push(rc.icdf(0u64, DELTA_GAIN_ICDF, 0u64, 8u64).to_i64()) }
+    let voiced = c.kind == 2u64
+    c.lines = read_lines(mut rc, v.khz == 16u64, voiced)
+    if v.parts == 4u64 { c.mix = rc.icdf(0u64, NLSF_MIX_ICDF, 0u64, 8u64).to_i64() }
+    if voiced { read_pitch(mut v, mut rc, mut c, follows) }
+    v.was_voiced = voiced
+    c.seed = rc.icdf(0u64, UNIFORM4_ICDF, 0u64, 8u64).to_i64()
+    c
+}
+
+priv fn read_pitch(mut v: Voice, mut rc: RangeCoder, mut c: Choices, follows: Follows) {
+    let step = if follows == .Last && v.was_voiced { rc.icdf(0u64, PITCH_DELTA_ICDF, 0u64, 8u64).to_i64() } else { 0i64 }
+    if step > 0i64 { v.lag_index = v.lag_index + step - 9i64 } else {
+        let high = rc.icdf(0u64, PITCH_LAG_ICDF, 0u64, 8u64) * (v.khz >> 1u64)
+        let low = if v.khz == 16u64 { rc.icdf(0u64, UNIFORM8_ICDF, 0u64, 8u64) } else if v.khz == 12u64 { rc.icdf(0u64, UNIFORM6_ICDF, 0u64, 8u64) } else { rc.icdf(0u64, UNIFORM4_ICDF, 0u64, 8u64) }
+        v.lag_index = (high + low).to_i64()
+    }
+    c.lag = v.lag_index
+    let long = v.parts == 4u64
+    c.contour = if v.khz == 8u64 {
+        if long { rc.icdf(0u64, CONTOUR_NB_ICDF, 0u64, 8u64) } else { rc.icdf(0u64, CONTOUR_10_NB_ICDF, 0u64, 8u64) }
+    } else if long { rc.icdf(0u64, CONTOUR_ICDF, 0u64, 8u64) } else { rc.icdf(0u64, CONTOUR_10_ICDF, 0u64, 8u64) }
+    let period = rc.icdf(0u64, LTP_PERIOD_ICDF, 0u64, 8u64)
+    for _part in 0..v.parts {
+        let i = if period == 0u64 { rc.icdf(0u64, LTP_GAIN_ICDF_0, 0u64, 8u64) } else if period == 1u64 { rc.icdf(0u64, LTP_GAIN_ICDF_1, 0u64, 8u64) } else { rc.icdf(0u64, LTP_GAIN_ICDF_2, 0u64, 8u64) }
+        for j in 0..5u64 {
+            let t = if period == 0u64 { LTP_GAIN_VQ_0[5u64 * i + j] } else if period == 1u64 { LTP_GAIN_VQ_1[5u64 * i + j] } else { LTP_GAIN_VQ_2[5u64 * i + j] }
+            c.taps.push(t.to_i64() << 7i64)
+        }
+    }
+    let scale = if follows == .Nothing { rc.icdf(0u64, LTP_SCALE_ICDF, 0u64, 8u64) } else { 0u64 }
+    c.scale = LTP_SCALES[scale].to_i64()
+}
+
+/// Shares `total` pulses between two halves.
+priv fn read_halves(mut rc: RangeCoder, total: u64, level: u64) -> u64 {
+    if total == 0u64 { return 0u64 }
+    let at = SHELL_OFFSETS[total].to_u64()
+    if level == 0u64 { rc.icdf(0u64, SHELL_0, at, 8u64) } else if level == 1u64 { rc.icdf(0u64, SHELL_1, at, 8u64) } else if level == 2u64 { rc.icdf(0u64, SHELL_2, at, 8u64) } else { rc.icdf(0u64, SHELL_3, at, 8u64) }
+}
+
+priv fn read_shell(mut rc: RangeCoder, mut out: Vec<i64>, at: u64, total: u64, level: u64) {
+    let first = read_halves(mut rc, total, level)
+    if level == 0u64 { out[at] = first.to_i64(); out[at + 1u64] = (total - first).to_i64(); return }
+    read_shell(mut rc, mut out, at, first, level - 1u64)
+    read_shell(mut rc, mut out, at + (1u64 << level), total - first, level - 1u64)
+}
+
+/// The pulses that excite the voice, `count` of them.
+priv fn read_excitation(mut rc: RangeCoder, kind: u64, loud: bool, count: u64) -> Vec<i64> {
+    let blocks = (count + 15u64) / 16u64
+    let out: Vec<i64> = Vec.filled(blocks * 16u64, 0i64)
+    let rate = rc.icdf(0u64, RATE_LEVELS_ICDF, (kind >> 1u64) * 9u64, 8u64)
+    let sums: Vec<u64> = []
+    let shifts: Vec<u64> = []
+    for _block in 0..blocks {
+        let n = 0u64
+        let s = rc.icdf(0u64, PULSES_ICDF, rate * 18u64, 8u64)
+        while s == 17u64 {
+            n += 1u64
+            s = rc.icdf(0u64, PULSES_ICDF, 162u64 + if n == 10u64 { 1u64 } else { 0u64 }, 8u64)
+        }
+        sums.push(s)
+        shifts.push(n)
+    }
+    for b in 0..blocks { if sums[b] > 0u64 { read_shell(mut rc, mut out, 16u64 * b, sums[b], 3u64) } }
+    for b in 0..blocks {
+        if shifts[b] == 0u64 { continue }
+        for k in 16u64 * b..16u64 * b + 16u64 { for _bit in 0..shifts[b] { out[k] = out[k] * 2i64 + rc.icdf(0u64, LSB_ICDF, 0u64, 8u64).to_i64() } }
+    }
+    let row = 7u64 * (2u64 * kind + if loud { 1u64 } else { 0u64 })
+    for b in 0..blocks {
+        if sums[b] == 0u64 && shifts[b] == 0u64 { continue }
+        // Blocks with shifted pulses count as at least their own sum, as the reference does.
+        let chance = [SIGN_ICDF[row + std.num.min<u64>(sums[b] & 31u64, 6u64)], 0u8]
+        for k in 16u64 * b..16u64 * b + 16u64 { if out[k] > 0i64 && rc.icdf(0u64, chance, 0u64, 8u64) == 0u64 { out[k] = 0i64 - out[k] } }
+    }
+    out
+}
+
+priv fn read_gains(mut v: Voice, steps: [i64], follows: Follows) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for k in 0..steps.len() {
+        if k == 0u64 && follows != .Last { v.gain_step = std.num.max<i64>(steps[k], v.gain_step - 16i64) } else {
+            let s = steps[k] - 4i64
+            let far = 8i64 + v.gain_step
+            v.gain_step = v.gain_step + if s > far { 2i64 * s - far } else { s }
+        }
+        v.gain_step = limit(v.gain_step, 0i64, 63i64)
+        out.push(from_log(std.num.min<i64>((1907825i64 * v.gain_step >> 16i64) + 2090i64, 3967i64)))
+    }
+    out
+}
+
+priv fn read_lags(v: Voice, c: Choices) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let (low, high) = (2i64 * v.khz.to_i64(), 18i64 * v.khz.to_i64())
+    for k in 0..v.parts {
+        let d = if v.khz == 8u64 {
+            if v.parts == 4u64 { LAGS_NB[k * 11u64 + c.contour] } else { LAGS_NB_10[k * 3u64 + c.contour] }
+        } else if v.parts == 4u64 { LAGS[k * 34u64 + c.contour] } else { LAGS_10[k * 12u64 + c.contour] }
+        out.push(limit(low + c.lag + d.to_i64(), low, high))
+    }
+    out
+}
+
+/// Decodes one frame of 10 or 20 ms at the rate of the voice.
+priv fn read_voice(mut v: Voice, mut rc: RangeCoder, active: bool, follows: Follows) -> Vec<i64> {
+    let c = read_choices(mut v, mut rc, active, follows)
+    let part = 5u64 * v.khz
+    let count = part * v.parts
+    let pulses = read_excitation(mut rc, c.kind, c.loud, count)
+    let gains = read_gains(mut v, c.gains, follows)
+    let filter2 = lines_to_filter(c.lines)
+    let mixed = c.mix < 4i64 && !v.fresh
+    let filter = if mixed {
+        let between: Vec<i64> = []
+        for i in 0..c.lines.len() { between.push(v.lines[i] + (c.mix * (c.lines[i] - v.lines[i]) >> 2i64)) }
+        lines_to_filter(between)
+    } else { filter2.clone() }
+    for i in 0..c.lines.len() { v.lines[i] = c.lines[i] }
+    let lags: Vec<i64> = if c.kind == 2u64 { read_lags(v, c) } else { [] }
+    let out = speak(mut v, c, pulses, gains, filter, filter2, lags, mixed)
+    let keep = 20u64 * v.khz - count
+    for i in 0..keep { v.past[i] = v.past[i + count] }
+    for i in 0..count { v.past[keep + i] = out[i] }
+    v.fresh = false
+    out
+}
+
+/// Runs the pulses through the pitch and voice filters.
+priv fn speak(mut v: Voice, c: Choices, pulses: [i64], gains: [i64], filter: [i64], filter2: [i64], lags: [i64], mixed: bool) -> Vec<i64> {
+    let part = 5u64 * v.khz
+    let order = filter.len()
+    let memory = 20u64 * v.khz
+    let voiced = c.kind == 2u64
+    let offset = QUANT_OFFSETS[(c.kind >> 1u64) * 2u64 + if c.loud { 1u64 } else { 0u64 }].to_i64() << 4i64
+    let out: Vec<i64> = []
+    let seed = c.seed
+    // What the pitch filter repeats: the past, then this frame as it grows.
+    let repeat: Vec<i64> = Vec.filled(memory + part * v.parts, 0i64)
+    let now = memory
+    let past = v.filter_past.clone()
+    for k in 0..v.parts {
+        let a = if k < 2u64 { filter } else { filter2 }
+        let inverse = invert(gains[k], 47i64)
+        let change = 65536i64
+        if gains[k] != v.gain {
+            change = divide(v.gain, gains[k], 16i64)
+            for i in 0..16u64 { past[i] = mul_ww(change, past[i]) }
+        }
+        v.gain = gains[k]
+        let lag = if voiced { lags[k].to_u64() } else { 0u64 }
+        if voiced {
+            if k == 0u64 || (k == 2u64 && mixed) {
+                let start = memory - lag - order - 2u64
+                if k == 2u64 { for i in 0..2u64 * part { v.past[memory + i] = out[i] } }
+                let scale = if k == 0u64 { wrap32(mul_wb(inverse, c.scale) << 2i64) } else { inverse }
+                for i in 0..lag + 2u64 {
+                    let at = memory - 1u64 - i
+                    let s = 0i64
+                    if at >= start + order {
+                        let from = at + k * part
+                        for j in 0..order { s += v.past[from - 1u64 - j] * a[j] }
+                        s = sat16(round_shift(wrap32((v.past[from] << 12i64) - wrap32(s)), 12i64))
+                    }
+                    repeat[now - 1u64 - i] = mul_wb(scale, s)
+                }
+            } else if change != 65536i64 { for i in 0..lag + 2u64 { repeat[now - 1u64 - i] = mul_ww(change, repeat[now - 1u64 - i]) } }
+        }
+        let gain = gains[k] >> 6i64
+        let first = past.len() - 16u64
+        for i in 0..part {
+            let n = k * part + i
+            seed = wrap32(907633515i64 + seed * 196314165i64)
+            let e = pulses[n] << 14i64
+            if e > 0i64 { e = e - 1280i64 } else if e < 0i64 { e += 1280i64 }
+            e += offset
+            if seed < 0i64 { e = 0i64 - e }
+            seed = wrap32(seed + pulses[n])
+            if voiced {
+                let p = 2i64
+                for j in 0..5u64 { p += mul_wb(repeat[now + 2u64 - lag - j], c.taps[5u64 * k + j]) }
+                e = wrap32(e + (wrap32(p) << 1i64))
+                repeat[now] = wrap32(e << 1i64)
+                now += 1u64
+            }
+            let p = (order >> 1u64).to_i64()
+            let end = first + 16u64 + i
+            for j in 0..order { p += mul_wb(past[end - 1u64 - j], a[j]) }
+            let s = sat32(e + sat32(wrap32(p) << 4i64))
+            past.push(s)
+            out.push(sat16(round_shift(mul_ww(s, gain), 8i64)))
+        }
+        let tail: Vec<i64> = []
+        for i in 0..16u64 { tail.push(past[past.len() - 16u64 + i]) }
+        past = tail
+    }
+    v.filter_past = past
+    out
+}
+
+/// Weights that rebuild the side channel from the middle one.
+priv fn read_guess(mut rc: RangeCoder) -> Vec<i64> {
+    let joint = rc.icdf(0u64, STEREO_JOINT_ICDF, 0u64, 8u64)
+    let tops = [joint / 5u64, joint % 5u64]
+    let out: Vec<i64> = []
+    for n in 0..2u64 {
+        let i = rc.icdf(0u64, UNIFORM3_ICDF, 0u64, 8u64) + 3u64 * tops[n]
+        let fine = rc.icdf(0u64, UNIFORM5_ICDF, 0u64, 8u64).to_i64()
+        let low = STEREO_PRED[i].to_i64()
+        out.push(low + mul_wb(STEREO_PRED[i + 1u64].to_i64() - low, 6554i64) * (2i64 * fine + 1i64))
+    }
+    out[0] = out[0] - out[1]
+    out
+}
+
+/// Left and right from middle and side; each vector starts with two samples of the past.
+priv fn unmix(mut s: Silk, mut mid: Vec<i64>, mut side: Vec<i64>, guess: [i64], khz: u64) {
+    let n = mid.len() - 2u64
+    let slide = 8u64 * khz
+    let denom = 65536i64 / slide.to_i64()
+    let now = [s.guess[0], s.guess[1]]
+    let step = [round_shift(wrap16(guess[0] - now[0]) * denom, 16i64), round_shift(wrap16(guess[1] - now[1]) * denom, 16i64)]
+    for i in 0..n {
+        for j in 0..2u64 { now[j] = if i < slide { now[j] + step[j] } else { guess[j] } }
+        let sum = (mid[i] + mid[i + 2u64] + 2i64 * mid[i + 1u64]) << 9i64
+        let v = (side[i + 1u64] << 8i64) + mul_wb(sum, now[0]) + mul_wb(mid[i + 1u64] << 11i64, now[1])
+        side[i + 1u64] = sat16(round_shift(wrap32(v), 8i64))
+    }
+    s.guess = [guess[0], guess[1]]
+    for i in 1..n + 1u64 {
+        let (m, d) = (mid[i], side[i])
+        mid[i] = sat16(m + d)
+        side[i] = sat16(m - d)
+    }
+}
+
+/// Decodes the speech part of a packet of `ms` milliseconds and adds it at 48 kHz, interleaved and
+/// sized as 16-bit sound, to `out`.
+fn read_silk(mut s: Silk, mut rc: RangeCoder, coded: u64, khz: u64, ms: u64, mut out: Vec<f32>) {
+    let frames = if ms > 20u64 { ms / 20u64 } else { 1u64 }
+    let parts = if ms == 10u64 { 2u64 } else { 4u64 }
+    if coded > s.coded { s.voices[1] = new_voice() }
+    let narrowed = coded == 1u64 && s.coded == 2u64 && s.voices[0].khz == khz
+    for n in 0..coded {
+        s.voices[n].parts = parts
+        if s.voices[n].khz != khz {
+            forget(mut s.voices[n])
+            s.voices[n].khz = khz
+            s.voices[n].resampler = new_resampler(khz)
+        }
+    }
+    if s.channels == 2u64 && coded == 2u64 && s.coded == 1u64 {
+        s.guess = Vec.filled(2u64, 0i64)
+        s.side = Vec.filled(2u64, 0i64)
+        s.voices[1].resampler = s.voices[0].resampler.clone()
+    }
+    s.coded = coded
+    read_flags(mut s, mut rc, frames)
+    let count = 5u64 * parts * khz
+    for frame in 0..frames {
+        let (guess, mid_only) = (s.guess.clone(), false)
+        if coded == 2u64 {
+            guess = read_guess(mut rc)
+            if !s.voices[1].active[frame] { mid_only = rc.icdf(0u64, MID_ONLY_ICDF, 0u64, 8u64) == 1u64 }
+            if !mid_only && s.mid_only { forget(mut s.voices[1]) }
+        }
+        let first: Vec<i64> = [s.mid[0], s.mid[1]]
+        let active = s.voices[0].active[frame]
+        for x in read_voice(mut s.voices[0], mut rc, active, if frame == 0u64 { .Nothing } else { .Last }) { first.push(x) }
+        s.mid = [first[count], first[count + 1u64]]
+        let second: Vec<i64> = [s.side[0], s.side[1]]
+        if coded == 2u64 {
+            if mid_only { for _i in 0..count { second.push(0i64) } } else {
+                let quiet = s.voices[1].active[frame]
+                let follows: Follows = if frame == 0u64 { .Nothing } else if s.mid_only { .NothingPlain } else { .Last }
+                for x in read_voice(mut s.voices[1], mut rc, quiet, follows) { second.push(x) }
+            }
+            s.side = [second[count], second[count + 1u64]]
+            if s.channels == 2u64 { unmix(mut s, mut first, mut second, guess, khz) }
+            s.mid_only = mid_only
+        }
+        let base = frame * 48u64 * 5u64 * parts * s.channels
+        let left = resample(mut s.voices[0].resampler, first, 1u64, count)
+        for i in 0..left.len() { out[base + i * s.channels] = out[base + i * s.channels] + left[i].to_f32() }
+        if s.channels == 2u64 {
+            let right = if coded == 2u64 { resample(mut s.voices[1].resampler, second, 1u64, count) } else if narrowed { resample(mut s.voices[1].resampler, first, 1u64, count) } else { left }
+            for i in 0..right.len() { out[base + 2u64 * i + 1u64] = out[base + 2u64 * i + 1u64] + right[i].to_f32() }
+        }
+    }
+}
+
+/// Voice activity, and the spare copies of the last packet, which are read and dropped.
+priv fn read_flags(mut s: Silk, mut rc: RangeCoder, frames: u64) {
+    for n in 0..s.coded {
+        s.voices[n].active = []
+        for _frame in 0..frames { s.voices[n].active.push(rc.flag(false, 1u64)) }
+        s.voices[n].extra = [rc.flag(false, 1u64)]
+    }
+    for n in 0..s.coded {
+        let any = s.voices[n].extra[0]
+        let bits = if !any { 0u64 } else if frames == 1u64 { 1u64 } else if frames == 2u64 { rc.icdf(0u64, LBRR_2_ICDF, 0u64, 8u64) + 1u64 } else { rc.icdf(0u64, LBRR_3_ICDF, 0u64, 8u64) + 1u64 }
+        s.voices[n].extra = []
+        for i in 0..frames { s.voices[n].extra.push((bits >> i & 1u64) == 1u64) }
+    }
+    for i in 0..frames {
+        for n in 0..s.coded {
+            if !s.voices[n].extra[i] { continue }
+            if s.coded == 2u64 && n == 0u64 {
+                let _ = read_guess(mut rc)
+                if !s.voices[1].extra[i] { let _ = rc.icdf(0u64, MID_ONLY_ICDF, 0u64, 8u64) }
+            }
+            let follows: Follows = if i > 0u64 && s.voices[n].extra[i - 1u64] { .Last } else { .Nothing }
+            let c = read_choices(mut s.voices[n], mut rc, true, follows)
+            let _ = read_excitation(mut rc, c.kind, c.loud, 5u64 * s.voices[n].khz * s.voices[n].parts)
+        }
+    }
+}

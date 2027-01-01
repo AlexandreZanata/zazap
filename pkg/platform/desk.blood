@@ -1,0 +1,567 @@
+/// Everything Zazap asks of the desktop and everything the desktop tells it. `Desk` is a pure
+/// state: requests and replies go to `out`, and the adapter moves them through `bus.blood`.
+/// A service that is missing stays silent, and the matching `has_*` answer is false.
+namespace platform
+
+/// The three buses: the user's, the accessibility one and the system's.
+@derive(Copy, Eq, Show)
+pub enum Wire { Session, Access, System }
+
+pub struct Post { pub wire: Wire, pub message: Message }
+
+@derive(Copy, Eq, Show)
+pub enum Look { Dark, Light, Unset }
+
+pub enum DeskEvent {
+    LookChanged(Look),
+    /// The screen was locked, or the computer is going to sleep.
+    ScreenLocked,
+    /// The computer woke up: connections need a check.
+    Resumed,
+    /// The notice sent with this tag was pressed.
+    NoticePressed(str),
+    FilesChosen(Vec<str>),
+    SaveChosen(str),
+    /// The dialog was dismissed.
+    DialogDismissed,
+    /// The desktop has no dialog; the caller uses its own form.
+    DialogMissing,
+    Tray(TrayClick),
+    Reader(A11yAction),
+    /// A screen reader needs the accessibility bus at this address.
+    OpenAccess(str),
+    /// No reader is left: the accessibility bus is closed, and nobody can ask what is on screen.
+    CloseAccess,
+}
+
+pub struct Notice {
+    /// Names the notice: a second one with the same tag replaces the first.
+    pub tag: str,
+    pub title: str,
+    pub body: str,
+    /// Label of the default action.
+    pub open: str,
+    pub silent: bool,
+    /// Who wrote, when the person allows it.
+    pub picture: Option<Picture> = .None,
+}
+
+/// Straight RGBA pixels, row by row.
+@derive(Eq, Show)
+pub struct Picture { pub w: u64, pub h: u64, pub rgba: Vec<u8> }
+
+enum Want { Reader, Address, Embed, LookNow, Notified(str), TrayWatcher, Dialog, Caps, SeatPath, Owner(str) }
+
+/// A question and the service that may answer it.
+struct Pending { wire: Wire, serial: u32, want: Want, asked: str }
+
+/// A notice of this app. Its number is known only when the answer comes; what happens to it
+/// before that waits here.
+struct Shown {
+    id: Option<u64>,
+    tag: str,
+    next: Option<Notice>,
+    gone: bool,
+    /// Answers still on their way.
+    flying: u32,
+}
+
+/// Who has a service's name now. Anyone can send a signal here directly, so each one is checked
+/// against this.
+struct Owner { wire: Wire, name: str, unique: str }
+
+@derive(Copy, Eq)
+enum DialogKind { Open, Save }
+
+pub struct Desk {
+    pub out: Vec<Post>,
+    /// A screen reader or another assistive tool is running.
+    pub reader: bool,
+    pub has_notices: bool,
+    pub has_dialogs: bool,
+    pub has_tray: bool,
+    priv names: [str; 3],
+    priv serials: [u32; 3],
+    priv pending: Vec<Pending>,
+    priv shown: Vec<Shown>,
+    priv owners: Vec<Owner>,
+    /// Times the accessibility bus was lost; a bus that keeps ending is not chased forever.
+    priv access_losses: u32,
+    priv tree: A11yTree,
+    priv embedded: bool,
+    priv tray: Option<Tray>,
+    priv revision: u32,
+    priv dialog: Option<DialogKind>,
+    priv dialog_path: str,
+    priv dialogs: u64,
+    priv seat: str,
+}
+
+pub fn new_desk() -> Desk {
+    Desk {
+        out: [], reader: false, has_notices: false, has_dialogs: false, has_tray: false, names: ["", "", ""],
+        serials: [FIRST_SERIAL, FIRST_SERIAL, FIRST_SERIAL], pending: [], shown: [], owners: [], access_losses: 0u32, tree: empty_tree(), embedded: false,
+        tray: .None, revision: 1u32, dialog: .None, dialog_path: "", dialogs: 0u64, seat: "",
+    }
+}
+
+priv const DBUS: str = "org.freedesktop.DBus"
+priv const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+priv const NOTICES: str = "org.freedesktop.Notifications"
+priv const NOTICES_PATH: str = "/org/freedesktop/Notifications"
+priv const TRAY_WATCHER: str = "org.kde.StatusNotifierWatcher"
+priv const SAVER: str = "org.freedesktop.ScreenSaver"
+priv const A11Y: str = "org.a11y.Bus"
+priv const MAX_ACCESS_LOSSES: u32 = 10u32
+priv const LOGIN: str = "org.freedesktop.login1"
+priv const SEAT: str = "org.freedesktop.login1.Session"
+
+fn wire_ix(w: Wire) -> u64 { match w { Wire.Session => 0u64, Wire.Access => 1u64, Wire.System => 2u64 } }
+
+/// Queues `m` and returns the serial its reply will carry.
+fn post(mut d: Desk, wire: Wire, move m: Message) -> u32 {
+    let i = wire_ix(wire)
+    let serial = d.serials[i]
+    d.serials[i] = if serial == std.u32.MAX { FIRST_SERIAL } else { serial + 1u32 }
+    m.serial = serial
+    d.out.push(Post { wire, message: move m })
+    serial
+}
+
+fn ask(mut d: Desk, wire: Wire, move m: Message, move want: Want) {
+    let asked = m.destination.clone()
+    let serial = post(mut d, wire, move m)
+    d.pending.push(Pending { wire, serial, want: move want, asked })
+}
+
+/// Learns who has this name, now and whenever it changes hands.
+fn follow_owner(mut d: Desk, wire: Wire, name: str) {
+    listen(mut d, wire, "sender='${DBUS}',interface='${DBUS}',member='NameOwnerChanged',arg0='${name}'")
+    ask(mut d, wire, call(Target { destination: DBUS, path: "/org/freedesktop/DBus", interface: DBUS }, "GetNameOwner", [text(name)]), Want.Owner(name.clone()))
+}
+
+fn owner_of(d: Desk, wire: Wire, name: str) -> str {
+    for o in d.owners { if o.wire == wire && o.name == name { return o.unique.clone() } }
+    ""
+}
+
+fn is_from(d: Desk, wire: Wire, name: str, m: Message) -> bool { !m.sender.is_empty() && (m.sender == name || m.sender == owner_of(d, wire, name)) }
+
+fn set_owner(mut d: Desk, wire: Wire, name: str, unique: str, mut events: Vec<DeskEvent>) {
+    let before = owner_of(d, wire, name)
+    if before == unique { return }
+    let kept: Vec<Owner> = []
+    for o in d.owners { if o.wire != wire || o.name != name { kept.push(o.clone()) } }
+    if !unique.is_empty() { kept.push(Owner { wire, name: name.clone(), unique: unique.clone() }) }
+    d.owners = move kept
+    // Another notice service does not know the numbers of the old one.
+    if name == NOTICES && !before.is_empty() { d.shown = [] }
+    // The dialog went away with the service that showed it.
+    if name == PORTAL && !before.is_empty() && !(d.dialog is .None) { d.dialog = .None; d.dialog_path = ""; events.push(DeskEvent.DialogDismissed) }
+}
+
+fn listen(mut d: Desk, wire: Wire, rule: str) {
+    let m = call(Target { destination: DBUS, path: "/org/freedesktop/DBus", interface: DBUS }, "AddMatch", [text("type='signal',${rule}")])
+    m.no_reply = true
+    let _ = post(mut d, wire, move m)
+}
+
+/// The connection on `wire` got its name: asks for what Zazap uses there.
+pub fn desk_ready(mut d: Desk, wire: Wire, name: str) {
+    d.names[wire_ix(wire)] = name.clone()
+    match wire {
+        Wire.Access => ask(mut d, wire, atspi_embed(name), Want.Embed),
+        Wire.Session => {
+            listen(mut d, wire, "interface='${PROPERTIES}',member='PropertiesChanged',path='/org/a11y/bus'")
+            listen(mut d, wire, "sender='${PORTAL}',interface='org.freedesktop.portal.Settings',member='SettingChanged',arg0='org.freedesktop.appearance'")
+            listen(mut d, wire, "sender='${NOTICES}',interface='${NOTICES}'")
+            listen(mut d, wire, "sender='${PORTAL}',interface='org.freedesktop.portal.Request',member='Response'")
+            listen(mut d, wire, "sender='org.freedesktop.ScreenSaver',interface='org.freedesktop.ScreenSaver',member='ActiveChanged'")
+            for service in [PORTAL, NOTICES, SAVER, A11Y, TRAY_WATCHER] { follow_owner(mut d, wire, service) }
+            ask_reader(mut d)
+            ask(mut d, wire, call(Target { destination: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.portal.Settings" }, "Read", [text("org.freedesktop.appearance"), text("color-scheme")]), Want.LookNow)
+            ask(mut d, wire, call(Target { destination: NOTICES, path: NOTICES_PATH, interface: NOTICES }, "GetCapabilities", []), Want.Caps)
+            ask(mut d, wire, call(Target { destination: PORTAL, path: PORTAL_PATH, interface: PROPERTIES }, "Get", [text("org.freedesktop.portal.FileChooser"), text("version")]), Want.Dialog)
+            register_tray(mut d)
+        }
+        Wire.System => {
+            listen(mut d, wire, "sender='${LOGIN}',interface='${LOGIN}.Manager',member='PrepareForSleep'")
+            follow_owner(mut d, wire, LOGIN)
+            ask(mut d, wire, call(Target { destination: LOGIN, path: "/org/freedesktop/login1", interface: "${LOGIN}.Manager" }, "GetSession", [text("auto")]), Want.SeatPath)
+        }
+    }
+}
+
+/// The connection on `wire` ended; nothing pending on it will be answered.
+pub fn desk_lost(mut d: Desk, wire: Wire) {
+    d.names[wire_ix(wire)] = ""
+    d.serials[wire_ix(wire)] = FIRST_SERIAL
+    let kept: Vec<Pending> = []
+    for p in std.mem.take(mut d.pending) { if p.wire != wire { kept.push(p.clone()) } }
+    d.pending = move kept
+    match wire {
+        Wire.Access => {
+            d.embedded = false
+            // The reader may still be there, on a new bus.
+            if d.reader && d.access_losses < MAX_ACCESS_LOSSES && is_ready(d, Wire.Session) {
+                d.access_losses += 1u32
+                d.reader = false
+                ask_reader(mut d)
+            } else { d.reader = false; d.tree = empty_tree() }
+        }
+        Wire.Session => {
+            d.has_notices = false
+            d.has_dialogs = false
+            d.has_tray = false
+            d.reader = false
+            d.tree = empty_tree()
+            d.dialog = .None
+            // Notices outlive the connection. Those without a number can no longer be reached.
+            let known: Vec<Shown> = []
+            for s in d.shown { if !(s.id is .None) { known.push(s.clone()) } }
+            d.shown = move known
+        }
+        Wire.System => d.seat = "",
+    }
+}
+
+fn ask_reader(mut d: Desk) {
+    ask(mut d, Wire.Session, call(Target { destination: A11Y, path: "/org/a11y/bus", interface: PROPERTIES }, "GetAll", [text("org.a11y.Status")]), Want.Reader)
+}
+
+fn is_ready(d: Desk, wire: Wire) -> bool { !d.names[wire_ix(wire)].is_empty() }
+
+// ---- Requests ----
+
+/// Notices carry markup, so the three special characters are escaped.
+pub fn escape_markup(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+/// Width, height, bytes in a row, has alpha, bits in a sample, samples in a pixel, pixels.
+fn picture_arg(p: Picture) -> Arg {
+    let bytes: Vec<Arg> = []
+    for b in p.rgba { bytes.push(Arg.Byte(b)) }
+    Arg.Tuple([Arg.I32(p.w.to_i32()), Arg.I32(p.h.to_i32()), Arg.I32((p.w * 4u64).to_i32()), Arg.Bool(true), Arg.I32(8i32), Arg.I32(4i32), Arg.List("y", move bytes)])
+}
+
+pub fn desk_notify(mut d: Desk, n: Notice) {
+    if !d.has_notices { return }
+    for i in 0..d.shown.len() {
+        if d.shown[i].tag != n.tag { continue }
+        if d.shown[i].id is .Some(id) { d.shown[i].gone = false; d.shown[i].flying += 1u32; send_notice(mut d, n, id); return }
+        // The first one has no number yet; this one takes its place as soon as it does.
+        d.shown[i].next = .Some(n.clone())
+        d.shown[i].gone = false
+        return
+    }
+    d.shown.push(Shown { id: .None, tag: n.tag.clone(), next: .None, gone: false, flying: 1u32 })
+    send_notice(mut d, n, 0u64)
+}
+
+fn send_notice(mut d: Desk, n: Notice, replaces: u64) {
+    let hints: Vec<Arg> = [pair("desktop-entry", text("zazap")), pair("category", text("im.received"))]
+    if n.silent { hints.push(pair("suppress-sound", Arg.Bool(true))) }
+    if n.picture is .Some(p) { hints.push(pair("image-data", picture_arg(p))) }
+    let body = [
+        text("Zazap"), Arg.U32(replaces.to_u32()), text(""), text(n.title), text(escape_markup(n.body)),
+        Arg.List("s", [text("default"), text(n.open)]), Arg.List("{sv}", move hints), Arg.I32(-1i32),
+    ]
+    ask(mut d, Wire.Session, call(Target { destination: NOTICES, path: NOTICES_PATH, interface: NOTICES }, "Notify", body.to_vec()), Want.Notified(n.tag.clone()))
+}
+
+/// Withdraws the notice with this tag, for example once its chat was read.
+pub fn desk_withdraw(mut d: Desk, tag: str) {
+    let gone: Vec<u64> = []
+    for i in 0..d.shown.len() {
+        if d.shown[i].tag != tag { continue }
+        d.shown[i].gone = true
+        d.shown[i].next = .None
+        if d.shown[i].id is .Some(id) { gone.push(id) }
+    }
+    for id in gone { close_notice(mut d, id) }
+}
+
+fn close_notice(mut d: Desk, id: u64) {
+    if is_ready(d, Wire.Session) {
+        let m = call(Target { destination: NOTICES, path: NOTICES_PATH, interface: NOTICES }, "CloseNotification", [Arg.U32(id.to_u32())])
+        m.no_reply = true
+        let _ = post(mut d, Wire.Session, move m)
+    }
+    drop_notice(mut d, id)
+}
+
+/// The number of a notice arrived: does what was asked of it meanwhile.
+fn number_notice(mut d: Desk, tag: str, number: Option<u64>) {
+    let at = for i in 0..d.shown.len() { if d.shown[i].tag == tag { break i } } else { return }
+    let was = d.shown[at].clone()
+    let flying = if was.flying > 0u32 { was.flying - 1u32 } else { 0u32 }
+    d.shown[at] = Shown { id: if number is .None { was.id } else { number }, tag: tag.clone(), next: .None, gone: was.gone, flying }
+    let id = number ?? { if flying == 0u32 && was.id is .None { forget_tag(mut d, tag) }; return }
+    if was.gone { close_notice(mut d, id); return }
+    if was.next is .Some(n) { d.shown[at].flying += 1u32; send_notice(mut d, n, id) }
+}
+
+/// The notice with this number is off the screen. One that is being replaced stays known, because
+/// its next number is still to come.
+fn drop_notice(mut d: Desk, id: u64) {
+    let kept: Vec<Shown> = []
+    for s in d.shown {
+        if s.id != .Some(id) { kept.push(s.clone()); continue }
+        if s.flying > 0u32 { kept.push(Shown { id: .None, ..s.clone() }) }
+    }
+    d.shown = move kept
+}
+
+/// Where the portal will answer a request with `token`, known before asking.
+fn request_path(name: str, token: str) -> str { "${PORTAL_PATH}/request/${name.replace(":", "").replace(".", "_")}/${token}" }
+
+fn open_dialog(mut d: Desk, kind: DialogKind, title: str, move options: Vec<Arg>) -> bool {
+    if !d.has_dialogs || !(d.dialog is .None) { return false }
+    d.dialogs += 1u64
+    let token = "zazap${d.dialogs}"
+    options.push(pair("handle_token", text(token)))
+    d.dialog = .Some(kind)
+    d.dialog_path = request_path(d.names[0], token)
+    let member = if kind is DialogKind.Open { "OpenFile" } else { "SaveFile" }
+    let m = call(Target { destination: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.portal.FileChooser" }, member, [text(""), text(title), Arg.List("{sv}", move options)])
+    ask(mut d, Wire.Session, move m, Want.Dialog)
+    true
+}
+
+/// Shows the desktop's file dialog. False when there is none or one is already open.
+pub fn desk_open_files(mut d: Desk, title: str) -> bool { open_dialog(mut d, DialogKind.Open, title, [pair("multiple", Arg.Bool(true))]) }
+
+pub fn desk_save_file(mut d: Desk, title: str, name: str) -> bool { open_dialog(mut d, DialogKind.Save, title, [pair("current_name", text(name))]) }
+
+/// Opens a web or mail address in the user's application for it.
+pub fn desk_open_uri(mut d: Desk, uri: str) -> bool {
+    if !is_ready(d, Wire.Session) || !is_open_uri(uri) { return false }
+    let m = call(Target { destination: PORTAL, path: PORTAL_PATH, interface: "org.freedesktop.portal.OpenURI" }, "OpenURI", [text(""), text(uri), Arg.List("{sv}", [])])
+    m.no_reply = true
+    let _ = post(mut d, Wire.Session, move m)
+    true
+}
+
+/// Only addresses that lead outside the computer: a message must not start local programs.
+pub fn is_open_uri(uri: str) -> bool {
+    let lower = uri.lower()
+    (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:")) && !uri.contains("\n") && !uri.contains(" ")
+}
+
+pub fn desk_tray(mut d: Desk, tray: Option<Tray>) {
+    match (d.tray.clone(), tray.clone()) {
+        (.Some(old), .Some(new)) => {
+            if old == new { return }
+            if old.items != new.items { d.revision += 1u32 }
+            d.tray = .Some(new.clone())
+            if d.has_tray { for m in tray_changes(old, new, d.revision) { let _ = post(mut d, Wire.Session, m.clone()) } }
+        }
+        (.None, .Some(new)) => { d.tray = .Some(new.clone()); register_tray(mut d) }
+        (_, .None) => {
+            // A tray drops the icon of a name that leaves the bus.
+            if !(d.tray is .None) && d.has_tray { own_tray_name(mut d, false); d.has_tray = false }
+            d.tray = .None
+        }
+    }
+}
+
+fn tray_name(d: Desk) -> str { "org.kde.StatusNotifierItem-${d.names[0].replace(":", "").replace(".", "_")}-1" }
+
+fn own_tray_name(mut d: Desk, keep: bool) {
+    let args = if keep { [text(tray_name(d)), Arg.U32(4u32)].to_vec() } else { [text(tray_name(d))].to_vec() }
+    let m = call(Target { destination: DBUS, path: "/org/freedesktop/DBus", interface: DBUS }, if keep { "RequestName" } else { "ReleaseName" }, move args)
+    m.no_reply = true
+    let _ = post(mut d, Wire.Session, move m)
+}
+
+fn register_tray(mut d: Desk) {
+    if d.tray is .None || !is_ready(d, Wire.Session) { return }
+    own_tray_name(mut d, true)
+    ask(mut d, Wire.Session, call(Target { destination: TRAY_WATCHER, path: "/StatusNotifierWatcher", interface: TRAY_WATCHER }, "RegisterStatusNotifierItem", [text(tray_name(d))]), Want.TrayWatcher)
+}
+
+/// The count on the taskbar or dock icon, for desktops that follow the launcher entry convention.
+pub fn desk_badge(mut d: Desk, count: u64) {
+    if d.names[0].is_empty() { return }
+    let value = Arg.List("{sv}", [pair("count", Arg.I64(count.to_i64())), pair("count-visible", Arg.Bool(count > 0u64))])
+    let _ = post(mut d, Wire.Session, signal("/io/github/zazap/launcher", "com.canonical.Unity.LauncherEntry", "Update", [text("application://zazap.desktop"), move value]))
+}
+
+/// Hands over the tree of the frame on screen. Only kept current while a reader listens.
+pub fn desk_tree(mut d: Desk, move tree: A11yTree) {
+    if d.embedded {
+        for m in atspi_changes(d.tree, tree, d.names[1]) { let _ = post(mut d, Wire.Access, m.clone()) }
+    }
+    d.tree = move tree
+}
+
+pub fn desk_announce(mut d: Desk, words: str) {
+    if d.embedded && !words.is_empty() { let _ = post(mut d, Wire.Access, atspi_announce(words)) }
+}
+
+// ---- What arrives ----
+
+fn take_pending(mut d: Desk, wire: Wire, m: Message) -> Option<Want> {
+    let serial = m.reply_to
+    for i in 0..d.pending.len() {
+        if d.pending[i].wire != wire || d.pending[i].serial != serial { continue }
+        // An answer from someone who was not asked is not an answer.
+        if wire != Wire.Access && m.sender != DBUS && !is_from(d, wire, d.pending[i].asked, m) { return .None }
+        let want = d.pending[i].want.clone()
+        let _ = d.pending.swap_remove(i) catch { std.NotFound { .. } => return .None }
+        return .Some(move want)
+    }
+    .None
+}
+
+/// The portal nests its answer in one or two variants.
+fn look_of(body: Vec<Arg>) -> Look {
+    let a = if body.is_empty() { return Look.Unset } else { body[body.len() - 1u64].clone() }
+    while a is Arg.Any(v) { a = v[0].clone() }
+    match a { Arg.U32(1u32) => Look.Dark, Arg.U32(2u32) => Look.Light, _ => Look.Unset }
+}
+
+/// Starts or stops serving readers. The bus address is asked once per start. When the last reader
+/// leaves, what was on screen is forgotten.
+fn set_reader(mut d: Desk, on: bool, mut events: Vec<DeskEvent>) {
+    if !on && d.reader { d.tree = empty_tree(); events.push(DeskEvent.CloseAccess) }
+    if on && !d.reader {
+        ask(mut d, Wire.Session, call(Target { destination: A11Y, path: "/org/a11y/bus", interface: A11Y }, "GetAddress", []), Want.Address)
+    }
+    d.reader = on
+}
+
+/// Whether the status properties name a reader; `.None` when they say nothing about it.
+fn reader_wanted(props: Arg) -> Option<bool> {
+    let enabled = dict_get(props, "IsEnabled")
+    let reader = dict_get(props, "ScreenReaderEnabled")
+    if enabled is .None && reader is .None { return .None }
+    .Some(enabled is .Some(Arg.Bool(true)) || reader is .Some(Arg.Bool(true)))
+}
+
+/// Local path of a `file:` address, with its escapes undone. A name that is not text is refused
+/// instead of changed, because it would lead to another file.
+pub fn uri_path(uri: str) -> Option<str> {
+    let rest = uri.strip_prefix("file://") ?? return .None
+    if !rest.starts_with("/") { return .None }
+    let bytes = unescaped(rest)
+    for b in bytes { if b == 0u8 { return .None } }
+    try { .Some(std.text.from_utf8_slice(bytes)?) } catch { std.Malformed { .. } => .None }
+}
+
+fn dialog_answer(mut d: Desk, body: Vec<Arg>, mut events: Vec<DeskEvent>) {
+    let kind = d.dialog ?? return
+    d.dialog = .None
+    let paths: Vec<str> = []
+    if arg_number(body, 0u64) is .Some(0u64) && body.len() > 1u64 {
+        if dict_get(body[1], "uris") is .Some(Arg.List(_, xs)) {
+            for x in xs { if x is Arg.Str(uri) { if uri_path(uri) is .Some(p) { paths.push(p.clone()) } } }
+        }
+    }
+    if paths.is_empty() { events.push(DeskEvent.DialogDismissed); return }
+    events.push(if kind is DialogKind.Save { DeskEvent.SaveChosen(paths[0].clone()) } else { DeskEvent.FilesChosen(move paths) })
+}
+
+fn on_reply(mut d: Desk, m_wire: Wire, want: Want, m: Message, mut events: Vec<DeskEvent>) {
+    let ok = m.kind is MessageKind.Return
+    match want {
+        Want.Reader => if ok && !m.body.is_empty() { set_reader(mut d, reader_wanted(m.body[0]) ?? false, mut events) },
+        Want.Address => if ok { events.push(DeskEvent.OpenAccess(arg_text(m.body, 0u64))) },
+        Want.Embed => d.embedded = ok,
+        Want.LookNow => if ok { events.push(DeskEvent.LookChanged(look_of(m.body))) },
+        Want.Caps => d.has_notices = ok,
+        Want.TrayWatcher => d.has_tray = ok,
+        Want.SeatPath => if ok {
+            d.seat = arg_text(m.body, 0u64)
+            listen(mut d, Wire.System, "sender='${LOGIN}',interface='${SEAT}',member='Lock',path='${d.seat}'")
+        },
+        Want.Notified(tag) => number_notice(mut d, tag, if ok { arg_number(m.body, 0u64) } else { .None }),
+        Want.Owner(name) => if ok { set_owner(mut d, m_wire, name, arg_text(m.body, 0u64), mut events) },
+        // The first answer is the version of the service; later ones name the request.
+        Want.Dialog => if d.dialog is .None { d.has_dialogs = ok } else if !ok {
+            d.dialog = .None
+            d.has_dialogs = false
+            events.push(DeskEvent.DialogMissing)
+        } else if !arg_text(m.body, 0u64).is_empty() { d.dialog_path = arg_text(m.body, 0u64) },
+    }
+}
+
+fn forget_tag(mut d: Desk, tag: str) {
+    let kept: Vec<Shown> = []
+    for s in d.shown { if s.tag != tag { kept.push(s.clone()) } }
+    d.shown = move kept
+}
+
+/// The service each signal must come from. Anything else is not for this app.
+fn signal_source(m: Message) -> str {
+    let (interface, source) = match m.member {
+        "PropertiesChanged" => (PROPERTIES, A11Y),
+        "SettingChanged" => ("org.freedesktop.portal.Settings", PORTAL),
+        "Response" => ("org.freedesktop.portal.Request", PORTAL),
+        "ActionInvoked" | "NotificationClosed" => (NOTICES, NOTICES),
+        "ActiveChanged" => (SAVER, SAVER),
+        "NameOwnerChanged" => (DBUS, DBUS),
+        "PrepareForSleep" => ("org.freedesktop.login1.Manager", LOGIN),
+        "Lock" => (SEAT, LOGIN),
+        _ => return "",
+    }
+    if m.interface == interface { source } else { "" }
+}
+
+fn on_signal(mut d: Desk, wire: Wire, m: Message, mut events: Vec<DeskEvent>) {
+    let source = signal_source(m)
+    if source.is_empty() || !is_from(d, wire, source, m) { return }
+    match m.member {
+        "PropertiesChanged" => if m.path == "/org/a11y/bus" && m.body.len() > 1u64 {
+            if reader_wanted(m.body[1]) is .Some(on) { set_reader(mut d, on, mut events) }
+        },
+        "SettingChanged" => if arg_text(m.body, 1u64) == "color-scheme" { events.push(DeskEvent.LookChanged(look_of(m.body))) },
+        "ActionInvoked" => {
+            let id = arg_number(m.body, 0u64) ?? 0u64
+            for s in d.shown { if s.id == .Some(id) { events.push(DeskEvent.NoticePressed(s.tag.clone())) } }
+        }
+        "NotificationClosed" => drop_notice(mut d, arg_number(m.body, 0u64) ?? 0u64),
+        "Response" => if m.path == d.dialog_path { dialog_answer(mut d, m.body, mut events) },
+        "ActiveChanged" => if arg_bool(m.body, 0u64) ?? false { events.push(DeskEvent.ScreenLocked) },
+        "NameOwnerChanged" => {
+            let (name, unique) = (arg_text(m.body, 0u64), arg_text(m.body, 2u64))
+            set_owner(mut d, wire, name, unique, mut events)
+            // A tray that started later, or restarted, needs the icon again.
+            if name == TRAY_WATCHER { d.has_tray = false; if !unique.is_empty() { register_tray(mut d) } }
+        }
+        "PrepareForSleep" => events.push(if arg_bool(m.body, 0u64) ?? false { DeskEvent.ScreenLocked } else { DeskEvent.Resumed }),
+        "Lock" => if wire is Wire.System && m.path == d.seat { events.push(DeskEvent.ScreenLocked) },
+        _ => {}
+    }
+}
+
+fn on_call(mut d: Desk, wire: Wire, m: Message, mut events: Vec<DeskEvent>) {
+    let say: Option<Message> = .None
+    match wire {
+        Wire.Access => {
+            let r = atspi_answer(d.tree, d.names[1], m)
+            if r.act is .Some(a) { events.push(DeskEvent.Reader(a)) }
+            say = .Some(r.say.clone())
+        }
+        Wire.Session => if d.tray.clone() is .Some(t) {
+            let r = tray_answer(t, d.revision, m)
+            if r.click is .Some(c) { events.push(DeskEvent.Tray(c)) }
+            say = .Some(r.say.clone())
+        },
+        Wire.System => {}
+    }
+    let reply = say ?? refuse(m, "org.freedesktop.DBus.Error.UnknownObject", "no such object")
+    if !m.no_reply { let _ = post(mut d, wire, move reply) }
+}
+
+/// Handles one message from the bus on `wire`.
+pub fn desk_message(mut d: Desk, wire: Wire, m: Message) -> Vec<DeskEvent> {
+    let events: Vec<DeskEvent> = []
+    match m.kind {
+        MessageKind.Call => on_call(mut d, wire, m, mut events),
+        MessageKind.Signal => on_signal(mut d, wire, m, mut events),
+        MessageKind.Return | MessageKind.Failure => if take_pending(mut d, wire, m) is .Some(want) { on_reply(mut d, wire, want, m, mut events) },
+    }
+    events
+}

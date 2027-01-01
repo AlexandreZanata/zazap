@@ -133,6 +133,21 @@ pub enum AppEvent {
     SetProxyMode(wadesk.ProxyMode),
     ProxyHost(str),
     ProxyPort(str),
+    SetIdleLock(u32),
+    // Desktop.
+    Lock(LockUiEvent),
+    /// The window was hidden, or the computer locked or went to sleep.
+    Away,
+    WindowFocus(bool),
+    Desktop(DesktopFacts),
+    /// A message from the other side: conversation, author in groups, text.
+    Receive(u64, str, str),
+    TestNotice,
+    /// Opens a conversation from a notice.
+    OpenNotice(u64),
+    ChooseFile,
+    OpenLink(str),
+    Voice(VoiceEvent),
 }
 
 @derive(Copy, Eq, Show)
@@ -189,6 +204,8 @@ pub struct AppState {
     pub attach_error: str,
     pub pending_attach: Option<str>,
     pub link: LinkPhase,
+    /// Grows when an account leaves this computer; the adapter then drops what it kept of it.
+    pub account: u64,
     pub phone: str,
     pub call: CallState,
     pub calls: Vec<CallItem>,
@@ -198,6 +215,21 @@ pub struct AppState {
     pub order: wabiz.OrderPhase,
     /// (product, quantity)
     pub cart: Vec<(u64, u32)>,
+    pub lock: LockUi,
+    /// Notices the adapter has not shown yet.
+    pub notices: Vec<Notice>,
+    pub window_focused: bool,
+    pub desktop: DesktopFacts,
+    /// The person asked for the system's file dialog.
+    pub choose_requested: bool,
+    /// Address to hand to the browser.
+    pub pending_link: Option<str>,
+    /// Short sentences for screen readers about changes the focus does not show.
+    pub spoken: Vec<str>,
+    /// Conversation read while the unread filter is on: it stays listed until the filter changes.
+    pub just_read: Option<u64>,
+    pub player: VoicePlayer,
+    pub tape: VoiceTape,
 }
 
 fn idle_call() -> CallState {
@@ -246,6 +278,7 @@ pub fn new_state(theme: ThemeId) -> AppState {
         attach_error: "",
         pending_attach: .None,
         link: LinkPhase.Linked,
+        account: 0u64,
         phone: "",
         call: idle_call(),
         calls: demo_calls(),
@@ -254,6 +287,16 @@ pub fn new_state(theme: ThemeId) -> AppState {
         followed: [0u64],
         order: wabiz.OrderPhase.Empty,
         cart: [],
+        lock: new_lock(),
+        notices: [],
+        window_focused: true,
+        desktop: DesktopFacts { notices: false, dialogs: false, tray: false },
+        choose_requested: false,
+        pending_link: .None,
+        spoken: [],
+        just_read: .None,
+        player: no_player(),
+        tape: no_tape(),
     }
 }
 
@@ -268,6 +311,9 @@ pub fn frame(s: AppState) -> FrameLayout { layout_for(s.view_w, s.view_h) }
 
 /// The conversation pane shows for every section that selects a chat.
 pub fn shows_chat(sec: Section) -> bool { sec is Section.Chats || sec is Section.Archived || sec is Section.Starred }
+
+/// The side list holds conversations; starred messages and the other sections hold items.
+pub fn lists_chats(sec: Section) -> bool { sec is Section.Chats || sec is Section.Archived }
 
 pub fn initial_screen() -> ScreenState { ScreenState.WideChat }
 
@@ -361,7 +407,7 @@ fn trim_ws(s: str) -> str {
 
 fn is_ws(b: u8) -> bool { b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 }
 
-priv fn fold(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+fn fold(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
 
 /// Whether `haystack` contains `needle_lower`, ignoring ASCII case. It compares in place: a search
 /// reads every message, and a lowered copy of each one costs more than the comparison.
@@ -424,7 +470,7 @@ pub fn filtered_chat_ids(s: AppState) -> Vec<u64> {
         if !s.archived.is_empty() || archive { if is_archived(s, c.id) != archive { continue } }
         let pass_filter = match s.filter {
             Filter.All => true,
-            Filter.Unread => c.unread > 0u64,
+            Filter.Unread => c.unread > 0u64 || s.just_read is .Some(id) && id == c.id,
             Filter.Favorites => c.favorite,
             Filter.Groups => c.is_group,
         }
@@ -482,7 +528,7 @@ fn append_message(mut s: AppState, move msg: Message, preview: str) {
             s.msg_index.push(estimate_message_height_units(msg, message_text_w(frame(s))))
             s.chats[ix].messages.push(move msg)
             s.msg_scroll = max_message_scroll(s)
-            update_contact_preview(mut s, s.active_chat, "Você: ${preview}", "agora")
+            update_contact_preview(mut s, s.active_chat, tr_with("pt-BR", "Você: {0}", [preview.clone()]), "agora")
         }
         .None => {}
     }
@@ -584,31 +630,32 @@ fn reveal_row(mut s: AppState, ix: u64) {
 pub fn section_items(s: AppState) -> Vec<ListItem> {
     let out: Vec<ListItem> = []
     let q = ascii_lower(trim_ws(s.search_query))
+    let l = locale_of(s)
     match s.section {
         Section.Status => {
             for x in demo_statuses() {
                 let seen = s.seen_statuses.contains(x.id)
-                out.push(ListItem { id: x.id, title: x.name.clone(), subtitle: if seen { "Visto" } else { "Atualização nova" }, time: x.time.clone(), avatar: x.avatar, fresh: !seen, alert: false })
+                out.push(ListItem { id: x.id, title: x.name.clone(), subtitle: tr(l, if seen { "Visto" } else { "Atualização nova" }), time: tr_when(l, x.time), photo: author_photo(s, x.name), avatar: x.avatar, fresh: !seen, alert: false })
             }
         }
         Section.Channels => {
             for x in demo_channels() {
                 let on = s.followed.contains(x.id)
-                out.push(ListItem { id: x.id, title: x.name.clone(), subtitle: x.posts[0u64].text.clone(), time: if on { "Seguindo" } else { "" }, avatar: x.avatar, fresh: false, alert: false })
+                out.push(ListItem { id: x.id, title: x.name.clone(), subtitle: x.posts[0u64].text.clone(), time: if on { tr(l, "Seguindo") } else { "" }, photo: "", avatar: x.avatar, fresh: false, alert: false })
             }
         }
         Section.Communities => {
             for x in demo_communities() {
                 let n = x.groups.len()
-                out.push(ListItem { id: x.id, title: x.name.clone(), subtitle: if n == 1u64 { "1 grupo" } else { "${n} grupos" }, time: "", avatar: x.avatar, fresh: false, alert: false })
+                out.push(ListItem { id: x.id, title: x.name.clone(), subtitle: tr_count(l, n, "{0} grupo", "{0} grupos"), time: "", photo: "", avatar: x.avatar, fresh: false, alert: false })
             }
         }
         Section.Calls => {
             for x in s.calls {
                 if contact_index(s, x.contact) is .Some(ci) {
                     out.push(ListItem {
-                        id: x.id, title: s.contacts[ci].name.clone(), subtitle: call_result_label(x), time: x.time.clone(),
-                        avatar: s.contacts[ci].avatar, fresh: false, alert: x.result is wacall.CallPhase.Missed,
+                        id: x.id, title: s.contacts[ci].name.clone(), subtitle: call_result_label(l, x), time: tr_when(l, x.time),
+                        photo: photo_name(x.contact), avatar: s.contacts[ci].avatar, fresh: false, alert: x.result is wacall.CallPhase.Missed,
                     })
                 }
             }
@@ -616,8 +663,8 @@ pub fn section_items(s: AppState) -> Vec<ListItem> {
         Section.Business => {
             for x in demo_products() {
                 out.push(ListItem {
-                    id: x.id, title: x.name.clone(), subtitle: product_status(x), time: price_label(x.price_minor),
-                    avatar: avatar_group(AvatarGlyph.Store, 0x0B3B33u32, 0x55F5AAu32), fresh: false, alert: false,
+                    id: x.id, title: x.name.clone(), subtitle: tr(l, product_status(x)), time: price_label(x.price_minor),
+                    photo: "", avatar: avatar_group(AvatarGlyph.Store, 0x0B3B33u32, 0x55F5AAu32), fresh: false, alert: false,
                 })
             }
         }
@@ -625,7 +672,7 @@ pub fn section_items(s: AppState) -> Vec<ListItem> {
             for i in 0..s.starred.len() {
                 let (chat, msg) = s.starred[i]
                 if contact_index(s, chat) is .Some(ci) && find_message(s, chat, msg) is .Some(m) {
-                    out.push(ListItem { id: i, title: s.contacts[ci].name.clone(), subtitle: message_summary(m), time: m.time.clone(), avatar: s.contacts[ci].avatar, fresh: false, alert: false })
+                    out.push(ListItem { id: i, title: s.contacts[ci].name.clone(), subtitle: message_summary(l, m), time: tr_when(l, m.time), photo: photo_name(chat), avatar: s.contacts[ci].avatar, fresh: false, alert: false })
                 }
             }
         }
@@ -645,11 +692,27 @@ pub fn find_message(s: AppState, chat: u64, msg: u64) -> Option<Message> {
 }
 
 /// One line that stands for a message in lists and for screen readers.
-pub fn message_summary(m: Message) -> str {
+pub fn message_summary(locale: str, m: Message) -> str {
     if !m.text.is_empty() { return m.text.replace("\n", " ") }
-    if m.media is .Some(a) { return attachment_summary(a) }
-    if !m.code.is_empty() { return "Código" }
+    if m.media is .Some(a) { return attachment_summary(locale, a) }
+    if !m.code.is_empty() { return tr(locale, "Código") }
     ""
+}
+
+/// The line under a conversation's name: its last message, in the interface's language.
+priv const PREVIEW_MAX: u64 = 300u64
+
+pub fn preview_line(s: AppState, c: Contact) -> str {
+    let ix = chat_index(s, c.id) ?? return c.preview.clone()
+    let n = s.chats[ix].messages.len()
+    if n == 0u64 { return c.preview.clone() }
+    let l = locale_of(s)
+    let m = s.chats[ix].messages[n - 1u64].clone()
+    // One line of a list: laying out a whole long message for it would hold the window up.
+    let words = shorten(message_summary(l, m), PREVIEW_MAX)
+    if m.from_me { return tr_with(l, "Você: {0}", [words]) }
+    if m.author.is_empty() { return words }
+    "${m.author[0u64..std.text.find(m.author, " ") ?? m.author.len()]}: ${words}"
 }
 
 fn open_search(mut s: AppState) {
@@ -681,6 +744,8 @@ fn escape(mut s: AppState) {
         s.focus = FocusArea.None
         return
     }
+    // A recording pauses first: Escape must not lose it nor leave the microphone open.
+    if is_taping(s.tape.phase) { hold_tape(mut s); return }
     if s.screen is ScreenState.NarrowChat {
         let _ = apply_shell(mut s, ShellEvent.Back)
         s.focus = FocusArea.None
@@ -777,10 +842,103 @@ pub fn cart_total(s: AppState) -> u64 {
     wabiz.calculate_order_total(lines) ?? 0u64
 }
 
+/// Opening a conversation reads it.
+fn mark_read(mut s: AppState, chat: u64) {
+    if contact_index(s, chat) is .Some(ix) {
+        if s.contacts[ix].unread == 0u64 { return }
+        s.contacts[ix].unread = 0u64
+        if s.filter is Filter.Unread { s.just_read = .Some(chat) }
+    }
+}
+
+/// Whether the person is looking at this conversation now.
+fn in_view(s: AppState, chat: u64) -> bool {
+    s.window_focused && !is_locked(s.lock) && s.active_chat == chat && shows_chat(s.section) && (s.screen is ScreenState.WideChat || s.screen is ScreenState.NarrowChat)
+}
+
+fn receive(mut s: AppState, chat: u64, author: str, text: str) {
+    if !(s.link is LinkPhase.Linked) { return }
+    let ci = chat_index(s, chat) ?? return
+    let ix = contact_index(s, chat) ?? return
+    let msg = incoming(s.chats[ci].messages.len() + 1u64, author, text, "agora")
+    if chat == s.active_chat {
+        let at_end = s.msg_scroll >= max_message_scroll(s)
+        s.msg_index.push(estimate_message_height_units(msg, message_text_w(frame(s))))
+        s.chats[ci].messages.push(move msg)
+        if at_end { s.msg_scroll = max_message_scroll(s) }
+    } else {
+        s.chats[ci].messages.push(move msg)
+    }
+    let line = text.replace("\n", " ")
+    update_contact_preview(mut s, chat, if author.is_empty() { line.clone() } else { "${author}: ${line}" }, "agora")
+    if in_view(s, chat) {
+        let who = if author.is_empty() { s.contacts[ix].name.clone() } else { author.clone() }
+        s.spoken.push("${who}: ${line}")
+        return
+    }
+    s.contacts[ix].unread += 1u64
+    if notice_for(s, chat, line) is .Some(n) { s.notices.push(n.clone()) }
+}
+
+/// What still happens behind a locked screen: nothing that shows or changes a conversation.
+fn allowed_locked(ev: AppEvent) -> bool {
+    match ev {
+        AppEvent.Lock(_) | AppEvent.Away | AppEvent.WindowFocus(_) | AppEvent.Desktop(_) | AppEvent.Receive(_, _, _) => true,
+        AppEvent.Viewport(_, _) | AppEvent.ResizeNarrow | AppEvent.ResizeWide | AppEvent.SystemLook(_, _) | AppEvent.DemoTransferTick => true,
+        AppEvent.Zoom(_) | AppEvent.ZoomReset | AppEvent.CopyResult(_) | AppEvent.PreviewSaved(_) => true,
+        AppEvent.Toggle(k) => k is Switch.Dnd,
+        // A recording sent just before the lock still arrives.
+        AppEvent.Voice(v) => v is VoiceEvent.Made(_) || v is VoiceEvent.Levels(_, _, _),
+        _ => false,
+    }
+}
+
+fn apply_lock(mut s: AppState, ev: LockUiEvent) {
+    let erasing = s.lock.job is .Some(LockJob.Erase)
+    if lock_apply(mut s.lock, ev) {
+        // Nothing of the conversation stays open behind the lock.
+        s.overlay = Overlay.None
+        let _ = s.preview.step(PreviewEvent.Close)
+        s.focus = FocusArea.None
+        s.notices = []
+        s.spoken = []
+        s.pending_attach = .None
+        s.attach_path = ""
+        s.attach_error = ""
+        s.choose_requested = false
+        s.save_requested = false
+    }
+    if !s.lock.error.is_empty() { s.spoken.push(tr(locale_of(s), s.lock.error)) }
+    if erasing && s.lock.phase is wadesk.LockState.Unconfigured { apply(mut s, AppEvent.Link(LinkEvent.Unlink)) }
+}
+
+/// Everything of the account leaves: what was written, received, marked and half done. How the
+/// window looks and the settings of this computer stay. The numbers the adapter compares go on.
+fn forget_account(mut s: AppState) {
+    let fresh = new_state(s.theme)
+    fresh.settings = s.settings.clone()
+    fresh.system_theme = s.system_theme
+    fresh.system_locale = s.system_locale.clone()
+    fresh.view_w = s.view_w
+    fresh.view_h = s.view_h
+    fresh.screen = s.screen
+    fresh.lock = s.lock.clone()
+    fresh.window_focused = s.window_focused
+    fresh.desktop = s.desktop
+    fresh.link = s.link
+    fresh.account = s.account + 1u64
+    fresh.search_gen = s.search_gen + 1u64
+    fresh.preview.gen = s.preview.gen
+    fresh.player.gen = s.player.gen + 1u64
+    s = move fresh
+    reindex(mut s)
+}
+
 fn select_chat(mut s: AppState, id: u64, keep_focus: bool) {
     if contact_index(s, id) is .Some(_) {
         if apply_shell(mut s, ShellEvent.SelectChat) {
             s.active_chat = id
+            mark_read(mut s, id)
             if !keep_focus { s.focus = FocusArea.None }
             s.code_scroll = 0i64
             s.copy_state = CopyState.Idle
@@ -803,6 +961,12 @@ pub fn has_demo_transfer(s: AppState) -> bool {
 
 /// Applies one UI event. Pure: no IO, no clipboard or persistence side effects.
 pub fn apply(mut s: AppState, ev: AppEvent) {
+    if is_locked(s.lock) && !allowed_locked(ev) { return }
+    apply_event(mut s, ev)
+    settle_voice(mut s)
+}
+
+fn apply_event(mut s: AppState, ev: AppEvent) {
     match ev {
         AppEvent.SetTheme(theme) => {
             s.theme = theme
@@ -848,7 +1012,7 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
         }
         AppEvent.OpenSearch => open_search(mut s),
         AppEvent.Escape => escape(mut s),
-        AppEvent.SetFilter(f) => { s.filter = f; s.list_scroll = 0.0 }
+        AppEvent.SetFilter(f) => { s.filter = f; s.list_scroll = 0.0; s.just_read = .None }
         AppEvent.SearchChanged(q) => {
             let _gen = begin_search(mut s, q)
             s.list_scroll = 0.0
@@ -894,6 +1058,7 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
         AppEvent.CopyResult(ok) => {
             s.pending_copy = .None
             s.copy_state = if ok { CopyState.Copied } else { CopyState.Failed }
+            s.spoken.push(tr(locale_of(s), if ok { "Copiado" } else { "Falha ao copiar" }))
         }
         AppEvent.CopyCode(msg) => {
             if find_message(s, s.active_chat, msg) is .Some(m) {
@@ -905,7 +1070,7 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
         AppEvent.CopyMessage(msg) => {
             s.overlay = Overlay.None
             if find_message(s, s.active_chat, msg) is .Some(m) {
-                s.pending_copy = .Some(if m.text.is_empty() { if m.code.is_empty() { message_summary(m) } else { m.code.clone() } } else { m.text.clone() })
+                s.pending_copy = .Some(if m.text.is_empty() { if m.code.is_empty() { message_summary(locale_of(s), m) } else { m.code.clone() } } else { m.text.clone() })
                 s.copied_msg = msg
                 s.copy_state = CopyState.Idle
             }
@@ -954,7 +1119,14 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
             if !is_settings(s.screen) && apply_shell(mut s, ShellEvent.OpenSettings) { s.focus = FocusArea.Settings }
         }
         AppEvent.ComposerLine(text) => {
-            let (head, _) = draft_parts(current_draft(s))
+            let (head, line) = draft_parts(current_draft(s))
+            if pasted_file(line, text) is .Some(path) {
+                // Nothing is sent by pasting alone: the form waits for the person.
+                s.overlay = Overlay.Attach
+                s.attach_path = path
+                s.attach_error = ""
+                return
+            }
             let chat_id = s.active_chat
             set_draft(mut s, chat_id, "${head}${text}")
             s.focus = FocusArea.Composer
@@ -1039,11 +1211,11 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
             s.overlay = Overlay.None
             let msg = outgoing(0u64, "", "agora")
             msg.receipt = Receipt.Pending
-            let preview = attachment_summary(a)
+            let preview = attachment_summary("pt-BR", a)
             msg.media = .Some(a.clone())
             append_message(mut s, move msg, preview)
         }
-        AppEvent.AttachFailed(why) => { s.pending_attach = .None; s.attach_error = why.clone() }
+        AppEvent.AttachFailed(why) => { s.pending_attach = .None; s.attach_error = why.clone(); s.spoken.push(tr(locale_of(s), why)) }
         AppEvent.OpenPreview(msg) => {
             s.overlay = Overlay.None
             let chat = s.active_chat
@@ -1080,7 +1252,11 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
         AppEvent.PreviewFit => s.preview.fit_width(),
         AppEvent.PreviewPan(delta) => s.preview.pan = std.f32.clamp(s.preview.pan + delta, 0.0, 1.0),
         AppEvent.PreviewSave => { if !(s.preview.phase is PreviewPhase.Closed) { s.save_requested = true } }
-        AppEvent.PreviewSaved(text) => { s.save_requested = false; s.preview.notice = text.clone() }
+        AppEvent.PreviewSaved(text) => {
+            s.save_requested = false
+            s.preview.notice = text.clone()
+            if !text.is_empty() { s.spoken.push(tr(locale_of(s), text)) }
+        }
         AppEvent.Link(step) => {
             if step is LinkEvent.SubmitPhone && !valid_phone(s.phone) { return }
             match link_step(s.link, step) {
@@ -1088,6 +1264,7 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
                     s.link = next
                     s.overlay = Overlay.None
                     if next is LinkPhase.ShowingQr && is_settings(s.screen) { let _ = apply_shell(mut s, ShellEvent.CloseSettings) }
+                    if step is LinkEvent.Unlink { forget_account(mut s) }
                     if next is LinkPhase.Linked { s.phone = "" }
                 }
                 .Err(_) => {}
@@ -1144,6 +1321,33 @@ pub fn apply(mut s: AppState, ev: AppEvent) {
         AppEvent.SetProxyMode(mode) => set_proxy_mode(mut s.settings, mode),
         AppEvent.ProxyHost(text) => s.settings.proxy.host = trim_ws(text),
         AppEvent.ProxyPort(text) => set_proxy_port(mut s.settings, text),
+        AppEvent.SetIdleLock(seconds) => s.settings.lock_after_idle_seconds = seconds,
+        AppEvent.Lock(step) => apply_lock(mut s, step),
+        AppEvent.Away => {
+            hold_player(mut s)
+            hold_tape(mut s)
+            if s.settings.lock_on_hide { apply_lock(mut s, LockUiEvent.Now) }
+        }
+        AppEvent.WindowFocus(on) => {
+            s.window_focused = on
+            let open = s.active_chat
+            if on && in_view(s, open) { mark_read(mut s, open) }
+        }
+        AppEvent.Desktop(facts) => s.desktop = facts,
+        AppEvent.Receive(chat, author, text) => receive(mut s, chat, author, text),
+        AppEvent.TestNotice => {
+            let l = locale_of(s)
+            s.notices.push(Notice { chat: .None, title: "Zazap", body: tr(l, "As notificações estão funcionando."), photo: "", silent: !s.settings.notification_sounds })
+        }
+        AppEvent.OpenNotice(chat) => {
+            if is_settings(s.screen) { let _ = apply_shell(mut s, ShellEvent.CloseSettings) }
+            if !shows_chat(s.section) || s.section is Section.Archived != is_archived(s, chat) { open_section(mut s, if is_archived(s, chat) { Section.Archived } else { Section.Chats }) }
+            let _ = s.preview.step(PreviewEvent.Close)
+            select_chat(mut s, chat, false)
+        }
+        AppEvent.ChooseFile => s.choose_requested = true,
+        AppEvent.OpenLink(address) => { if is_web_link(address) { s.pending_link = .Some(safe_link(address)) } }
+        AppEvent.Voice(v) => apply_voice(mut s, v),
     }
 }
 

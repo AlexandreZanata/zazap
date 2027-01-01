@@ -532,6 +532,33 @@ fn split_langs(v: str) -> Vec<str> {
     out
 }
 
+/// The proxy written in a settings file, read strictly: a typing mistake must never turn a proxy into
+/// a direct connection. `.None` when anything about it is missing or wrong. The flag says that the
+/// proxy wants a password, which is never in the file.
+pub fn proxy_from_settings(text: str) -> Option<(ProxyConfig, bool)> {
+    let p = default_proxy()
+    let (told, secret) = (false, false)
+    for line in text.split("\n") {
+        if !line.starts_with("proxy_") { continue }
+        let eq = line.find("=") ?? return .None
+        let value = line[eq + 1u64..line.len()].clone()
+        match line[0u64..eq] {
+            "proxy_mode" => { p.mode = proxy_mode_from_label(value) ?? return .None; told = true }
+            "proxy_host" => p.host = move value,
+            "proxy_port" => p.port = try { std.num.parse_u16(value)? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None },
+            "proxy_user" => p.username = move value,
+            "proxy_auth_set" => { if value != "0" && value != "1" { return .None }; secret = value == "1" }
+            _ => return .None,
+        }
+    }
+    if !told || secret == p.username.is_empty() { return .None }
+    // The rules want a password wherever there is a user name; the real one comes from outside.
+    if secret { p.password = "-" }
+    if !valid_proxy(p) { return .None }
+    p.password = ""
+    .Some((p, secret))
+}
+
 /// Decode prefs key=value lines with defaults/fallback for unknown/malformed values.
 /// Proxy password secrets are intentionally never persisted (runtime secret external).
 pub fn settings_decode(text: str) -> DesktopSettings {

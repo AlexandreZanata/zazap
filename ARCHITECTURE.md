@@ -74,10 +74,13 @@ Every package is a Blood workspace member under `pkg/` (except `apps/zazap`). Pr
 | `pkg/wasignal` | `[]` | Signal session setup (identity, signed prekey, prekey bundle), Double Ratchet, skipped-key bounds, sender keys; store interface | `Session`, `encrypt`, `decrypt`, `PreKeyBundle`, `SessionStore` trait, `SenderKey` | `SignalError` |
 | `pkg/wastore` | `[.Clock, .Fs, .Stdio]` | SQLite persistence via `bsqlite`: schema migrations, transactions, 0600 file permissions, redacted errors | `Store.open(path)`, auth/prekey/session/message/outbox CRUD, `close` | `StoreError` |
 | `pkg/watransport` | `[.Clock, .Net, .Random]` | `http.WsConn` connection to `wss://web.whatsapp.com/ws/chat` (subprotocol `binary`), binary send/recv, ping/pong, deadlines, backoff reconnect; mock transport for tests | `Transport` trait, `WsTransport.connect(url, cfg)`, `MockTransport` | `TransportError` |
-| `pkg/waclient` | `[]` while M1 holds only the pure contract; `[.Clock, .Env, .Fs, .Random]` when client I/O lands (M5) | Pairing/login state machine, prekey upload, session creation, 1:1 text send/receive, receipts, reconnect, event dispatch | `Client.new(store, transport, cfg)`, `pair_qr()`, `pair_code(phone)`, `send_text(jid, text)`, `next_event()` | `ClientError` |
-| `pkg/platform` | OS-specific leaf caps as needed (`[.Clock, .Env, .Fs, .Process, .Stdio]`) | OS boundary behind one contract: paths/config dirs, atomic writes, file perms/ACL, single-instance lock, autostart, tray/notifications, clipboard/drag-drop, file dialogs, URL handling, permissions, secure storage, sleep/resume | shared `Platform` contract + Linux and Windows implementations | `PlatformError` |
+| `pkg/waclient` | `[.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]` (what `http` asks for) | Pairing/login state machine, real linking with a QR code (`linking.blood` pure, `live.blood` network), prekey upload, session creation, 1:1 text send/receive, receipts, reconnect, event dispatch | `Client.new(store, transport, cfg)`, `pair_qr()`, `pair_code(phone)`, `send_text(jid, text)`, `next_event()` | `ClientError` |
+| `pkg/platform` | `[.Env, .Fs, .Net]` (local sockets of the same user only) | Linux desktop services without a library: D-Bus, screen reader tree (AT-SPI), tray, notifications, file dialogs, links, lock and sleep signals, sound server (PulseAudio protocol). Windows still has no implementation | `Desk`, `desk_*`, `open_bus`, `open_sound`, `atspi_*`, `tray_*` | `BusError` |
+| `pkg/waaudio` | `[]` | Opus and Ogg for voice messages, 1x/1.5x/2x speed without changing the pitch, recorder, playing and recording contracts | `new_opus_encoder/decoder`, `play_step`, `record_step` | `.None`/`bool` for damaged data |
+| `pkg/waqr` | `[]` | QR codes, level L, versions 1 to 40, drawn for a terminal | `encode`, `QrCode.terminal_text` | `.None` when too long |
+| `pkg/wartc` | `[]` | Call transport: RTP, SRTP, STUN checks, path contract, jitter buffer over `waaudio` | `SrtpStream`, `PathCheck`, `VoiceOut`, `VoiceIn` | `RtcFault` |
 | `pkg/zazap_ui` | `[]` | Pure Zazap UI library: role-based theme tokens (4 themes), layout metrics, TypeScript syntax spans/cache, deterministic demo data, virtual list/history index, shell/preview/linking transitions, sections, settings, interface strings, PDF/PNG/JPEG/text document reader, preference codec, synthetic dataset | `color`, `layout_for`, `highlight`, `demo_contacts/chats`, `VirtualIndex`, `shell_step`, `apply`, `prefs_encode/decode`, `synthetic_state` | n/a (pure transitions; errors as `ShellError`) |
-| `apps/zazap-ui` | `[.Env, .Fs, .Stdio]` (FFI via `pkg/ui`) | Native demo window: platform adapter over `pkg/ui` + `ui.app` + `ui.tokens`; draws all four themes, routes input/focus/clipboard/prefs/media cache, headless captures/benchmark; icons compiled from `docs/design/zazap/icons/*.svg` | `main`, `screen`, `update`, CLI flags (`--theme`, `--state`, `--open-document`, `--cache-dir`, `--screenshot`, `--bench`, `--startup-probe`) | exit codes / reported errors |
+| `apps/zazap-ui` | `[.Env, .Fs, .Net, .Random, .Stdio]` (FFI via `pkg/ui`; see ADR-1) | Native demo window: platform adapter over `pkg/ui` + `ui.app` + `ui.tokens`; draws all four themes, routes input/focus/clipboard/prefs/media cache, headless captures/benchmark; icons compiled from `docs/design/zazap/icons/*.svg` | `main`, `screen`, `update`, CLI flags (`--theme`, `--state`, `--open-document`, `--cache-dir`, `--screenshot`, `--bench`, `--startup-probe`) | exit codes / reported errors |
 | `apps/zazap` | `[.Clock, .Env, .Fs, .Net, .Random, .Stdio]` | CLI/GUI frontend commands, JSON output mode, redaction, exit codes | `version`, `login`, `status`, `send`, `watch`, `logout` | CLI errors -> exit code |
 
 Dependency direction is strictly downward; no cycles. `waclient` depends on interfaces (`Transport`, `SessionStore`) so unit tests use in-memory doubles.
@@ -183,7 +186,7 @@ Rules: secrets never appear in logs, error messages, metrics or commits; store e
 
 ## 7. Workspace status (M1–M2)
 
-M1 migrated the Phase 0 single root package to `workspace.blood` members `apps/zazap` (CLI scaffold, v0.3.0), `pkg/wabinary` (WABinary codec), `pkg/waproto` (protobuf wire + typed MVP schema subset) and `pkg/waclient` (pure `ClientState` contract). `pkg/wabinary` implements token tables (derived from MIT protococktail/Baileys, see `THIRD_PARTY_NOTICES.md`), nibble/hex packing, JID tags (`JID_PAIR`, `AD_JID`, `FB_JID`, `INTEROP_JID`), `LIST_EMPTY/8/16`, `BINARY_8/20/32`, bounds/depth limits and frame prefix (`0x00`; compressed frames return `UnsupportedCompression` until transport/zlib support lands). The internal codec API is package-private until `watransport`/`waclient` consume it (M5), when it becomes `pub` (avoiding unwired exports in the meantime). Tests: 17/17, 0 lint; golden vectors cross-checked against the documented WABinary format (independent Python reference using the public token tables).
+M1 migrated the Phase 0 single root package to `workspace.blood` members `apps/zazap` (CLI scaffold, v0.3.0), `pkg/wabinary` (WABinary codec), `pkg/waproto` (protobuf wire + typed MVP schema subset) and `pkg/waclient` (pure `ClientState` contract). `pkg/wabinary` implements token tables (derived from MIT protococktail/Baileys, see `THIRD_PARTY_NOTICES.md`), nibble/hex packing, JID tags (`JID_PAIR`, `AD_JID`, `FB_JID`, `INTEROP_JID`), `LIST_EMPTY/8/16`, `BINARY_8/20/32`, bounds/depth limits and frame prefix (`0x00`; compressed frames were refused at the time and are now read, up to 32 MiB). The internal codec API is package-private until `watransport`/`waclient` consume it (M5), when it becomes `pub` (avoiding unwired exports in the meantime). Tests: 17/17, 0 lint; golden vectors cross-checked against the documented WABinary format (independent Python reference using the public token tables).
 
 M2 adds `pkg/waproto` (`wire.blood`, `schema.blood`): protobuf wire subset (varint ≤10 bytes, zigzag helpers, fixed32/64 little-endian, length-delimited, field-key validation, unknown-field skipping, strict bounds/limits) with 8 `WireErrorKind` variants; typed MVP schemas using public WAProto field numbers (MIT attribution): `MessageKey`, `ExtendedTextMessage`, `Message`, `AppVersion`, `UserAgent`, `DevicePairingRegistrationData`, `ClientPayload`, `PreKeySignalMessage`, `PreKeyRecordStructure`, `SignedPreKeyRecordStructure`, `ConnectReason`, `Platform`. Golden vectors (independent Python reference), round-trips, unknown-field/duplicate-field behavior, boundary values and enum/error contract matrix.
 
@@ -255,3 +258,52 @@ Zazap supports and optimizes for **both Linux and Windows**. Linux is the refere
 ## 11. Logical contracts covering all states
 
 Every state machine/enum with transitions is specified and tested as a logical contract (`docs/CONTRACTS.md`), with exhaustive coverage of the full `state × event` Cartesian product, an independent oracle table in tests, reachability of all states, terminal-state/reset invariants, forbidden-edge invariants and persistence round-trips. The first contract is the client lifecycle in `client_state.blood` + `client_state_tests.blood` (7 states × 8 events = 56 pairs; 15 valid, 41 invalid). No module/milestone is merged without its contract tests green on Linux and Windows.
+
+## 12. Decisions after the MVP
+
+### ADR-1: the desktop app may use local sockets, and random numbers for the passcode
+
+*Date: 2026-12-31. Decided by the owner.*
+
+`pkg/ui` 0.0.28 offers no accessibility bus, notifications, tray, file dialogs or sound on Linux. All of
+them are reached through two sockets that belong to the person's own session. The owner allowed
+`apps/zazap-ui` to gain `.Net`, `.Clock` and `.Random` for that.
+
+- `.Net` is used by `pkg/platform` to open Unix sockets of the same user, and nothing else. The desktop
+  app contains no code that reaches the internet.
+- `.Random` makes the salt of the lock passcode.
+- `.Clock` was allowed and turned out not to be needed, so it was not added.
+- Protocol packages keep `caps: []`. There is no FFI, process launch or new outside dependency.
+
+Alternatives refused: calling `libdbus` or `libpulse` (FFI), starting helper programs (`.Process`), and
+waiting for a toolkit release (no date).
+
+### ADR-2: Opus written in Blood
+
+*Date: 2026-12-31.*
+
+WhatsApp voice messages are Opus. Linking libopus would be a native dependency. `pkg/waaudio` decodes
+everything a voice message uses and encodes with the music layer (CELT) only. The constant tables come
+from the public xiph/opus 1.5.2 source (BSD, see `THIRD_PARTY_NOTICES.md`).
+
+### ADR-3: real linking without receiving
+
+*Date: 2027-01-01.*
+
+`zazap login --live` links a device with a QR code, hands over its one-time keys and leaves, and does nothing
+else with the account. `waclient` and the CLI name `http` and `tls` directly, packages already in the lockfile. Sending
+and receiving live messages needs contact lookup, remote keys and server acknowledgements, and is the
+next milestone. Until then the device stays passive, so no message is taken from the server and lost.
+
+### ADR-4: call transport stays offline for now
+
+*Date: 2027-01-01.*
+
+`pkg/wartc` holds the public standards every call needs. Blood has no DTLS, and WhatsApp's own way of
+carrying calls is not documented. No socket is opened and the call screen remains a demonstration.
+
+### Workspace after this stage
+
+20 packages, **349/349 tests, 0 lint**, Linux only. The checks that need more than a unit test are
+scripts, each in a private session: `check_desktop.sh`, `check_sound.sh`, `check_screen_reader.py`,
+`check_orca.py`, `check_proxy.py` and `check_link.py`.

@@ -130,16 +130,22 @@ fn vline(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, height: ui.Sizing) 
 }
 
 /// What a field is for, and the example painted while it is empty.
-pub struct FieldWords { name: str, hint: str }
+pub struct FieldWords {
+    name: str,
+    hint: str,
+    /// Face of the script being typed; zero is the window's own font.
+    slot: u8 = 0u8,
+}
 
 /// Text field without a frame. The toolkit paints its label while the field is empty, so the
 /// label is the hint and the accessible name is set apart; it also insets the text by 8 pt.
 fn plain_field(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, words: FieldWords, value: str, height: f32, size: f32, send: |move str| -> Msg) {
     let role = if value.is_empty() { zazap_ui.ColorRole.Muted } else { zazap_ui.ColorRole.Text }
+    let font = if words.slot == 0u8 { face(size, ui.FACE_REGULAR) } else { ui.Font { face: words.slot, ..face(size, ui.FACE_REGULAR) } }
     let spec = ui.FieldSpec {
-        w: .Fill, h: fx(height), font: .Some(face(size, ui.FACE_REGULAR)),
+        w: .Fill, h: fx(height), font: .Some(font),
         style: v.style(ui.Style {
-            font: face(size, ui.FACE_REGULAR), color: .Some(col(hue(t, role))),
+            font, color: .Some(col(hue(t, role))),
             // Without an explicit fill the toolkit paints its own grey behind the text.
             bg: .Some(ui.Color.clear()), caret_ink: .Some(col(hue(t, zazap_ui.ColorRole.Focus))),
         }),

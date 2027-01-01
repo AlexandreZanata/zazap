@@ -1,0 +1,422 @@
+/// The shape of each CELT band: splits, folding and stereo (RFC 6716, 4.3.4). Writing is mono.
+namespace waaudio
+
+const HALF_ROOT: f32 = 0.70710678
+
+@derive(Copy)
+struct BandCoder {
+    left: i64,
+    seed: u64,
+    band: u64,
+    spread: u64,
+    change: i64,
+    intensity: u64,
+    avoid_split: bool,
+    /// The sound goes to one speaker, where an inverted channel would cancel the other.
+    single: bool,
+}
+
+@derive(Copy)
+struct Split { b: i64, fill: u64, invert: bool, mid: i64, side: i64, delta: i64, theta: i64, cost: i64 }
+
+fn next_seed(seed: u64) -> u64 { (1664525u64 * seed + 1013904223u64) & 0xFFFFFFFFu64 }
+
+fn mul_frac(a: i64, b: i64) -> i64 { (16384i64 + a * b) >> 15i64 }
+
+fn cos_exact(x: i64) -> i64 {
+    let s = (4096i64 + x * x) >> 13i64
+    1i64 + (32767i64 - s) + mul_frac(s, -7651i64 + mul_frac(s, 8277i64 + mul_frac(-626i64, s)))
+}
+
+fn log_tan_exact(sin: i64, cos: i64) -> i64 {
+    let lc = ilog(cos.to_u64()).to_i64()
+    let ls = ilog(sin.to_u64()).to_i64()
+    let c = cos << (15i64 - lc)
+    let s = sin << (15i64 - ls)
+    (ls - lc) * 2048i64 + mul_frac(s, mul_frac(s, -2597i64) + 7932i64) - mul_frac(c, mul_frac(c, -2597i64) + 7932i64)
+}
+
+const ANGLE_STEPS: [i64; 8] = [16384i64, 17866i64, 19483i64, 21247i64, 23170i64, 25267i64, 27554i64, 30048i64]
+
+/// How finely the angle between two halves is coded.
+priv fn angle_count(n: i64, b: i64, offset: i64, cap: i64, stereo: bool) -> i64 {
+    let n2 = 2i64 * n - 1i64 - if stereo && n == 2i64 { 1i64 } else { 0i64 }
+    let q = std.num.min<i64>(64i64, std.num.min<i64>(b - cap - 32i64, (b + n2 * offset) / n2))
+    if q < 4i64 { return 1i64 }
+    (((ANGLE_STEPS[(q & 7i64).to_u64()] >> (14i64 - (q >> 3i64))) + 1i64) >> 1i64) << 1i64
+}
+
+priv fn whole_root(v: u64) -> u64 {
+    let r = std.f64.sqrt(v.to_f64()).to_u64()
+    while r * r > v { r = r - 1u64 }
+    while (r + 1u64) * (r + 1u64) <= v { r += 1u64 }
+    r
+}
+
+/// The angle that separates the sizes of two halves, in 1/16384 of a quarter turn.
+priv fn measure_angle(x: [f32], a: u64, b: u64, n: u64) -> i64 {
+    let (mid, side) = (0.000000000000001f32, 0.000000000000001f32)
+    for j in 0..n { mid += x[a + j] * x[a + j]; side += x[b + j] * x[b + j] }
+    std.f32.floor(0.5 + 16384.0 * 0.63662 * std.f32.atan2(std.f32.sqrt(side), std.f32.sqrt(mid))).to_i64()
+}
+
+priv fn split_angle(mut c: BandCoder, mut rc: RangeCoder, x: [f32], a: u64, b_at: u64, n: u64, bits: i64, blocks: u64, blocks_before: u64, size: i64, stereo: bool, filled: u64) -> Split {
+    let cap = LOG_N[c.band] + size * 8i64
+    let offset = (cap >> 1i64) - if stereo && n == 2u64 { 16i64 } else { 4i64 }
+    let qn = angle_count(n.to_i64(), bits, offset, cap, stereo)
+    if stereo && c.band >= c.intensity { qn = 1i64 }
+    let out = Split { b: bits, fill: filled, invert: false, mid: 32767i64, side: 0i64, delta: -16384i64, theta: 0i64, cost: 0i64 }
+    let before = rc.tell_frac()
+    if qn != 1i64 {
+        let q = qn.to_u64()
+        let t = 0u64
+        if rc.writing {
+            let theta = (measure_angle(x, a, b_at, n) * qn + 8192i64) >> 14i64
+            if c.avoid_split && theta > 0i64 && theta < qn {
+                let raw = theta * 16384i64 / qn
+                let d = mul_frac((n.to_i64() - 1i64) << 7i64, log_tan_exact(cos_exact(16384i64 - raw), cos_exact(raw)))
+                if d > bits { theta = qn } else if d < 0i64 - bits { theta = 0i64 }
+            }
+            t = theta.to_u64()
+        }
+        if stereo && n > 2u64 {
+            let half = q / 2u64
+            let total = 3u64 * (half + 1u64) + half
+            let f = rc.point(total)
+            t = if f < (half + 1u64) * 3u64 { f / 3u64 } else { half + 1u64 + (f - (half + 1u64) * 3u64) }
+            if t <= half { rc.span(3u64 * t, 3u64 * (t + 1u64), total) } else { rc.span(t - 1u64 - half + (half + 1u64) * 3u64, t - half + (half + 1u64) * 3u64, total) }
+        } else if blocks_before > 1u64 || stereo { t = rc.number(t, q + 1u64) } else {
+            let half = q >> 1u64
+            let total = (half + 1u64) * (half + 1u64)
+            let f = rc.point(total)
+            if !rc.writing {
+                t = if f < (half * (half + 1u64) >> 1u64) { (whole_root(8u64 * f + 1u64) - 1u64) >> 1u64 } else { (2u64 * (q + 1u64) - whole_root(8u64 * (total - f - 1u64) + 1u64)) >> 1u64 }
+            }
+            let (size_here, from) = if t <= half { (t + 1u64, t * (t + 1u64) >> 1u64) } else { (q + 1u64 - t, total - ((q + 1u64 - t) * (q + 2u64 - t) >> 1u64)) }
+            rc.span(from, from + size_here, total)
+        }
+        out.theta = (t * 16384u64 / q).to_i64()
+    } else if stereo && bits > 16i64 && c.left > 16i64 { out.invert = rc.flag(false, 2u64) && !c.single }
+    out.cost = rc.tell_frac() - before
+    out.b = bits - out.cost
+    let low = (1u64 << blocks) - 1u64
+    if out.theta == 0i64 { out.fill = filled & low } else if out.theta == 16384i64 {
+        out.mid = 0i64
+        out.side = 32767i64
+        out.delta = 16384i64
+        out.fill = filled & (low << blocks)
+    } else {
+        out.mid = cos_exact(out.theta)
+        out.side = cos_exact(16384i64 - out.theta)
+        out.delta = mul_frac((n.to_i64() - 1i64) << 7i64, log_tan_exact(out.side, out.mid))
+    }
+    out
+}
+
+priv fn cache_at(band: u64, size: i64) -> u64 { CACHE_INDEX[(size + 1i64).to_u64() * BANDS + band].to_u64() }
+
+priv fn pulse_cost(cache: u64, q: u64) -> i64 { if q == 0u64 { 0i64 } else { CACHE_BITS[cache + q].to_i64() + 1i64 } }
+
+priv fn pulses_for(cache: u64, bits: i64) -> u64 {
+    let (lo, hi) = (0u64, CACHE_BITS[cache].to_u64())
+    let b = bits - 1i64
+    for _step in 0..6u64 {
+        let mid = (lo + hi + 1u64) >> 1u64
+        if CACHE_BITS[cache + mid].to_i64() >= b { hi = mid } else { lo = mid }
+    }
+    let under = if lo == 0u64 { -1i64 } else { CACHE_BITS[cache + lo].to_i64() }
+    if b - under <= CACHE_BITS[cache + hi].to_i64() - b { lo } else { hi }
+}
+
+/// One band, or a half of one. `low` is an earlier band to imitate where there are no pulses;
+/// empty when there is none.
+priv fn code_part(mut c: BandCoder, mut rc: RangeCoder, mut x: Vec<f32>, at: u64, count: u64, bits: i64, blocks_in: u64, low: [f32], low_at: u64, size_in: i64, gain: f32, filled: u64) -> u64 {
+    let cache = cache_at(c.band, size_in)
+    if size_in != -1i64 && bits > CACHE_BITS[cache + CACHE_BITS[cache].to_u64()].to_i64() + 12i64 && count > 2u64 {
+        let n = count >> 1u64
+        let size = size_in - 1i64
+        let other = at + n
+        let fill = if blocks_in == 1u64 { (filled & 1u64) | (filled << 1u64) } else { filled }
+        let blocks = (blocks_in + 1u64) >> 1u64
+        let s = split_angle(mut c, mut rc, x, at, other, n, bits, blocks, blocks_in, size, false, fill)
+        let delta = s.delta
+        if blocks_in > 1u64 && (s.theta & 0x3FFFi64) != 0i64 {
+            if s.theta > 8192i64 { delta = delta - (delta >> (4i64 - size)) } else { delta = std.num.min<i64>(0i64, delta + (n.to_i64() << 3i64 >> (5i64 - size))) }
+        }
+        let first = std.num.max<i64>(0i64, std.num.min<i64>(s.b, (s.b - delta) / 2i64))
+        let second = s.b - first
+        c.left = c.left - s.cost
+        let low_other = if low.len() > 0u64 { low_at + n } else { 0u64 }
+        let before = c.left
+        let (g1, g2) = (gain * s.mid.to_f32() / 32768.0, gain * s.side.to_f32() / 32768.0)
+        let half = blocks_in >> 1u64
+        if first >= second {
+            let m = code_part(mut c, mut rc, mut x, at, n, first, blocks, low, low_at, size, g1, s.fill)
+            let spare = first - (before - c.left)
+            if spare > 24i64 && s.theta != 0i64 { second += spare - 24i64 }
+            return m | (code_part(mut c, mut rc, mut x, other, n, second, blocks, low, low_other, size, g2, s.fill >> blocks) << half)
+        }
+        let m = code_part(mut c, mut rc, mut x, other, n, second, blocks, low, low_other, size, g2, s.fill >> blocks) << half
+        let spare = second - (before - c.left)
+        if spare > 24i64 && s.theta != 16384i64 { first += spare - 24i64 }
+        return m | code_part(mut c, mut rc, mut x, at, n, first, blocks, low, low_at, size, g1, s.fill)
+    }
+    let q = pulses_for(cache, bits)
+    let cost = pulse_cost(cache, q)
+    c.left = c.left - cost
+    while c.left < 0i64 && q > 0u64 {
+        c.left += cost
+        q = q - 1u64
+        cost = pulse_cost(cache, q)
+        c.left = c.left - cost
+    }
+    if q > 0u64 {
+        let k = if q < 8u64 { q } else { (8u64 + (q & 7u64)) << ((q >> 3u64) - 1u64) }
+        return code_shape(mut rc, mut x, at, count, k, c.spread, blocks_in, gain)
+    }
+    let mask = (1u64 << blocks_in) - 1u64
+    let fill = filled & mask
+    if fill == 0u64 {
+        for j in 0..count { x[at + j] = 0.0 }
+        return 0u64
+    }
+    let out = fill
+    if low.len() == 0u64 {
+        for j in 0..count {
+            c.seed = next_seed(c.seed)
+            let v = (c.seed >> 20u64).to_f32()
+            x[at + j] = if v >= 2048.0 { v - 4096.0 } else { v }
+        }
+        out = mask
+    } else {
+        for j in 0..count {
+            c.seed = next_seed(c.seed)
+            x[at + j] = low[low_at + j] + if (c.seed & 0x8000u64) != 0u64 { 0.00390625f32 } else { -0.00390625f32 }
+        }
+    }
+    normalise(mut x, at, count, gain)
+    out
+}
+
+/// One step of a Haar transform over `stride` interleaved rows.
+fn haar(mut x: Vec<f32>, at: u64, n: u64, stride: u64) {
+    for i in 0..stride {
+        for j in 0..n >> 1u64 {
+            let (p, q) = (at + stride * 2u64 * j + i, at + stride * (2u64 * j + 1u64) + i)
+            let (a, b) = (HALF_ROOT * x[p], HALF_ROOT * x[q])
+            x[p] = a + b
+            x[q] = a - b
+        }
+    }
+}
+
+/// Groups interleaved short blocks one after the other, or puts them back.
+priv fn regroup(mut x: Vec<f32>, at: u64, n: u64, stride: u64, sorted: bool, back: bool) {
+    let old: Vec<f32> = []
+    for i in 0..n * stride { old.push(x[at + i]) }
+    for i in 0..stride {
+        let row = if sorted { ORDERY[stride - 2u64 + i].to_u64() } else { i }
+        for j in 0..n { if back { x[at + j * stride + i] = old[row * n + j] } else { x[at + row * n + j] = old[j * stride + i] } }
+    }
+}
+
+const JOIN_BITS: [u64; 16] = [0u64, 1u64, 1u64, 1u64, 2u64, 3u64, 3u64, 3u64, 2u64, 3u64, 3u64, 3u64, 2u64, 3u64, 3u64, 3u64]
+
+priv fn spread_bits(v: u64) -> u64 {
+    let out = 0u64
+    for i in 0..4u64 { if (v >> i & 1u64) != 0u64 { out = out | (3u64 << (2u64 * i)) } }
+    out
+}
+
+/// A band of one line has only a sign.
+priv fn code_sign(mut c: BandCoder, mut rc: RangeCoder, mut x: Vec<f32>, at: u64) {
+    let negative = 0u64
+    if c.left >= 8i64 {
+        negative = rc.raw(if x[at] < 0.0 { 1u64 } else { 0u64 }, 1u64)
+        c.left = c.left - 8i64
+    }
+    x[at] = if negative == 1u64 { -1.0 } else { 1.0 }
+}
+
+/// One channel of a band, `n` lines at `at`; `low` is its own copy of the lines to imitate.
+priv fn code_band(mut c: BandCoder, mut rc: RangeCoder, mut x: Vec<f32>, at: u64, n: u64, bits: i64, blocks_in: u64, mut low: Vec<f32>, size: i64, gain: f32, filled: u64) -> u64 {
+    if n == 1u64 { code_sign(mut c, mut rc, mut x, at); return 1u64 }
+    let long = blocks_in == 1u64
+    let fill = filled
+    let join = if c.change > 0i64 { c.change.to_u64() } else { 0u64 }
+    for k in 0..join {
+        if rc.writing { haar(mut x, at, n >> k, 1u64 << k) }
+        if low.len() > 0u64 { haar(mut low, 0u64, n >> k, 1u64 << k) }
+        fill = JOIN_BITS[fill & 15u64] | (JOIN_BITS[fill >> 4u64] << 2u64)
+    }
+    let blocks = blocks_in >> join
+    let each = (n / blocks_in) << join
+    let cuts = 0u64
+    let change = c.change
+    while (each & 1u64) == 0u64 && change < 0i64 {
+        if rc.writing { haar(mut x, at, each, blocks) }
+        if low.len() > 0u64 { haar(mut low, 0u64, each, blocks) }
+        fill = fill | (fill << blocks)
+        blocks = blocks << 1u64
+        each = each >> 1u64
+        cuts += 1u64
+        change += 1i64
+    }
+    if blocks > 1u64 {
+        if rc.writing { regroup(mut x, at, each >> join, blocks << join, long, false) }
+        if low.len() > 0u64 { regroup(mut low, 0u64, each >> join, blocks << join, long, false) }
+    }
+    let m = code_part(mut c, mut rc, mut x, at, n, bits, blocks, low, 0u64, size, gain, fill)
+    if blocks > 1u64 { regroup(mut x, at, each >> join, blocks << join, long, true) }
+    for _cut in 0..cuts {
+        blocks = blocks >> 1u64
+        each = each << 1u64
+        m = m | (m >> blocks)
+        haar(mut x, at, each, blocks)
+    }
+    for k in 0..join {
+        m = spread_bits(m)
+        haar(mut x, at, n >> k, 1u64 << k)
+    }
+    m & ((1u64 << (blocks << join)) - 1u64)
+}
+
+/// Both channels of a band coded as their sum and difference (reading only). `model` gets the main
+/// one as coded, for later bands to imitate.
+priv fn read_stereo(mut c: BandCoder, mut rc: RangeCoder, mut x: Vec<f32>, a: u64, b_at: u64, n: u64, bits: i64, blocks: u64, mut low: Vec<f32>, size: i64, filled: u64, mut model: Vec<f32>) -> u64 {
+    if n == 1u64 {
+        code_sign(mut c, mut rc, mut x, a)
+        code_sign(mut c, mut rc, mut x, b_at)
+        model.push(x[a])
+        return 1u64
+    }
+    let s = split_angle(mut c, mut rc, x, a, b_at, n, bits, blocks, blocks, size, true, filled)
+    let (mid, side) = (s.mid.to_f32() / 32768.0, s.side.to_f32() / 32768.0)
+    let m = 0u64
+    if n == 2u64 {
+        let extra = if s.theta != 0i64 && s.theta != 16384i64 { 8i64 } else { 0i64 }
+        c.left = c.left - s.cost - extra
+        let (main, rest) = if s.theta > 8192i64 { (b_at, a) } else { (a, b_at) }
+        let sign = if extra > 0i64 && rc.raw(0u64, 1u64) == 1u64 { -1.0f32 } else { 1.0f32 }
+        m = code_band(mut c, mut rc, mut x, main, n, s.b - extra, blocks, mut low, size, 1.0, filled)
+        for j in 0..2u64 { model.push(x[main + j]) }
+        x[rest] = 0.0 - sign * x[main + 1u64]
+        x[rest + 1u64] = sign * x[main]
+        for j in 0..2u64 {
+            let (l, r) = (mid * x[a + j], side * x[b_at + j])
+            x[a + j] = l - r
+            x[b_at + j] = l + r
+        }
+    } else {
+        let first = std.num.max<i64>(0i64, std.num.min<i64>(s.b, (s.b - s.delta) / 2i64))
+        let second = s.b - first
+        c.left = c.left - s.cost
+        let before = c.left
+        let none: Vec<f32> = []
+        if first >= second {
+            m = code_band(mut c, mut rc, mut x, a, n, first, blocks, mut low, size, 1.0, s.fill)
+            let spare = first - (before - c.left)
+            if spare > 24i64 && s.theta != 0i64 { second += spare - 24i64 }
+            m = m | code_band(mut c, mut rc, mut x, b_at, n, second, blocks, mut none, size, side, s.fill >> blocks)
+        } else {
+            m = code_band(mut c, mut rc, mut x, b_at, n, second, blocks, mut none, size, side, s.fill >> blocks)
+            let spare = second - (before - c.left)
+            if spare > 24i64 && s.theta != 16384i64 { first += spare - 24i64 }
+            m = m | code_band(mut c, mut rc, mut x, a, n, first, blocks, mut low, size, 1.0, s.fill)
+        }
+        for j in 0..n { model.push(x[a + j]) }
+        join_stereo(mut x, a, b_at, n, mid)
+    }
+    if s.invert { for j in 0..n { x[b_at + j] = 0.0 - x[b_at + j] } }
+    m
+}
+
+/// Turns sum and difference back into left and right.
+priv fn join_stereo(mut x: Vec<f32>, a: u64, b: u64, n: u64, mid: f32) {
+    let (xp, side) = (0.0f32, 0.0f32)
+    for j in 0..n { xp += x[b + j] * x[a + j]; side += x[b + j] * x[b + j] }
+    xp = xp * mid
+    let (el, er) = (mid * mid + side - 2.0 * xp, mid * mid + side + 2.0 * xp)
+    if er < 0.0006 || el < 0.0006 { for j in 0..n { x[b + j] = x[a + j] }; return }
+    let (gl, gr) = (1.0 / std.f32.sqrt(el), 1.0 / std.f32.sqrt(er))
+    for j in 0..n {
+        let (l, r) = (mid * x[a + j], x[b + j])
+        x[a + j] = gl * (l - r)
+        x[b + j] = gr * (l + r)
+    }
+}
+
+/// All bands of a frame. `x` holds the channels one after the other, `count` lines each. Returns,
+/// for each band and channel, which short blocks got any sound.
+priv fn code_bands(mut rc: RangeCoder, mut x: Vec<f32>, f: Frame, count: u64, s: Shares, transient: bool, spread: u64, changes: [i64], total: i64, mut seed: u64, single: bool) -> Vec<u64> {
+    let m = 1u64 << f.size
+    let blocks = if transient { m } else { 1u64 }
+    let base = BAND_EDGES[f.start].to_u64() * m
+    let norm: Vec<f32> = Vec.filled(2u64 * count, 0.0f32)
+    let masks: Vec<u64> = Vec.filled(BANDS * f.channels, 0u64)
+    let c = BandCoder { left: 0i64, seed: seed, band: 0u64, spread: spread, change: 0i64, intensity: s.intensity, avoid_split: blocks > 1u64, single: single }
+    let (from, fresh, dual, balance) = (0u64, true, s.dual, s.balance)
+    let size = f.size.to_i64()
+    for i in f.start..f.end {
+        c.band = i
+        let here = BAND_EDGES[i].to_u64() * m
+        let n = BAND_EDGES[i + 1u64].to_u64() * m - here
+        let tell = rc.tell_frac()
+        if i != f.start { balance = balance - tell }
+        c.left = total - tell - 1i64
+        let b = 0i64
+        if i < s.coded {
+            let share = balance / std.num.min<i64>(3i64, (s.coded - i).to_i64())
+            b = std.num.max<i64>(0i64, std.num.min<i64>(16383i64, std.num.min<i64>(c.left + 1i64, s.shape[i] + share)))
+        }
+        if (here >= base + n || i == f.start + 1u64) && (fresh || from == 0u64) { from = i }
+        if i == f.start + 1u64 {
+            // The first band of a hybrid frame is too short to fill the second: repeat its end.
+            let n1 = BAND_EDGES[i].to_u64() * m - base
+            for j in n1..n { for ch in 0..2u64 { norm[ch * count + j] = norm[ch * count + j + n1 - n] } }
+        }
+        c.change = changes[i]
+        let (mx, my) = ((1u64 << blocks) - 1u64, (1u64 << blocks) - 1u64)
+        let low: Vec<f32> = []
+        let low2: Vec<f32> = []
+        if from != 0u64 && (spread != 3u64 || blocks > 1u64 || c.change < 0i64) {
+            let reach = BAND_EDGES[from].to_u64() * m - base
+            let start = if reach > n { reach - n } else { 0u64 }
+            for j in 0..n { low.push(norm[start + j]); low2.push(norm[count + start + j]) }
+            let first = from - 1u64
+            while BAND_EDGES[first].to_u64() * m > start + base { first = first - 1u64 }
+            let end = from
+            while end < i && BAND_EDGES[end].to_u64() * m < start + base + n { end += 1u64 }
+            mx = 0u64
+            my = 0u64
+            for k in first..std.num.max<u64>(end, first + 1u64) { mx = mx | masks[k * f.channels]; my = my | masks[k * f.channels + f.channels - 1u64] }
+        }
+        if dual && i == s.intensity {
+            dual = false
+            for j in 0..here - base { norm[j] = 0.5 * (norm[j] + norm[count + j]) }
+            for j in 0..low.len() { low[j] = 0.5 * (low[j] + low2[j]) }
+        }
+        let model: Vec<f32> = []
+        if dual {
+            mx = code_band(mut c, mut rc, mut x, here, n, b / 2i64, blocks, mut low, size, 1.0, mx)
+            my = code_band(mut c, mut rc, mut x, count + here, n, b / 2i64, blocks, mut low2, size, 1.0, my)
+        } else {
+            mx = if f.channels == 2u64 { read_stereo(mut c, mut rc, mut x, here, count + here, n, b, blocks, mut low, size, mx | my, mut model) } else { code_band(mut c, mut rc, mut x, here, n, b, blocks, mut low, size, 1.0, mx | my) }
+            my = mx
+        }
+        if i + 1u64 < f.end {
+            let g = std.f32.sqrt(n.to_f32())
+            for j in 0..n {
+                norm[here - base + j] = g * if model.len() > 0u64 { model[j] } else { x[here + j] }
+                if dual { norm[count + here - base + j] = g * x[count + here + j] }
+            }
+        }
+        masks[i * f.channels] = mx & 255u64
+        masks[i * f.channels + f.channels - 1u64] = my & 255u64
+        balance += s.shape[i] + tell
+        fresh = b > n.to_i64() << 3i64
+        c.avoid_split = false
+    }
+    seed = c.seed
+    masks
+}

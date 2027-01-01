@@ -153,3 +153,12 @@ Two cost layers are reported separately:
 | Synthetic frame p95 ≤ 16.7 ms (60 Hz) | 0.51 ms | **Pass** |
 
 **Findings:** the pure UI/virtualization layer is well inside the frame, search, memory and idle budgets (headless idle RSS ≈49.9 MiB, p95 <1 ms, search ≈15 ms dominated by the deliberate 100k-message scan, zero idle redraws). The **real window exceeds the 64/128 MiB memory targets** on this Linux software-fallback environment (~192 MiB steady RSS, dominated by wgpu-native/EGL/LLVM graphics libraries and swapchain/texture allocations, not by the UI dataset or state — the dataset holds 10k chats/100k messages in ~50 MiB in the same binary). This is reported honestly as a renderer feasibility/optimization risk, not hidden; GPU-driver/memory mapping behavior may differ on other machines. Windows benchmark numbers are pending the Windows validation/measurement pass and are never mixed with Linux numbers.
+
+### After desktop services, sound and languages (2027-01-01)
+
+`bench/results/zazap_ui_desktop_linux.json` compares `537a571` with the version that added `pkg/platform`,
+`pkg/waaudio` and 7 languages, run alternately on one private X server while other programs kept the
+machine busy. First frame 485 against 476 ms, memory 222.4 against 224.9 MiB, frame p95 2.4 against 4.6 ms,
+binary 2.80 against 3.88 MB (3.90 MB after the review
+fixes, which changed no frame time in 9 alternating synthetic runs). The absolute values are not comparable with the table above. A run on a quiet machine is pending, and so is
+any measurement of the protocol client with a real account.

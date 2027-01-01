@@ -1,0 +1,322 @@
+/// Text that the window's own font cannot draw alone: other scripts, mixed directions and emoji.
+/// A paragraph is cut into pieces that each have one script and one direction, wrapped, and put
+/// in the order the eye reads. Widths come from the caller, so nothing here needs a window.
+namespace zazap_ui
+
+/// Same order as the low bits of `SCRIPT_CLASSES`.
+@derive(Copy, Eq, Show)
+pub enum Script { Other, Common, Arabic, Hebrew, Cjk, Devanagari, Thai, Bengali, Tamil, Telugu, Gujarati, Gurmukhi, Kannada, Malayalam, Sinhala, Ethiopic }
+
+pub fn all_scripts() -> Vec<Script> {
+    [Script.Other, Script.Common, Script.Arabic, Script.Hebrew, Script.Cjk, Script.Devanagari, Script.Thai, Script.Bengali, Script.Tamil, Script.Telugu, Script.Gujarati, Script.Gurmukhi, Script.Kannada, Script.Malayalam, Script.Sinhala, Script.Ethiopic]
+}
+
+pub fn script_index(s: Script) -> u64 {
+    let all = all_scripts()
+    for i in 0..all.len() { if all[i] == s { return i } }
+    0u64
+}
+
+/// Families to try for a script, best first; an empty list means the window's own font.
+pub fn script_families(s: Script) -> Vec<str> {
+    match s {
+        Script.Other | Script.Common => [],
+        Script.Arabic => ["Noto Sans Arabic", "Noto Naskh Arabic", "Noto Kufi Arabic", "DejaVu Sans"],
+        Script.Hebrew => ["Noto Sans Hebrew", "DejaVu Sans"],
+        Script.Cjk => ["Noto Sans CJK JP", "Noto Sans CJK SC", "Source Han Sans", "WenQuanYi Zen Hei"],
+        Script.Devanagari => ["Noto Sans Devanagari", "Lohit Devanagari"],
+        Script.Thai => ["Noto Sans Thai", "Loma"],
+        Script.Bengali => ["Noto Sans Bengali", "Lohit Bengali"],
+        Script.Tamil => ["Noto Sans Tamil", "Lohit Tamil"],
+        Script.Telugu => ["Noto Sans Telugu", "Lohit Telugu"],
+        Script.Gujarati => ["Noto Sans Gujarati", "Lohit Gujarati"],
+        Script.Gurmukhi => ["Noto Sans Gurmukhi", "Lohit Gurmukhi"],
+        Script.Kannada => ["Noto Sans Kannada", "Lohit Kannada"],
+        Script.Malayalam => ["Noto Sans Malayalam", "Lohit Malayalam"],
+        Script.Sinhala => ["Noto Sans Sinhala", "LKLUG"],
+        Script.Ethiopic => ["Noto Sans Ethiopic", "Abyssinica SIL"],
+    }
+}
+
+fn script_of(c: u32) -> Script {
+    if c < 0x250u32 { return if c < 0x41u32 { Script.Common } else { Script.Other } }
+    let v = if c < 0x20000u32 { range_value(SCRIPT_CLASSES, 4u32, c).to_u64() } else if c < 0x40000u32 { 4u64 } else { 1u64 }
+    all_scripts()[v]
+}
+
+/// Shown as emoji without being asked.
+fn emoji_shown(c: u32) -> bool { c >= 0x231Au32 && c < 0x20000u32 && range_value(EMOJI_SHOWN, 1u32, c) == 1u32 }
+
+fn emoji_able(c: u32) -> bool { c >= 0xA9u32 && c < 0x20000u32 && range_value(EMOJI_ABLE, 1u32, c) == 1u32 }
+
+const SELECT_EMOJI: u32 = 0xFE0Fu32
+const SELECT_TEXT: u32 = 0xFE0Eu32
+const JOINER: u32 = 0x200Du32
+const KEYCAP: u32 = 0x20E3u32
+
+priv fn skin(c: u32) -> bool { c >= 0x1F3FBu32 && c <= 0x1F3FFu32 }
+priv fn flag_letter(c: u32) -> bool { c >= 0x1F1E6u32 && c <= 0x1F1FFu32 }
+
+/// How many characters the emoji starting at `i` takes; zero when none starts there.
+pub fn emoji_length(text: [u32], i: u64) -> u64 {
+    let n = text.len()
+    if i >= n { return 0u64 }
+    let c = text[i]
+    let next = if i + 1u64 < n { text[i + 1u64] } else { 0u32 }
+    if c < 0xA9u32 {
+        let key = (c >= 48u32 && c <= 57u32) || c == 35u32 || c == 42u32
+        if !key { return 0u64 }
+        return if next == KEYCAP { 2u64 } else if next == SELECT_EMOJI && i + 2u64 < n && text[i + 2u64] == KEYCAP { 3u64 } else { 0u64 }
+    }
+    if flag_letter(c) { return if flag_letter(next) { 2u64 } else { 1u64 } }
+    let j = one_emoji(text, i)
+    if j == i { return 0u64 }
+    while j + 1u64 < n && text[j] == JOINER {
+        let k = one_emoji(text, j + 1u64)
+        if k == j + 1u64 { if emoji_able(text[k]) { k += 1u64 } else { break } }
+        j = k
+    }
+    j - i
+}
+
+/// One emoji with its selector, skin tone or region letters; returns where it ends.
+priv fn one_emoji(text: [u32], i: u64) -> u64 {
+    let n = text.len()
+    let c = text[i]
+    let j = i + 1u64
+    let asked = j < n && text[j] == SELECT_EMOJI
+    if j < n && text[j] == SELECT_TEXT { return i }
+    if !emoji_shown(c) && !(emoji_able(c) && (asked || (j < n && (skin(text[j]) || text[j] == JOINER)))) { return i }
+    if asked { j += 1u64 }
+    if j < n && skin(text[j]) { j += 1u64 }
+    while j < n && text[j] >= 0xE0020u32 && text[j] <= 0xE007Fu32 { j += 1u64 }
+    j
+}
+
+fn code_points(text: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let at = 0u64
+    while at < text.len() { let c = std.text.scalar_at(text, at); out.push(c); at += std.text.scalar_len(text.byte(at)) }
+    out
+}
+
+/// True when the window's own font draws `text` well by itself, which is most of the time.
+pub fn is_plain(text: str) -> bool {
+    let maybe = for b in std.bytes.of_str(text) { if b >= 0xD6u8 || b == 0xC2u8 { break true } } else { false }
+    if !maybe { return true }
+    let cps = code_points(text)
+    for i in 0..cps.len() {
+        if bidi_class(cps[i]) == BC_R || bidi_class(cps[i]) == BC_AL { return false }
+        if script_index(script_of(cps[i])) > 1u64 || emoji_length(cps, i) > 0u64 { return false }
+    }
+    true
+}
+
+@derive(Eq)
+pub struct Piece {
+    /// Text to draw, already in logical order; the font's shaper orders letters inside it.
+    pub text: str,
+    pub script: Script,
+    pub emoji: bool,
+    pub level: u8,
+    pub x: f32,
+    pub w: f32,
+}
+
+pub struct RichLine { pub pieces: Vec<Piece>, pub w: f32 }
+
+pub struct RichText { pub lines: Vec<RichLine>, pub w: f32, pub rtl: bool }
+
+/// A cut of the paragraph: characters `from..to`, all of one kind.
+@derive(Copy)
+priv struct Cut { from: u64, to: u64, script: Script, emoji: bool, level: u8, blank: bool }
+
+/// Shared characters take the script beside them, so marks and points stay with their letters.
+priv fn scripts_of(cps: [u32]) -> Vec<Script> {
+    let out: Vec<Script> = []
+    let last = Script.Common
+    for c in cps {
+        let s = script_of(c)
+        if s is Script.Common { s = last } else { last = s }
+        out.push(s)
+    }
+    // A start made of shared characters follows what comes next.
+    let next = Script.Other
+    for back in 0..out.len() {
+        let i = out.len() - 1u64 - back
+        if out[i] is Script.Common { out[i] = next } else { next = out[i] }
+    }
+    // Digits and Latin punctuation look best in the window's own font, and fonts of other scripts
+    // often lack brackets: the toolkit would then draw them from a spare font without mirroring.
+    for i in 0..out.len() { if (cps[i] > 32u32 && cps[i] < 0x7Fu32) || mirrored(cps[i]) != cps[i] { out[i] = Script.Other } }
+    out
+}
+
+priv fn cut_up(cps: [u32], levels: [u8]) -> Vec<Cut> {
+    let scripts = scripts_of(cps)
+    let out: Vec<Cut> = []
+    let i = 0u64
+    while i < cps.len() {
+        let e = emoji_length(cps, i)
+        if e > 0u64 { out.push(Cut { from: i, to: i + e, script: Script.Other, emoji: true, level: levels[i], blank: false }); i += e; continue }
+        let blank = cps[i] == 32u32 || cps[i] == 9u32
+        let each = scripts[i] is Script.Cjk
+        let j = i + 1u64
+        while j < cps.len() && !each && (cps[j] == 32u32 || cps[j] == 9u32) == blank && scripts[j] == scripts[i] && levels[j] == levels[i] && emoji_length(cps, j) == 0u64 { j += 1u64 }
+        out.push(Cut { from: i, to: j, script: scripts[i], emoji: false, level: levels[i], blank })
+        i = j
+    }
+    out
+}
+
+fn text_of(cps: [u32], from: u64, to: u64) -> str {
+    let s = ""
+    for i in from..to { s.push_scalar(cps[i]) }
+    s
+}
+
+/// Brackets and arrows alone in a right-to-left stretch: the shaper sees no letter to tell it. With
+/// a letter of any right-to-left script it puts them in order by itself.
+priv fn drawn_text(cps: [u32], c: Cut) -> str {
+    // An emoji is one picture: its selector, tone or flag letters keep their order.
+    if c.emoji || c.level % 2u8 == 0u8 { return text_of(cps, c.from, c.to) }
+    for i in c.from..c.to { if bidi_class(cps[i]) == BC_R || bidi_class(cps[i]) == BC_AL { return text_of(cps, c.from, c.to) } }
+    let flipped: Vec<u32> = []
+    for back in 0..c.to - c.from { flipped.push(mirrored(cps[c.to - 1u64 - back])) }
+    text_of(flipped, 0u64, flipped.len())
+}
+
+/// Lays `text` out in lines no wider than `width`; `measure` answers the width of a stretch of
+/// one script, or of one emoji. A word alone wider than the line is broken where it must.
+pub fn rich_layout(text: str, width: f32, measure: (str, Script, bool) -> f32) -> RichText {
+    let lines: Vec<RichLine> = []
+    let widest = 0.0f32
+    let first_rtl = false
+    let first = true
+    for paragraph in text.lines() {
+        let cps = code_points(paragraph)
+        let rtl = paragraph_is_rtl(cps, first_rtl)
+        if first { first_rtl = rtl; first = false }
+        let levels = bidi_levels(cps, rtl)
+        let cuts = cut_up(cps, levels)
+        let w: Vec<f32> = []
+        for c in cuts { w.push(measure(drawn_text(cps, c), c.script, c.emoji)) }
+        let line: Vec<Cut> = []
+        let used = 0.0f32
+        let i = 0u64
+        while i < cuts.len() {
+            // A word runs to the next blank; CJK characters and emoji may be split from it.
+            let j = i + 1u64
+            let word = w[i]
+            while j < cuts.len() && !cuts[i].blank && !cuts[j].blank && !cuts[j].emoji && !cuts[j - 1u64].emoji && !(cuts[j].script is Script.Cjk) { word += w[j]; j += 1u64 }
+            if used + word > width && !line.is_empty() && !cuts[i].blank { finish(mut lines, cps, line, rtl, measure); line = []; used = 0.0 }
+            if word > width && !cuts[i].blank {
+                for m in i..j { split_cut(mut lines, mut line, mut used, cps, cuts[m], width, rtl, measure) }
+            } else if !(cuts[i].blank && line.is_empty() && !lines.is_empty()) {
+                for m in i..j { line.push(cuts[m]) }
+                used += word
+            }
+            i = j
+        }
+        finish(mut lines, cps, line, rtl, measure)
+    }
+    for l in lines { widest = std.num.max<f32>(widest, l.w) }
+    RichText { lines: move lines, w: widest, rtl: first_rtl }
+}
+
+priv fn split_cut(mut lines: Vec<RichLine>, mut line: Vec<Cut>, mut used: f32, cps: [u32], c: Cut, width: f32, rtl: bool, measure: (str, Script, bool) -> f32) {
+    if c.emoji {
+        let w = measure(text_of(cps, c.from, c.to), c.script, true)
+        if used + w > width && !line.is_empty() { finish(mut lines, cps, line, rtl, measure); line = []; used = 0.0 }
+        line.push(c)
+        used += w
+        return
+    }
+    let from = c.from
+    while from < c.to {
+        let to = from
+        let w = 0.0f32
+        while to < c.to {
+            let wider = measure(text_of(cps, from, to + 1u64), c.script, false)
+            if used + wider > width && (to > from || !line.is_empty()) { break }
+            w = wider
+            to += 1u64
+        }
+        if to > from { line.push(Cut { from, to, ..c }); used += w; from = to }
+        if from < c.to { finish(mut lines, cps, line, rtl, measure); line = []; used = 0.0 }
+    }
+}
+
+/// Closes a line: blanks at its end do not count, and pieces get their places.
+priv fn finish(mut lines: Vec<RichLine>, cps: [u32], cuts: [Cut], rtl: bool, measure: (str, Script, bool) -> f32) {
+    let end = cuts.len()
+    while end > 0u64 && cuts[end - 1u64].blank { end = end - 1u64 }
+    // Neighbours that differ only by blanks are one stretch for the shaper.
+    let joined: Vec<Cut> = []
+    for i in 0..end {
+        let c = cuts[i]
+        if !joined.is_empty() {
+            let p = joined[joined.len() - 1u64]
+            let blank_joins = c.blank && !p.emoji
+            if !c.emoji && !p.emoji && p.to == c.from && p.level == c.level && (p.script == c.script || blank_joins) {
+                joined[joined.len() - 1u64] = Cut { to: c.to, blank: p.blank && c.blank, ..p }
+                continue
+            }
+        }
+        joined.push(c)
+    }
+    let levels: Vec<u8> = []
+    for c in joined { levels.push(c.level) }
+    let pieces: Vec<Piece> = []
+    let x = 0.0f32
+    for ix in visual_order(levels) {
+        let c = joined[ix]
+        let t = drawn_text(cps, c)
+        let w = measure(t, c.script, c.emoji)
+        if !c.blank { pieces.push(Piece { text: move t, script: c.script, emoji: c.emoji, level: c.level, x, w }) }
+        x += w
+    }
+    lines.push(RichLine { pieces: move pieces, w: x })
+}
+
+/// The first line of `text` within `width`, ending in an ellipsis when something is left out.
+pub fn rich_single(text: str, width: f32, measure: (str, Script, bool) -> f32) -> RichText {
+    let one = text.replace("\n", " ")
+    let whole = rich_layout(one, 1_000_000.0, measure)
+    if whole.w <= width || whole.lines.is_empty() { return whole }
+    let cps = code_points(one)
+    let lo = 0u64
+    let hi = cps.len()
+    while lo < hi {
+        let mid = (lo + hi + 1u64) / 2u64
+        let t = "${text_of(cps, 0u64, mid)}…"
+        if rich_layout(t, 1_000_000.0, measure).w <= width { lo = mid } else { hi = mid - 1u64 }
+    }
+    // An emoji is never cut in half.
+    let i = 0u64
+    while i < lo { let e = std.num.max<u64>(emoji_length(cps, i), 1u64); if i + e > lo { break }; i += e }
+    rich_layout("${text_of(cps, 0u64, i)}…", 1_000_000.0, measure)
+}
+
+/// Emoji used in `text`, each once.
+pub fn emoji_in(text: str, mut out: Vec<str>) {
+    let maybe = for b in std.bytes.of_str(text) { if b >= 0xE2u8 || b == 0xC2u8 { break true } } else { false }
+    if !maybe { return }
+    let cps = code_points(text)
+    let i = 0u64
+    while i < cps.len() {
+        let e = emoji_length(cps, i)
+        if e == 0u64 { i += 1u64; continue }
+        let s = text_of(cps, i, i + e)
+        if !out.contains(s) { out.push(move s) }
+        i += e
+    }
+}
+
+/// Scripts in `text` that need their own font.
+pub fn scripts_in(text: str, mut out: Vec<Script>) {
+    for c in code_points(text) {
+        let s = script_of(c)
+        if script_index(s) > 1u64 && !out.contains(s) { out.push(s) }
+    }
+}

@@ -6,47 +6,47 @@ fn draw_chat(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.Fra
     let st = v.style(ui.Style { bg: .Some(col(zazap_ui.canvas(t))) })
     v.col("chat", ui.Box { w: fx(l.chat_w), h: .Fill, gap: 0.0, style: st }) { mut v =>
         let c = zazap_ui.contact_index(s, s.active_chat) ?? 0u64
-        chat_header(mut v, s, l, s.contacts[c])
+        chat_header(mut v, d, s, l, s.contacts[c])
         hairline(mut v, t, "header-divider", zazap_ui.ColorRole.Divider)
         v.stack("chat-body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             wallpaper(mut v, l.chat_w, l.height - l.header_h - l.composer_h - l.composer_inset_bottom, t)
             v.col("chat-content", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
                 draw_messages(mut v, d, s, l)
-                draw_composer(mut v, s, l)
+                draw_composer(mut v, d, s, l)
             }
         }
     }
     v.describe_pane_title(s.contacts[zazap_ui.contact_index(s, s.active_chat) ?? 0u64].name)
 }
 
-priv fn chat_header(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, c: zazap_ui.Contact) {
+priv fn chat_header(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, c: zazap_ui.Contact) {
     let t = s.theme
     let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))) })
     v.row("chat-header", ui.Box { w: .Fill, h: fx(l.header_h - 0.5), gap: 0.0, align: .Center, style: st, pad: insets(if l.narrow { 4.0 } else { 9.0 }, 0.0, 3.0, 3.0) }) { mut v =>
         if l.narrow {
-            icon_button(mut v, t, "back", Icon.ArrowLeft, say(s, zazap_ui.Str.Back), 30.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.BackToList))
+            icon_button(mut v, t, "back", Icon.ArrowLeft, say(s, "Voltar"), 30.0, 22.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.BackToList))
             v.spacer("back-gap", fx(3.0), fx(1.0))
         }
-        v.col("header-avatar-box", ui.Box { w: fx(33.0), h: fx(35.0), justify: .End }) { mut v => avatar(mut v, "header-avatar", c.avatar, t, 33.0) }
+        v.col("header-avatar-box", ui.Box { w: fx(33.0), h: fx(35.0), justify: .End }) { mut v => portrait(mut v, d, "header-avatar", zazap_ui.photo_name(c.id), c.avatar, 33.0) }
         let left = if l.narrow { 70.0 } else { 42.0 }
         let room = l.chat_w - left - 10.5 - 146.0 - 14.0
         v.spacer("title-gap", fx(10.5), fx(1.0))
         v.col("header-title-col", ui.Box { w: .Fill, h: fx(34.0), gap: 0.0, justify: .Center, pad: insets(0.0, 0.0, 0.0, 1.0) }) { mut v =>
-            label(mut v, "chat-title", fit_text(mut v, c.name, face(zazap_ui.FONT_CHAT_TITLE, ui.FACE_BOLD), room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_CHAT_TITLE, ui.FACE_BOLD)
+            user_label(mut v, d.glyphs, "chat-title", c.name, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_CHAT_TITLE, ui.FACE_BOLD), room)
             v.describe_heading()
             if !c.subtitle.is_empty() {
-                label(mut v, "chat-subtitle", fit_text(mut v, c.subtitle, face(zazap_ui.FONT_SUBTITLE, ui.FACE_REGULAR), room), t, zazap_ui.ColorRole.Text, zazap_ui.FONT_SUBTITLE, ui.FACE_REGULAR)
+                user_label(mut v, d.glyphs, "chat-subtitle", c.subtitle, user_look(t, zazap_ui.ColorRole.Text, zazap_ui.FONT_SUBTITLE, ui.FACE_REGULAR), room)
             }
         }
-        icon_button(mut v, t, "video", Icon.Video, "Chamada de vídeo com ${c.name}", 24.0, 23.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.StartCall(c.id, if c.is_group { wacall.CallKind.GroupVideo } else { wacall.CallKind.Video })))
-        icon_button(mut v, t, "chevron", Icon.ChevronDown, "Opções de chamada", 24.0, 16.0, zazap_ui.ColorRole.Text, s.overlay is zazap_ui.Overlay.CallMenu, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.CallMenu)))
+        icon_button(mut v, t, "video", Icon.Video, say_with(s, "Chamada de vídeo com {0}", [c.name.clone()]), 24.0, 23.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.StartCall(c.id, if c.is_group { wacall.CallKind.GroupVideo } else { wacall.CallKind.Video })))
+        icon_button(mut v, t, "chevron", Icon.ChevronDown, say(s, "Opções de chamada"), 24.0, 16.0, zazap_ui.ColorRole.Text, s.overlay is zazap_ui.Overlay.CallMenu, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.CallMenu)))
         v.describe(if s.overlay is zazap_ui.Overlay.CallMenu { ui.EXPANDED } else { 0u8 }, "")
         v.spacer("vline-gap-1", fx(10.5), fx(1.0))
         vline(mut v, t, "header-vline", fx(18.5))
         v.spacer("vline-gap-2", fx(10.0), fx(1.0))
-        icon_button(mut v, t, "head-search", Icon.Search, say(s, zazap_ui.Str.SearchChats), 26.0, 23.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.OpenSearch))
+        icon_button(mut v, t, "head-search", Icon.Search, say(s, "Buscar conversas"), 26.0, 23.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.OpenSearch))
         v.spacer("more-gap", fx(3.0), fx(1.0))
-        icon_button(mut v, t, "head-more", Icon.MoreVertical, "Opções da conversa", 30.0, 23.0, zazap_ui.ColorRole.Text, s.overlay is zazap_ui.Overlay.ChatMenu, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.ChatMenu)))
+        icon_button(mut v, t, "head-more", Icon.MoreVertical, say(s, "Opções da conversa"), 30.0, 23.0, zazap_ui.ColorRole.Text, s.overlay is zazap_ui.Overlay.ChatMenu, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.ChatMenu)))
         v.describe(if s.overlay is zazap_ui.Overlay.ChatMenu { ui.EXPANDED } else { 0u8 }, "")
     }
 }
@@ -77,7 +77,7 @@ priv fn draw_messages(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zaz
                 for i in vis.first..last { message_row(mut v, d, s, l, s.chats[ci].messages[i]) }
             }
         }
-        v.describe_label("Mensagens")
+        v.describe_label(say(s, "Mensagens"))
         date_pill(mut v, s, total <= view)
     }
     // The wheel moves the window over the history; only visible rows exist as nodes.
@@ -95,7 +95,7 @@ priv fn date_pill(mut v: ui.View<Msg>, s: zazap_ui.AppState, still: bool) {
         if lines { hairline(mut v, t, "date-line-l", zazap_ui.ColorRole.Divider) }
         let pill = v.style(edged(ui.Style { bg: .Some(col(zazap_ui.pill_fill(t))), radius: 9.0 }, if still { zazap_ui.pill_edge(t) } else { Option<u32>.Some(hue(t, zazap_ui.ColorRole.ControlBorder)) }))
         v.row("date-pill", ui.Box { w: .Hug, min_w: 41.0, h: fx(18.0), style: pill, align: .Center, justify: .Center, pad: insets(9.0, 0.0, 9.0, 0.0) }) { mut v =>
-            label(mut v, "date-text", say(s, zazap_ui.Str.Today), t, zazap_ui.ColorRole.Text, 9.0, ui.FACE_MEDIUM)
+            label(mut v, "date-text", say(s, "Hoje"), t, zazap_ui.ColorRole.Text, 9.0, ui.FACE_MEDIUM)
         }
         if lines { hairline(mut v, t, "date-line-r", zazap_ui.ColorRole.Divider) }
     }
@@ -151,9 +151,9 @@ priv fn message_row(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap
     let side = if m.from_me { ui.Justify.End } else { ui.Justify.Start }
     v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Start, justify: side, pad: insets(9.5, 0.0, 5.5, zazap_ui.MESSAGE_GAP) }) { mut v =>
         if m.from_me {
-            message_actions(mut v, t, m)
+            message_actions(mut v, s, m)
             if m.receipt is zazap_ui.Receipt.Failed {
-                icon_button(mut v, t, "retry", Icon.Retry, "Não enviada. Tentar novamente", 28.0, 20.0, zazap_ui.ColorRole.Danger, false, act(zazap_ui.AppEvent.RetryMessage(m.id)))
+                icon_button(mut v, t, "retry", Icon.Retry, say(s, "Não enviada. Tentar novamente"), 28.0, 20.0, zazap_ui.ColorRole.Danger, false, act(zazap_ui.AppEvent.RetryMessage(m.id)))
                 v.spacer("retry-gap", fx(4.0), fx(1.0))
             }
             v.stack("sent-body", ui.Box { w: .Hug, h: .Hug }) { mut v =>
@@ -162,13 +162,13 @@ priv fn message_row(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap
             }
             v.spacer("tail-gap", fx(TAIL_W), fx(1.0))
         } else {
-            if !m.author.is_empty() { avatar(mut v, "msg-avatar", zazap_ui.author_avatar(m.author), t, 34.5) }
+            if !m.author.is_empty() { portrait(mut v, d, "msg-avatar", zazap_ui.author_photo(s, m.author), zazap_ui.author_avatar(m.author), 34.5) }
             v.spacer("tail-gap", fx(TAIL_W), fx(1.0))
             v.stack("recv-body", ui.Box { w: .Hug, h: .Hug }) { mut v =>
                 bubble(mut v, d, s, l, m, look, hidden)
                 tail(mut v, look, false)
             }
-            message_actions(mut v, t, m)
+            message_actions(mut v, s, m)
         }
     }
     v.on_right_click(act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.MessageMenu(m.id))))
@@ -177,9 +177,11 @@ priv fn message_row(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap
 
 /// What a screen reader says on reaching a message.
 priv fn message_name(s: zazap_ui.AppState, m: zazap_ui.Message, hidden: bool) -> str {
-    let who = if m.from_me { "Você" } else if m.author.is_empty() { s.contacts[zazap_ui.contact_index(s, s.active_chat) ?? 0u64].name.clone() } else { m.author.clone() }
-    let state = if m.from_me && !(m.receipt is zazap_ui.Receipt.None) { ", ${zazap_ui.receipt_label(m.receipt)}" } else { "" }
-    "${who}, ${m.time}${state}${if zazap_ui.is_starred(s, s.active_chat, m.id) { ", favorita" } else { "" }}: ${if hidden { "mensagem oculta" } else { zazap_ui.message_summary(m) }}"
+    let who = if m.from_me { say(s, "Você") } else if m.author.is_empty() { s.contacts[zazap_ui.contact_index(s, s.active_chat) ?? 0u64].name.clone() } else { m.author.clone() }
+    let state = if m.from_me && !(m.receipt is zazap_ui.Receipt.None) { ", ${say(s, zazap_ui.receipt_label(m.receipt))}" } else { "" }
+    let star = if zazap_ui.is_starred(s, s.active_chat, m.id) { ", ${say(s, "favorita")}" } else { "" }
+    let body = if hidden { say(s, "mensagem oculta") } else { zazap_ui.message_summary(zazap_ui.locale_of(s), m) }
+    "${who}, ${zazap_ui.tr_when(zazap_ui.locale_of(s), m.time)}${state}${star}: ${body}"
 }
 
 /// Resting opacity of the message actions. The toolkit leaves a control at exactly zero out of the
@@ -187,14 +189,15 @@ priv fn message_name(s: zazap_ui.AppState, m: zazap_ui.Message, hidden: bool) ->
 const ACTIONS_AT_REST: f32 = 0.0001
 
 /// Opens the message menu. It appears on hover or keyboard focus, so the history stays clean.
-priv fn message_actions(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, m: zazap_ui.Message) {
+priv fn message_actions(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message) {
+    let t = s.theme
     let fill = col(hue(t, zazap_ui.ColorRole.Selected))
     let st = v.style(ui.Style { opacity: ACTIONS_AT_REST, hover_opacity: .Some(1.0), pressed_opacity: .Some(1.0), inherit_hover: true, group_opacity: true, radius: 7.0, bg: .Some(fill), pressed_bg: .Some(fill) })
     v.spacer("act-gap-1", fx(3.0), fx(1.0))
     v.col("actions", ui.Box { w: fx(24.0), h: fx(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
         icon(mut v, "icon", Icon.ChevronDown, 15.0, hue(t, zazap_ui.ColorRole.Text))
     }
-    as_button(mut v, "Ações da mensagem das ${m.time}", act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.MessageMenu(m.id))))
+    as_button(mut v, say_with(s, "Ações da mensagem das {0}", [zazap_ui.tr_when(zazap_ui.locale_of(s), m.time)]), act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.MessageMenu(m.id))))
     v.spacer("act-gap-2", fx(3.0), fx(1.0))
 }
 
@@ -208,15 +211,16 @@ priv fn receipt_icon(r: zazap_ui.Receipt) -> Icon {
     }
 }
 
-priv fn meta_width(mut v: ui.View<Msg>, m: zazap_ui.Message, starred: bool) -> f32 {
-    v.measure_text(m.time, face(zazap_ui.FONT_META, ui.FACE_REGULAR)) + if m.from_me && !(m.receipt is zazap_ui.Receipt.None) { 19.25 } else { 0.0 } + if starred { 14.0 } else { 0.0 }
+priv fn meta_width(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message, starred: bool) -> f32 {
+    v.measure_text(zazap_ui.tr_when(zazap_ui.locale_of(s), m.time), face(zazap_ui.FONT_META, ui.FACE_REGULAR)) + if m.from_me && !(m.receipt is zazap_ui.Receipt.None) { 19.25 } else { 0.0 } + if starred { 14.0 } else { 0.0 }
 }
 
 /// Time, star and delivery mark at the bubble's lower right.
-priv fn message_meta(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, m: zazap_ui.Message, look: Skin, starred: bool) {
+priv fn message_meta(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message, look: Skin, starred: bool) {
+    let t = s.theme
     v.row("meta", ui.Box { w: .Hug, h: fx(14.0), gap: 0.0, align: .Center }) { mut v =>
         if starred { icon(mut v, "starred", Icon.Star, 12.0, hue(t, look.fg)); v.spacer("star-gap", fx(2.0), fx(1.0)) }
-        label(mut v, "time", m.time, t, look.fg, zazap_ui.FONT_META, ui.FACE_REGULAR)
+        label(mut v, "time", zazap_ui.tr_when(zazap_ui.locale_of(s), m.time), t, look.fg, zazap_ui.FONT_META, ui.FACE_REGULAR)
         let mark = receipt_icon(m.receipt)
         if m.from_me && !(mark is Icon.None) {
             v.spacer("tick-gap", fx(1.25), fx(1.0))
@@ -229,7 +233,8 @@ priv fn message_meta(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, m: zazap_ui.Messa
     }
 }
 
-priv fn natural_text_w(mut v: ui.View<Msg>, text: str) -> f32 {
+priv fn natural_text_w(mut v: ui.View<Msg>, g: Glyphs, text: str) -> f32 {
+    if !zazap_ui.is_plain(text) { return rich_lines(mut v, g, face(zazap_ui.FONT_MESSAGE, ui.FACE_REGULAR), text, 1_000_000.0).w }
     let w = 0.0f32
     for line in text.lines() { w = std.num.max<f32>(w, v.measure_text(line, face(zazap_ui.FONT_MESSAGE, ui.FACE_REGULAR))) }
     w
@@ -244,9 +249,10 @@ priv fn bubble(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.F
     let limit = zazap_ui.bubble_max_w(l)
     let left = 9.0f32
     let right = if m.from_me { 4.5 } else { 6.0 }
-    let meta_w = meta_width(mut v, m, starred)
-    let words = natural_text_w(mut v, m.text)
-    let name_w = if m.author.is_empty() { 0.0 } else { v.measure_text(m.author, face(zazap_ui.FONT_MESSAGE, ui.FACE_BOLD)) }
+    let meta_w = meta_width(mut v, s, m, starred)
+    let words = natural_text_w(mut v, d.glyphs, m.text)
+    let name_font = face(zazap_ui.FONT_MESSAGE, ui.FACE_BOLD)
+    let name_w = if m.author.is_empty() { 0.0 } else if zazap_ui.is_plain(m.author) { v.measure_text(m.author, name_font) } else { rich_lines(mut v, d.glyphs, name_font, m.author, 1_000_000.0).w }
     let line_w = words + 15.0 + meta_w
     let content = std.num.max<f32>(line_w, name_w)
     let has_media = m.media is .Some(_)
@@ -258,7 +264,9 @@ priv fn bubble(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.F
     v.col("${if m.from_me { "sent" } else { "recv" }}-bubble-${m.id}", ui.Box { w: fx(w), h: .Hug, gap: 0.0, style: st, pad: insets(left, top, right, if m.code.is_empty() { 3.0 } else { 4.0 }) }) { mut v =>
         if !m.author.is_empty() {
             if hidden { redaction(mut v, mix(look.bg, hue(t, look.fg), 0.22), "author-hidden", 60.0, 8.0); v.spacer("author-gap", fx(0.0), fx(8.0)) } else {
-                v.text("author", m.author, v.style(ink(t, zazap_ui.ColorRole.Author, lined(zazap_ui.FONT_MESSAGE, ui.FACE_BOLD, zazap_ui.LINE_H))))
+                if zazap_ui.is_plain(m.author) {
+                    v.text("author", m.author, v.style(ink(t, zazap_ui.ColorRole.Author, lined(zazap_ui.FONT_MESSAGE, ui.FACE_BOLD, zazap_ui.LINE_H))))
+                } else { user_label(mut v, d.glyphs, "author", m.author, user_look(t, zazap_ui.ColorRole.Author, zazap_ui.FONT_MESSAGE, ui.FACE_BOLD), w - left - right) }
                 v.spacer("author-gap", fx(0.0), fx(2.0))
             }
         }
@@ -268,28 +276,35 @@ priv fn bubble(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.F
             v.spacer("media-gap", fx(0.0), fx(4.0))
         }
         if !m.code.is_empty() {
-            if !m.text.is_empty() { message_text(mut v, t, m.text, look, hidden, inner - meta_w - 8.0) }
+            if !m.text.is_empty() { message_text(mut v, d.glyphs, t, m.text, look, hidden, inner - meta_w - 8.0) }
             v.spacer("code-gap", fx(0.0), fx(5.5))
             if hidden { redaction(mut v, mix(look.bg, hue(t, look.fg), 0.22), "code-hidden", inner, 60.0) } else { code_block(mut v, s, m, inner) }
             v.row("code-foot", ui.Box { w: .Fill, h: fx(20.0), align: .Center, justify: .SpaceBetween, pad: insets(0.0, 4.5, 0.0, 0.0) }) { mut v =>
-                reaction(mut v, t, m, look)
-                message_meta(mut v, t, m, look, starred)
+                reaction(mut v, d.glyphs, s, m, look)
+                message_meta(mut v, s, m, look, starred)
             }
             return
         }
         v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .End, justify: .SpaceBetween }) { mut v =>
-            if m.text.is_empty() { reaction(mut v, t, m, look) } else {
-                v.col("words", ui.Box { w: .Fill, h: .Hug, pad: insets(0.0, 0.0, 0.0, 5.0) }) { mut v => message_text(mut v, t, m.text, look, hidden, inner - meta_w - 8.0) }
+            if m.text.is_empty() { reaction(mut v, d.glyphs, s, m, look) } else {
+                v.col("words", ui.Box { w: .Fill, h: .Hug, pad: insets(0.0, 0.0, 0.0, 5.0) }) { mut v => message_text(mut v, d.glyphs, t, m.text, look, hidden, inner - meta_w - 8.0) }
             }
-            message_meta(mut v, t, m, look, starred)
+            message_meta(mut v, s, m, look, starred)
         }
-        if !m.text.is_empty() && m.reaction_count > 0u64 { reaction(mut v, t, m, look) }
+        if !m.text.is_empty() && m.reaction_count > 0u64 { reaction(mut v, d.glyphs, s, m, look) }
     }
 }
 
-priv fn message_text(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, text: str, look: Skin, hidden: bool, room: f32) {
+priv fn message_text(mut v: ui.View<Msg>, g: Glyphs, t: zazap_ui.ThemeId, text: str, look: Skin, hidden: bool, room: f32) {
     if hidden {
         v.col("text-hidden", ui.Box { w: .Fill, h: fx(zazap_ui.LINE_H), justify: .Center }) { mut v => redaction(mut v, mix(look.bg, hue(t, look.fg), 0.22), "bar", std.num.min<f32>(140.0, std.num.max<f32>(room, 24.0)), 8.0) }
+        return
+    }
+    if !zazap_ui.is_plain(text) {
+        let font = face(zazap_ui.FONT_MESSAGE, ui.FACE_REGULAR)
+        let width = std.num.max<f32>(room, 24.0)
+        let laid = rich_lines(mut v, g, font, text, width)
+        draw_rich(mut v, g, "body-text", text, laid, RichLook { ink: hue(t, look.fg), font, pitch: zazap_ui.LINE_H }, width)
         return
     }
     let rtl = zazap_ui.is_rtl_text(text)
@@ -300,7 +315,8 @@ priv fn message_text(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, text: str, look: 
     v.text("body-text", text, v.style(st))
 }
 
-priv fn reaction(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, m: zazap_ui.Message, look: Skin) {
+priv fn reaction(mut v: ui.View<Msg>, g: Glyphs, s: zazap_ui.AppState, m: zazap_ui.Message, look: Skin) {
+    let t = s.theme
     if m.reaction_count == 0u64 { v.spacer("no-reaction", fx(0.0), fx(1.0)); return }
     let st = v.style(ui.Style { bg: .Some(col(look.bg)), radius: 7.75, border_w: 0.75, border: .Some(col(hue(t, zazap_ui.ColorRole.Divider))) })
     v.row("reaction", ui.Box { w: .Hug, min_w: 31.0, h: fx(15.5), style: st, align: .Center, justify: .Center, gap: 2.5, pad: insets(5.0, 0.0, 6.0, 0.0) }) { mut v =>
@@ -311,10 +327,10 @@ priv fn reaction(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, m: zazap_ui.Message, 
                 _ => Icon.ThumbUpEmoji,
             }
             icon(mut v, "thumb", kind, if kind is Icon.ThumbUp { 16.0 } else { 13.0 }, hue(t, zazap_ui.ColorRole.Text))
-        } else { label(mut v, "emoji", m.reaction_emoji, t, look.fg, 9.0, ui.FACE_REGULAR) }
+        } else { user_label(mut v, g, "emoji", m.reaction_emoji, user_look(t, look.fg, REACTION_SIZE, ui.FACE_REGULAR), 40.0) }
         label(mut v, "count", "${m.reaction_count}", t, look.fg, 8.5, ui.FACE_REGULAR)
     }
-    v.describe_label("${m.reaction_count} reação ${if m.reaction_emoji.is_empty() { "👍" } else { m.reaction_emoji.clone() }}")
+    v.describe_label("${zazap_ui.tr_count(zazap_ui.locale_of(s), m.reaction_count, "{0} reação", "{0} reações")} ${if m.reaction_emoji.is_empty() { "👍" } else { m.reaction_emoji.clone() }}")
 }
 
 /// Columns of code that fit in `width` points.
@@ -331,12 +347,12 @@ priv fn code_block(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Messag
             if m.language == zazap_ui.CODE_LANGUAGE {
                 icon_mark(mut v, "lang-badge", Icon.TsBadge, 19.0, col(hue(t, zazap_ui.ColorRole.CodeBadge)), col(hue(t, zazap_ui.ColorRole.OnCodeBadge)))
             } else { icon(mut v, "lang-badge", Icon.Code, 17.0, hue(t, zazap_ui.ColorRole.Text)) }
-            label(mut v, "lang", m.language, t, zazap_ui.ColorRole.Text, 9.0, ui.FACE_REGULAR)
+            label(mut v, "lang", if m.language == "Código" { say(s, m.language) } else { m.language.clone() }, t, zazap_ui.ColorRole.Text, 9.0, ui.FACE_REGULAR)
             v.spacer("code-head-space", .Fill, fx(1.0))
             let mine = s.copied_msg == m.id
             let done = mine && s.copy_state is zazap_ui.CopyState.Copied
             let failed = mine && s.copy_state is zazap_ui.CopyState.Failed
-            let text = say(s, if done { zazap_ui.Str.Copied } else if failed { zazap_ui.Str.CopyFailed } else { zazap_ui.Str.Copy })
+            let text = say(s, if done { "Copiado" } else if failed { "Falha ao copiar" } else { "Copiar" })
             let fill = col(hue(t, zazap_ui.ColorRole.Selected))
             v.row("copy", ui.Box { w: .Hug, h: fx(MIN_TARGET), min_w: MIN_TARGET, align: .Center, gap: 3.5, pad: insets(5.0, 0.0, 5.0, 0.0), style: v.style(ui.Style { radius: 5.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) }) }) { mut v =>
                 let role = if failed { zazap_ui.ColorRole.Danger } else { zazap_ui.ColorRole.Text }
@@ -344,7 +360,7 @@ priv fn code_block(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Messag
                 label(mut v, "copy-label", text, t, role, 9.0, ui.FACE_REGULAR)
                 if mine { v.describe_live_polite() }
             }
-            as_button(mut v, if done || failed { text } else { "Copiar bloco de código" }, act(zazap_ui.AppEvent.CopyCode(m.id)))
+            as_button(mut v, if done || failed { text } else { say(s, "Copiar bloco de código") }, act(zazap_ui.AppEvent.CopyCode(m.id)))
         }
         hairline(mut v, t, "code-divider", zazap_ui.ColorRole.Divider)
         let spans = zazap_ui.highlight(m.language, m.code)
@@ -425,25 +441,27 @@ priv fn action_icon(a: zazap_ui.Attachment) -> Icon {
 
 /// The transfer control, or nothing when no action applies. A file attached here has no network
 /// to go to in the demonstration, so it only waits.
-priv fn transfer_button(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, m: zazap_ui.Message, a: zazap_ui.Attachment, look: Skin, solid: bool) {
-    if a.source is zazap_ui.MediaSource.File(_) { return }
+priv fn transfer_button(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message, a: zazap_ui.Attachment, look: Skin, solid: bool) {
+    let t = s.theme
+    if a.source is zazap_ui.MediaSource.File(_) || a.source is zazap_ui.MediaSource.Recorded(_) { return }
     let ev = zazap_ui.transfer_action(a.phase) ?? return
     let fill = mix(look.bg, hue(t, look.fg), 0.2)
     let st = v.style(ui.Style { bg: .Some(if solid { col(look.bg) } else { mix(look.bg, hue(t, look.fg), 0.1) }), radius: 14.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) })
     v.col("transfer", ui.Box { w: fx(28.0), h: fx(28.0), align: .Center, justify: .Center, style: st }) { mut v =>
         icon(mut v, "icon", action_icon(a), 18.0, hue(t, look.fg))
     }
-    as_button(mut v, "${zazap_ui.transfer_action_label(a)}: ${if a.name.is_empty() { zazap_ui.kind_name(a.kind) } else { a.name.clone() }}", act(zazap_ui.AppEvent.Transfer(m.id, ev)))
+    as_button(mut v, "${say(s, zazap_ui.transfer_action_label(a))}: ${if a.name.is_empty() { say(s, zazap_ui.kind_name(a.kind)) } else { a.name.clone() }}", act(zazap_ui.AppEvent.Transfer(m.id, ev)))
 }
 
-priv fn progress(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, a: zazap_ui.Attachment, width: f32, look: Skin) {
+priv fn progress(mut v: ui.View<Msg>, s: zazap_ui.AppState, a: zazap_ui.Attachment, width: f32, look: Skin) {
+    let t = s.theme
     if !(a.phase is wamedia.TransferPhase.Running || a.phase is wamedia.TransferPhase.Paused) { return }
     let pct = zazap_ui.percent_done(a)
     v.row("progress", ui.Box { w: fx(width), h: fx(2.5), style: v.style(ui.Style { bg: .Some(mix(look.bg, hue(t, look.fg), 0.25)), radius: 1.25, clip_children: true }) }) { mut v =>
         v.rect("bar", ui.Box { w: fx(width * pct.to_f32() / 100.0), h: fx(2.5), style: v.style(ui.Style { bg: .Some(col(hue(t, look.fg))), radius: 1.25 }) })
     }
     v.describe_range(pct.to_f32(), 0.0, 100.0)
-    v.describe_label(zazap_ui.transfer_status(a))
+    v.describe_label(zazap_ui.transfer_status(zazap_ui.locale_of(s), a))
 }
 
 fn document_icon(a: zazap_ui.Attachment) -> Icon {
@@ -462,7 +480,7 @@ priv fn file_card(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message
     let hover = mix(look.bg, hue(t, look.fg), 0.14)
     let opens = zazap_ui.can_preview(a)
     let st = v.style(ui.Style { bg: .Some(base), radius: 6.0, hover_bg: if opens { .Some(hover) } else { .None }, pressed_bg: if opens { .Some(hover) } else { .None } })
-    let status = zazap_ui.transfer_status(a)
+    let status = zazap_ui.transfer_status(zazap_ui.locale_of(s), a)
     let has_action = !(zazap_ui.transfer_action(a.phase) is .None) && !(a.source is zazap_ui.MediaSource.File(_))
     v.stack("file", ui.Box { w: fx(width), h: fx(zazap_ui.FILE_CARD_H), align: .Start, justify: .End, style: st }) { mut v =>
         v.row("file-row", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v =>
@@ -471,21 +489,21 @@ priv fn file_card(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message
             v.col("file-words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
                 label(mut v, "file-name", fit_name(mut v, a.name, face(10.0, ui.FACE_MEDIUM), room), t, look.fg, 10.0, ui.FACE_MEDIUM)
                 let bad = a.phase is wamedia.TransferPhase.Failed
-                let facts = if status.is_empty() { zazap_ui.attachment_facts(a) } else { "${status} · ${zazap_ui.size_label(a.bytes)}" }
+                let facts = if status.is_empty() { zazap_ui.attachment_facts(zazap_ui.locale_of(s), a) } else { "${status} · ${zazap_ui.size_label(zazap_ui.locale_of(s), a.bytes)}" }
                 v.row("file-facts", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
                     if bad { icon(mut v, "bad", Icon.Alert, 12.0, hue(t, look.fg)) }
                     label(mut v, "facts", fit_text(mut v, facts, face(8.5, ui.FACE_REGULAR), room), t, look.dim, 8.5, ui.FACE_REGULAR)
                 }
             }
-            transfer_button(mut v, t, m, a, look, false)
+            transfer_button(mut v, s, m, a, look, false)
         }
-        v.col("file-progress", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => progress(mut v, t, a, width, look) }
+        v.col("file-progress", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => progress(mut v, s, a, width, look) }
     }
     if opens {
         v.on_click(act(zazap_ui.AppEvent.OpenPreview(m.id)))
-        v.describe_click_label("Abrir prévia")
+        v.describe_click_label(say(s, "Abrir prévia"))
     }
-    v.describe_label("Documento ${a.name}, ${zazap_ui.attachment_facts(a)}${if status.is_empty() { "" } else { ", ${status}" }}")
+    v.describe_label("${say_with(s, "Documento {0}", [a.name.clone()])}, ${zazap_ui.attachment_facts(zazap_ui.locale_of(s), a)}${if status.is_empty() { "" } else { ", ${status}" }}")
 }
 
 /// Shortens a file name in the middle, so its extension stays visible.
@@ -499,26 +517,63 @@ fn fit_name(mut v: ui.View<Msg>, name: str, font: ui.Font, width: f32) -> str {
     "${fit_text(mut v, stem, font, room)}${tail_text}"
 }
 
+/// Five seconds, or one in a short message.
+priv fn voice_step(length: u64) -> u64 { if length > 30_000u64 { 5_000u64 } else { 1_000u64 } }
+
 priv fn audio_card(mut v: ui.View<Msg>, s: zazap_ui.AppState, m: zazap_ui.Message, a: zazap_ui.Attachment, width: f32, look: Skin) {
     let t = s.theme
-    let status = zazap_ui.transfer_status(a)
+    let status = zazap_ui.transfer_status(zazap_ui.locale_of(s), a)
+    let plays = zazap_ui.plays_here(a) && (a.phase is wamedia.TransferPhase.Completed || a.upload)
+    let mine = zazap_ui.in_player(s, m.id)
+    let sounding = mine && zazap_ui.is_sounding(s.player.phase)
+    let started = mine && (sounding || s.player.at > 0u64)
+    let length = if mine { s.player.length } else { a.seconds * 1_000u64 }
+    let at = if mine { s.player.at } else { 0u64 }
+    let why = if mine && !s.player.error.is_empty() { say(s, s.player.error) } else if a.phase is wamedia.TransferPhase.Completed && !plays { zazap_ui.attachment_facts(zazap_ui.locale_of(s), a) } else { "" }
     v.row("audio", ui.Box { w: fx(width), h: fx(zazap_ui.AUDIO_CARD_H), gap: 8.0, align: .Center }) { mut v =>
-        v.col("audio-mark", ui.Box { w: fx(28.0), h: fx(28.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(mix(look.bg, hue(t, look.fg), 0.1)), radius: 14.0 }) }) { mut v => icon(mut v, "icon", Icon.Audio, 18.0, hue(t, look.fg)) }
-        let room = width - 36.0 - 34.0 - if status.is_empty() { 0.0 } else { 36.0 }
-        v.canvas_static("wave", ui.Size { w: room, h: 22.0 }, |mut ctx| {
-            // A fixed pattern: the file's real levels are unknown until audio decoding exists.
-            let n = std.num.min<u64>((room / 3.5).to_u64(), 120u64)
-            for i in 0..n {
-                let h = 3.0 + ((i * 37u64 + a.bytes) % 13u64).to_f32() * 1.2
-                let x = 1.5 + i.to_f32() * 3.5
-                ctx.line(pt(x, 11.0 - h * 0.5), pt(x, 11.0 + h * 0.5), ui.canvas.StrokeStyle { width: 1.4, ink: mix(look.bg, hue(t, look.fg), 0.6), caps: ui.CAP_ROUND })
+        let fill = mix(look.bg, hue(t, look.fg), 0.2)
+        let round = v.style(ui.Style { bg: .Some(mix(look.bg, hue(t, look.fg), 0.1)), radius: 14.0, hover_bg: if plays { .Some(fill) } else { .None }, pressed_bg: if plays { .Some(fill) } else { .None } })
+        v.col("voice-play", ui.Box { w: fx(28.0), h: fx(28.0), align: .Center, justify: .Center, style: round }) { mut v =>
+            icon(mut v, "icon", if !plays { Icon.Audio } else if sounding { Icon.Pause } else { Icon.Play }, if plays { 16.0 } else { 18.0 }, hue(t, look.fg))
+        }
+        if plays { as_button(mut v, say(s, if sounding { "Pausar áudio" } else { "Ouvir áudio" }), act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Toggle(m.id)))) }
+        let room = width - 36.0 - 34.0 - if zazap_ui.transfer_action(a.phase) is .None || a.source is zazap_ui.MediaSource.File(_) { 0.0 } else { 36.0 } - if started { 34.0 } else { 0.0 }
+        if !why.is_empty() {
+            v.row("why", ui.Box { w: fx(room), h: .Hug }) { mut v => label(mut v, "text", fit_text(mut v, why, face(8.5, ui.FACE_REGULAR), room), t, look.dim, 8.5, ui.FACE_REGULAR) }
+        } else {
+            let heard = if length == 0u64 { 0.0f32 } else { at.to_f32() / length.to_f32() }
+            v.col("voice-place", ui.Box { w: fx(room), h: fx(28.0), align: .Start, justify: .Center }) { mut v =>
+                wave_bars(mut v, "wave", a.wave, ui.Size { w: room, h: 22.0 }, heard, look.bg, hue(t, look.fg))
+                v.decorative()
             }
-        })
-        v.decorative()
-        label(mut v, "length", zazap_ui.duration_label(a.seconds), t, look.dim, 8.5, ui.FACE_REGULAR)
-        transfer_button(mut v, t, m, a, look, false)
+            if plays && length > 0u64 {
+                let id = m.id
+                v.on_click(act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Toggle(id))))
+                v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                    let to = (ev.ratio_x() * length.to_f32()).to_u64()
+                    match ev.kind {
+                        ui.DragKind.Start | ui.DragKind.Move => .Some(act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Drag(id, to)))),
+                        ui.DragKind.End => .Some(act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Seek(id, to)))),
+                        ui.DragKind.Cancel => .Some(act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Seek(id, at)))),
+                    }
+                })
+                let step = voice_step(length)
+                v.on_key(ui.KeyIn.Left, ui.Mods {}, act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Seek(id, if at > step { at - step } else { 0u64 }))))
+                v.on_key(ui.KeyIn.Right, ui.Mods {}, act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Seek(id, at + step))))
+                v.describe_range(at.to_f32() / 1000.0, 0.0, length.to_f32() / 1000.0, false, true)
+                v.describe_label(say_with(s, "Posição: {0} de {1}", [zazap_ui.duration_label(at / 1_000u64), zazap_ui.duration_label(length / 1_000u64)]))
+            }
+        }
+        if started {
+            let chip = v.style(ui.Style { bg: .Some(mix(look.bg, hue(t, look.fg), 0.1)), radius: 8.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) })
+            v.row("voice-speed", ui.Box { w: fx(26.0), h: fx(16.0), align: .Center, justify: .Center, style: chip }) { mut v => label(mut v, "text", zazap_ui.speed_label(s.player.speed), t, look.fg, 8.0, ui.FACE_MEDIUM) }
+            as_button(mut v, say_with(s, "Velocidade {0}", [zazap_ui.speed_label(s.player.speed)]), act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Speed)))
+        }
+        label(mut v, "length", zazap_ui.duration_label(if started { at / 1_000u64 } else { a.seconds }), t, look.dim, 8.5, ui.FACE_REGULAR)
+        transfer_button(mut v, s, m, a, look, false)
     }
-    v.describe_label("Áudio de ${zazap_ui.duration_label(a.seconds)}${if status.is_empty() { "" } else { ", ${status}" }}")
+    if zazap_ui.can_preview(a) { v.on_click(act(zazap_ui.AppEvent.OpenPreview(m.id))) }
+    v.describe_label("${say_with(s, "Áudio de {0}", [zazap_ui.duration_label(a.seconds)])}${if status.is_empty() { "" } else { ", ${status}" }}")
 }
 
 priv fn picture_card(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, m: zazap_ui.Message, a: zazap_ui.Attachment, width: f32, look: Skin) {
@@ -527,7 +582,7 @@ priv fn picture_card(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, m: zaza
     let opens = zazap_ui.can_preview(a)
     let base = mix(look.bg, hue(t, look.fg), 0.07)
     let st = v.style(ui.Style { bg: .Some(base), radius: 6.0, clip_children: true })
-    let status = zazap_ui.transfer_status(a)
+    let status = zazap_ui.transfer_status(zazap_ui.locale_of(s), a)
     v.stack("picture", ui.Box { w: fx(width), h: fx(h), style: st }) { mut v =>
         let thumb = thumb_of(d, s.active_chat, m.id)
         match thumb {
@@ -537,25 +592,25 @@ priv fn picture_card(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, m: zaza
                 if zazap_ui.can_preview(a) { v.col("blank", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, "icon", if a.kind is wamedia.MediaKind.Video { Icon.Video } else { Icon.Image }, 34.0, hue(t, look.dim)) } }
             }
         }
-        v.col("picture-control", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => transfer_button(mut v, t, m, a, look, true) }
+        v.col("picture-control", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => transfer_button(mut v, s, m, a, look, true) }
         v.col("picture-foot", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, pad: insets(6.0, 0.0, 6.0, 6.0) }) { mut v =>
             if !status.is_empty() || a.kind is wamedia.MediaKind.Video {
-                let text = if status.is_empty() { zazap_ui.attachment_facts(a) } else { "${status} · ${zazap_ui.size_label(a.bytes)}" }
+                let text = if status.is_empty() { zazap_ui.attachment_facts(zazap_ui.locale_of(s), a) } else { "${status} · ${zazap_ui.size_label(zazap_ui.locale_of(s), a.bytes)}" }
                 v.row("facts-chip", ui.Box { w: .Hug, h: fx(16.0), align: .Center, pad: insets(6.0, 0.0, 6.0, 0.0), style: v.style(ui.Style { bg: .Some(col(look.bg)), radius: 8.0 }) }) { mut v =>
                     label(mut v, "facts", text, t, look.fg, 8.0, ui.FACE_REGULAR)
                 }
             }
-            if a.phase is wamedia.TransferPhase.Running { v.spacer("bar-gap", fx(0.0), fx(4.0)); progress(mut v, t, a, width - 12.0, look) }
+            if a.phase is wamedia.TransferPhase.Running { v.spacer("bar-gap", fx(0.0), fx(4.0)); progress(mut v, s, a, width - 12.0, look) }
         }
     }
     if opens {
         v.on_click(act(zazap_ui.AppEvent.OpenPreview(m.id)))
-        v.describe_click_label("Abrir imagem")
+        v.describe_click_label(say(s, "Abrir imagem"))
     }
-    v.describe_label("${zazap_ui.kind_name(a.kind)}, ${zazap_ui.attachment_facts(a)}${if status.is_empty() { "" } else { ", ${status}" }}")
+    v.describe_label("${say(s, zazap_ui.kind_name(a.kind))}, ${zazap_ui.attachment_facts(zazap_ui.locale_of(s), a)}${if status.is_empty() { "" } else { ", ${status}" }}")
 }
 
-priv fn draw_composer(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+priv fn draw_composer(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
     let t = s.theme
     let extra = zazap_ui.composer_extra(s)
     let focused = s.focus is zazap_ui.FocusArea.Composer
@@ -567,24 +622,25 @@ priv fn draw_composer(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fra
     let h = l.composer_h + extra
     v.col("composer-wrap", ui.Box { w: .Fill, h: fx(h + 3.0 + l.composer_inset_bottom), justify: .End, pad: insets(l.composer_inset_x - 0.5, 0.0, l.composer_inset_x - 0.5, l.composer_inset_bottom) }) { mut v =>
         v.row("composer", ui.Box { w: .Fill, h: fx(h), style: st, align: .End, gap: 0.0, pad: insets(7.0, 0.0, 7.0, 0.0) }) { mut v =>
-            composer_button(mut v, s, "plus", Icon.Plus, 21.0, say(s, zazap_ui.Str.Attach), s.overlay is zazap_ui.Overlay.Attach, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Attach)))
-            composer_button(mut v, s, "smile", Icon.Smile, 22.0, say(s, zazap_ui.Str.Emoji), s.overlay is zazap_ui.Overlay.Emoji, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Emoji)))
+            if zazap_ui.has_tape(s, s.active_chat) { record_bar(mut v, s, l.chat_w - 2.0 * l.composer_inset_x - 14.0); return }
+            composer_button(mut v, s, "plus", Icon.Plus, 21.0, say(s, "Anexar"), s.overlay is zazap_ui.Overlay.Attach, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Attach)))
+            composer_button(mut v, s, "smile", Icon.Smile, 22.0, say(s, "Emojis"), s.overlay is zazap_ui.Overlay.Emoji, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.Emoji)))
             composer_line(mut v, t, "comp-vline-1", 5.0, 1.0, l.composer_h)
-            composer_input(mut v, s, l, extra)
-            composer_button(mut v, s, "code-btn", Icon.Code, 24.0, say(s, zazap_ui.Str.CodeBlock), false, act(zazap_ui.AppEvent.InsertCodeBlock))
+            composer_input(mut v, d, s, l, extra)
+            composer_button(mut v, s, "code-btn", Icon.Code, 24.0, say(s, "Inserir bloco de código"), false, act(zazap_ui.AppEvent.InsertCodeBlock))
             composer_line(mut v, t, "comp-vline-2", 10.5, 8.0, l.composer_h)
             if zazap_ui.current_draft(s).is_empty() {
-                v.col("mic", ui.Box { w: fx(27.0), h: fx(l.composer_h), align: .Center, justify: .Center, pad: insets(0.0, 2.0, 0.0, 0.0) }) { mut v => icon(mut v, "icon", Icon.Mic, 24.0, hue(t, zazap_ui.ColorRole.Text)) }
-                v.describe_label("${say(s, zazap_ui.Str.VoiceMessage)}: indisponível nesta versão")
-                v.describe(ui.DISABLED, "")
+                // A recording waiting in another conversation is finished there first.
+                let waiting = !(s.tape.phase is waaudio.RecordPhase.Idle)
+                composer_button(mut v, s, "mic", Icon.Mic, 24.0, say(s, if waiting { "Voltar à gravação" } else { "Gravar mensagem de voz" }), waiting, act(if waiting { zazap_ui.AppEvent.SelectChat(s.tape.chat) } else { zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Record) }))
             } else {
-                composer_button(mut v, s, "send", Icon.Send, 22.0, say(s, zazap_ui.Str.SendMessage), false, act(zazap_ui.AppEvent.SendDraft))
+                composer_button(mut v, s, "send", Icon.Send, 22.0, say(s, "Enviar"), false, act(zazap_ui.AppEvent.SendDraft))
             }
         }
     }
 }
 
-priv fn composer_button(mut v: ui.View<Msg>, s: zazap_ui.AppState, key: str, kind: Icon, size: f32, name: str, on: bool, move msg: Msg) {
+fn composer_button(mut v: ui.View<Msg>, s: zazap_ui.AppState, key: str, kind: Icon, size: f32, name: str, on: bool, move msg: Msg) {
     let fill = col(hue(s.theme, zazap_ui.ColorRole.Selected))
     let st = v.style(ui.Style { bg: if on { .Some(fill) } else { .None }, radius: 7.0, hover_bg: .Some(fill), pressed_bg: .Some(fill), inherit_hover: true })
     v.col(key, ui.Box { w: fx(27.0), h: fx(zazap_ui.COMPOSER_H), align: .Center, justify: .Center, pad: insets(0.0, 2.0, 0.0, 0.0) }) { mut v =>
@@ -600,7 +656,7 @@ priv fn composer_line(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, before
 
 /// Finished lines stay visible above; the field edits the last one, because the toolkit's
 /// native Linux field holds a single line.
-priv fn composer_input(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, extra: f32) {
+priv fn composer_input(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout, extra: f32) {
     let t = s.theme
     let (head, line) = zazap_ui.draft_parts(zazap_ui.current_draft(s))
     v.col("composer-input", ui.Box { w: .Fill, h: fx(l.composer_h + extra), gap: 0.0, justify: .End, pad: insets(0.0, 0.0, 0.0, 6.0) }) { mut v =>
@@ -610,12 +666,14 @@ priv fn composer_input(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.Fr
                 let lines = head.lines()
                 let from = if lines.len() > zazap_ui.MAX_COMPOSER_LINES { lines.len() - zazap_ui.MAX_COMPOSER_LINES } else { 0u64 }
                 for i in from..lines.len() {
-                    v.row("line-${i}", ui.Box { w: .Fill, h: fx(13.0), align: .Center }) { mut v => label(mut v, "text", if lines[i].is_empty() { " " } else { lines[i] }, t, zazap_ui.ColorRole.Text, 10.0, ui.FACE_REGULAR) }
+                    v.row("line-${i}", ui.Box { w: .Fill, h: fx(13.0), align: .Center }) { mut v =>
+                        user_label(mut v, d.glyphs, "text", if lines[i].is_empty() { " " } else { lines[i] }, user_look(t, zazap_ui.ColorRole.Text, COMPOSER_SIZE, ui.FACE_REGULAR), l.chat_w)
+                    }
                 }
             }
         }
-        let hint = if head.is_empty() { say(s, zazap_ui.Str.TypeMessage) } else { " " }
-        plain_field(mut v, t, "composer-field", FieldWords { name: say(s, zazap_ui.Str.TypeMessage), hint }, line, 24.0, 10.0, { move text => act(zazap_ui.AppEvent.ComposerLine(move text)) })
+        let hint = if head.is_empty() { say(s, "Digite uma mensagem") } else { " " }
+        plain_field(mut v, t, "composer-field", FieldWords { name: say(s, "Digite uma mensagem"), hint, slot: typed_slot(d.glyphs, line) }, line, 24.0, 10.0, { move text => act(zazap_ui.AppEvent.ComposerLine(move text)) })
         v.on_key(ui.KeyIn.Enter, ui.Mods {}, act(zazap_ui.AppEvent.SendDraft))
         v.on_key(ui.KeyIn.Enter, ui.Mods { shift: true }, act(zazap_ui.AppEvent.InsertNewline))
         if line.is_empty() && !head.is_empty() { v.on_key(ui.KeyIn.Backspace, ui.Mods {}, act(zazap_ui.AppEvent.ComposerJoin)) }

@@ -33,6 +33,48 @@ priv fn link_steps(name: str) -> Option<Vec<zazap_ui.LinkEvent>> {
     }
 }
 
+/// The screen lock in each of its situations. The passcode here is only for captures.
+priv fn lock_steps(name: str) -> Option<Vec<zazap_ui.AppEvent>> {
+    let typed = zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Typed("1234"))
+    let submit = zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Submit)
+    let form = zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Form(zazap_ui.LockForm.Create))
+    let wrong = zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Done(false))
+    let set: Vec<zazap_ui.AppEvent> = [form.clone(), typed.clone(), zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Again("1234")), submit.clone(), zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Done(true))]
+    match name {
+        "create" => .Some([form, typed]),
+        "set" => .Some(move set),
+        "on" => { set.push(zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Now)); .Some(move set) }
+        "wrong" => .Some([typed, submit, wrong]),
+        "forgot" => .Some([zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Forgot)]),
+        "wait" => {
+            let out: Vec<zazap_ui.AppEvent> = []
+            for _i in 0..5u64 { out.push(typed.clone()); out.push(submit.clone()); out.push(wrong.clone()) }
+            .Some(move out)
+        }
+        _ => .None,
+    }
+}
+
+priv fn voice_events(list: [zazap_ui.VoiceEvent]) -> Vec<zazap_ui.AppEvent> {
+    let out: Vec<zazap_ui.AppEvent> = []
+    for v in list { out.push(zazap_ui.AppEvent.Voice(v.clone())) }
+    out
+}
+
+/// A recording of `ms`, still running, paused or broken, with made-up levels.
+priv fn tape_steps(ms: u64, then: str) -> Vec<zazap_ui.AppEvent> {
+    let bars: Vec<u8> = []
+    for i in 0..ms / 100u64 { bars.push((18u64 + (i * 37u64 + i * i * 11u64) % 70u64).to_u8()) }
+    let steps: Vec<zazap_ui.VoiceEvent> = [zazap_ui.VoiceEvent.Record, zazap_ui.VoiceEvent.Listening, zazap_ui.VoiceEvent.Taped(ms, move bars)]
+    match then {
+        "pause" => steps.push(zazap_ui.VoiceEvent.PauseRecord),
+        "broken" => steps.push(zazap_ui.VoiceEvent.RecordFailed("O microfone parou; a gravação está guardada")),
+        "none" => steps = [zazap_ui.VoiceEvent.Record, zazap_ui.VoiceEvent.RecordFailed("Nenhum microfone disponível")],
+        _ => {}
+    }
+    voice_events(steps)
+}
+
 /// Events for one step, or `.None` when it is unknown.
 fn step_events(app: zazap_ui.AppState, step: str) -> Option<Vec<zazap_ui.AppEvent>> {
     let parts = std.text.split(step, ":")
@@ -68,11 +110,21 @@ fn step_events(app: zazap_ui.AppState, step: str) -> Option<Vec<zazap_ui.AppEven
         "answer" => .Some([zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Connected), zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Activated)]),
         "hangup" => .Some([zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.End)]),
         "product" => .Some([zazap_ui.AppEvent.AddProduct(number(arg))]),
+        "receive" => .Some([zazap_ui.AppEvent.Receive(number(arg), "", more)]),
+        // A desktop with everything, so a capture does not depend on the machine it is taken on.
+        "desktop" => .Some([zazap_ui.AppEvent.Desktop(zazap_ui.DesktopFacts { notices: true, dialogs: true, tray: true })]),
+        "lock" => lock_steps(arg),
+        "hear" => .Some(voice_events([zazap_ui.VoiceEvent.Toggle(number(arg)), zazap_ui.VoiceEvent.Started(24_000u64), zazap_ui.VoiceEvent.Heard(number(more))])),
+        "no-sound" => .Some(voice_events([zazap_ui.VoiceEvent.Toggle(number(arg)), zazap_ui.VoiceEvent.PlayFailed("Nenhuma saída de som disponível")])),
+        "tape" => .Some(tape_steps(number(arg), more)),
         "link" => match link_steps(arg) {
             .Some(steps) => {
-                let out: Vec<zazap_ui.AppEvent> = [zazap_ui.AppEvent.LinkPhone("5511987654321")]
-                if arg == "phone" { out = [] }
-                for x in steps { out.push(zazap_ui.AppEvent.Link(x)) }
+                let out: Vec<zazap_ui.AppEvent> = []
+                for x in steps {
+                    // Unlinking clears the number, so it is typed after that.
+                    if x is zazap_ui.LinkEvent.SubmitPhone { out.push(zazap_ui.AppEvent.LinkPhone("5511987654321")) }
+                    out.push(zazap_ui.AppEvent.Link(x))
+                }
                 .Some(move out)
             }
             .None => .None,
@@ -86,6 +138,10 @@ fn run_script(mut d: Demo, script: str) -> Option<str> {
     for raw in std.text.split(script, ",") {
         if raw.is_empty() { continue }
         if raw.starts_with("page:") || raw.starts_with("doc-zoom:") { d.later.push(raw.clone()); continue }
+        if raw.starts_with("arrive:") {
+            if step_events(d.app, raw.replace("arrive:", "receive:")) is .Some(events) { for ev in events { d.arrivals.push(ev.clone()) } }
+            continue
+        }
         match step_events(d.app, raw) {
             .Some(events) => for ev in events { zazap_ui.apply(mut d.app, ev) },
             .None => return .Some(raw.clone()),

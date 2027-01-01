@@ -52,6 +52,7 @@ pub enum Switch {
     Sounds,
     Dnd,
     Badge,
+    Tray,
     PrivacyBlur,
     LockOnHide,
     Spellcheck,
@@ -60,7 +61,7 @@ pub enum Switch {
 pub fn all_switches() -> Vec<Switch> {
     [
         Switch.FollowSystem, Switch.MinimalSystem, Switch.Notifications, Switch.Previews, Switch.Sounds,
-        Switch.Dnd, Switch.Badge, Switch.PrivacyBlur, Switch.LockOnHide, Switch.Spellcheck,
+        Switch.Dnd, Switch.Badge, Switch.Tray, Switch.PrivacyBlur, Switch.LockOnHide, Switch.Spellcheck,
     ]
 }
 
@@ -73,6 +74,7 @@ pub fn switch_key(k: Switch) -> str {
         Switch.Sounds => "sounds",
         Switch.Dnd => "dnd",
         Switch.Badge => "badge",
+        Switch.Tray => "tray",
         Switch.PrivacyBlur => "privacy-blur",
         Switch.LockOnHide => "lock-on-hide",
         Switch.Spellcheck => "spellcheck",
@@ -87,7 +89,8 @@ pub fn switch_title(k: Switch) -> str {
         Switch.Previews => "Mostrar o texto da mensagem",
         Switch.Sounds => "Sons",
         Switch.Dnd => "Não perturbe",
-        Switch.Badge => "Contador na barra de tarefas",
+        Switch.Badge => "Contador de conversas não lidas",
+        Switch.Tray => "Continuar na bandeja ao fechar",
         Switch.PrivacyBlur => "Ocultar mensagens",
         Switch.LockOnHide => "Bloquear ao esconder a janela",
         Switch.Spellcheck => "Verificação ortográfica",
@@ -102,18 +105,17 @@ pub fn switch_help(k: Switch) -> str {
         Switch.Previews => "Desligado, a notificação mostra só o nome de quem enviou.",
         Switch.Sounds => "Toca um som junto com a notificação.",
         Switch.Dnd => "Silencia todas as notificações até você desligar.",
-        Switch.Badge => "Mostra quantas conversas têm mensagens não lidas.",
+        Switch.Badge => "Aparece no título da janela, na bandeja e na barra de tarefas.",
+        Switch.Tray => "Fechar a janela deixa o Zazap ativo no ícone da bandeja.",
         Switch.PrivacyBlur => "Cobre nomes e mensagens; passe o ponteiro sobre uma conversa para revelar.",
-        Switch.LockOnHide => "Pede a senha ao voltar para o Zazap.",
+        Switch.LockOnHide => "Também bloqueia quando o computador bloqueia ou suspende.",
         Switch.Spellcheck => "Sublinha palavras desconhecidas no campo de mensagem.",
     }
 }
 
-/// Whether the switch changes something in this build. The others are stored for the
-/// desktop integration, which is still pending.
-pub fn applies_here(k: Switch) -> bool {
-    k is Switch.FollowSystem || k is Switch.MinimalSystem || k is Switch.PrivacyBlur
-}
+/// Whether the switch changes something in this build. Spelling still waits for a dictionary
+/// engine, and the page says so.
+pub fn applies_here(k: Switch) -> bool { !(k is Switch.Spellcheck) }
 
 pub fn switch_value(s: wadesk.DesktopSettings, k: Switch) -> bool {
     match k {
@@ -124,6 +126,7 @@ pub fn switch_value(s: wadesk.DesktopSettings, k: Switch) -> bool {
         Switch.Sounds => s.notification_sounds,
         Switch.Dnd => s.dnd,
         Switch.Badge => s.taskbar_badge,
+        Switch.Tray => s.tray_icon,
         Switch.PrivacyBlur => s.privacy_blur,
         Switch.LockOnHide => s.lock_on_hide,
         Switch.Spellcheck => s.spellcheck,
@@ -160,6 +163,7 @@ pub fn toggle_switch(mut s: wadesk.DesktopSettings, k: Switch, current: ThemeId)
         Switch.Sounds => s.notification_sounds = !s.notification_sounds,
         Switch.Dnd => s.dnd = !s.dnd,
         Switch.Badge => s.taskbar_badge = !s.taskbar_badge,
+        Switch.Tray => s.tray_icon = !s.tray_icon,
         Switch.PrivacyBlur => s.privacy_blur = !s.privacy_blur,
         Switch.LockOnHide => s.lock_on_hide = !s.lock_on_hide,
         Switch.Spellcheck => s.spellcheck = !s.spellcheck,

@@ -37,15 +37,18 @@ pub const RADIUS_BUBBLE: f32 = 7.0
 pub const RADIUS_COMPOSER: f32 = 9.0
 pub const RADIUS_CODE: f32 = 6.0
 
-pub const FONT_BRAND: f32 = 16.0
-pub const FONT_CHAT_TITLE: f32 = 13.0
-pub const FONT_CONTACT: f32 = 10.0
-pub const FONT_PREVIEW: f32 = 8.5
+/// Sizes that give the system font the widths and heights of the words in the design references.
+/// The toolkit draws no letter spacing on Linux, so the two bold headings stay 2% to 4% narrower.
+pub const FONT_BRAND: f32 = 17.5
+pub const FONT_CHAT_TITLE: f32 = 13.5
+pub const FONT_CONTACT: f32 = 10.3
+pub const FONT_PREVIEW: f32 = 8.65
 /// Second line of a pane header.
 pub const FONT_SUBTITLE: f32 = 9.5
-pub const FONT_MESSAGE: f32 = 10.5
+pub const FONT_MESSAGE: f32 = 10.75
 pub const FONT_META: f32 = 8.0
 pub const FONT_CODE: f32 = 9.5
+pub const FONT_SEARCH: f32 = 9.9
 
 pub const NARROW_BREAKPOINT: f32 = 560.0
 

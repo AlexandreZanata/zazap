@@ -10,6 +10,7 @@ This directory holds the design inputs for the native Zazap UI library and the c
 - [`references/04-minimal-dark.png`](references/04-minimal-dark.png) — Minimalista escuro: flat black background, white controls and sent bubbles with black text, no wallpaper.
 - [`zazap-tokens.json`](zazap-tokens.json) — role-based color, typography and geometry tokens; the Blood implementation mirrors these values in `pkg/zazap_ui/theme.blood` and resolves colors exclusively by role.
 - [`icons/`](icons/README.md) — the 94 SVG sources of every icon, with an index that maps each one to its use and reference crop.
+- [`strings.tsv`](strings.tsv) — every interface text in 7 languages; the Portuguese text is the key.
 - [`captures/`](captures/) — screenshots rendered by `zazap_ui_app` (never by the reference images): one per theme at the reference size, `responsive/` sizes and zooms, and `screens/` for every other screen.
 - [`AUDIT.md`](AUDIT.md) — what the references show, what was fixed, measured comparison, accessibility results and open differences.
 
@@ -39,6 +40,14 @@ The reference images were copied byte-for-byte (verified with `cmp`) from the su
   chmod +x /tmp/opencode/wgpu-cc
   ```
 - The `--ephemeral` flag prevents capture runs from reading or writing the user's theme preference.
+
+## Interface texts
+
+Texts are written in Portuguese in the code, `say(s, "Texto")`. To add or change one:
+
+1. Write it in the code, then run `python3 scripts/gen_zazap_strings.py --missing` to see what has no translation.
+2. Add a line to `strings.tsv`, with the other six languages.
+3. Run `python3 scripts/gen_zazap_strings.py`. `--check` fails while anything is missing or out of date.
 
 ## Comparison instructions
 

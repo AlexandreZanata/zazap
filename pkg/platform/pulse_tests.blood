@@ -1,0 +1,196 @@
+namespace platform
+
+priv fn sound_oracle(phase: SoundPhase, ev: SoundEvent) -> Option<SoundPhase> {
+    let table: [(SoundPhase, SoundEvent, SoundPhase); 8] = [
+        (SoundPhase.Closed, SoundEvent.Connect, SoundPhase.Greeting), (SoundPhase.Greeting, SoundEvent.Accepted, SoundPhase.Opening),
+        (SoundPhase.Greeting, SoundEvent.Refused, SoundPhase.Closed), (SoundPhase.Greeting, SoundEvent.Lost, SoundPhase.Closed),
+        (SoundPhase.Opening, SoundEvent.Opened, SoundPhase.Running), (SoundPhase.Opening, SoundEvent.Refused, SoundPhase.Closed),
+        (SoundPhase.Opening, SoundEvent.Lost, SoundPhase.Closed), (SoundPhase.Running, SoundEvent.Lost, SoundPhase.Closed),
+    ]
+    for row in table { if row.0 == phase && row.1 == ev { return .Some(row.2) } }
+    .None
+}
+
+test "sound contract: all 20 pairs match the oracle, every phase is reachable and can close" {
+    let seen: Vec<SoundPhase> = [SoundPhase.Closed]
+    let valid = 0u64
+    for p in all_sound_phases() {
+        for e in all_sound_events() {
+            let got = match sound_step(p, e) { .Ok(next) => Option<SoundPhase>.Some(next), .Err(_) => Option<SoundPhase>.None }
+            assert got == sound_oracle(p, e)
+            if got is .Some(next) { valid += 1u64; if !seen.contains(next) { seen.push(next) } }
+        }
+        assert p is SoundPhase.Closed || sound_step(p, SoundEvent.Lost) is .Ok(SoundPhase.Closed)
+    }
+    assert valid == 8u64 && all_sound_phases().len() * all_sound_events().len() == 20u64 && seen.len() == 4u64
+}
+
+test "the sound server is only looked for on this computer" {
+    assert sound_address("", "/run/user/1000") is .Some("/run/user/1000/pulse/native")
+    assert sound_address("unix:/tmp/a/native", "/run/user/1000") is .Some("/tmp/a/native")
+    assert sound_address("/tmp/b", "") is .Some("/tmp/b")
+    assert sound_address("{0123abc}unix:/tmp/c tcp:host:4713", "") is .Some("/tmp/c")
+    assert sound_address("tcp:example.org:4713", "/run/user/1000") is .None
+    assert sound_address("example.org", "/run/user/1000") is .None
+    assert sound_address("", "") is .None
+}
+
+/// A frame as the server sends it: `channel` is `NO_INDEX` for commands.
+priv fn server_frame(channel: u32, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 20u64)
+    put_be(mut out, body.len().to_u32())
+    put_be(mut out, channel)
+    for _i in 0..3u64 { put_be(mut out, 0u32) }
+    out.push_bytes(body)
+    out.view_of().to_vec()
+}
+
+priv fn numbers(list: [u32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for n in list { tag_u32(mut out, n) }
+    out.view_of().to_vec()
+}
+
+priv fn told(list: [u32]) -> Vec<u8> { server_frame(NO_INDEX, numbers(list)) }
+
+/// What the app sent, split into frames: channel and body.
+priv fn frames_of(wire: std.bytes.Bytes) -> Vec<(u32, Vec<u8>)> {
+    let out: Vec<(u32, Vec<u8>)> = []
+    let at = 0u64
+    while at + 20u64 <= wire.len() {
+        let size = be_at(wire.view_range(at, at + 20u64), 0u64).to_u64()
+        assert at + 20u64 + size <= wire.len()
+        out.push((be_at(wire.view_range(at, at + 20u64), 4u64), wire.view_range(at + 20u64, at + 20u64 + size).to_vec()))
+        at += 20u64 + size
+    }
+    assert at == wire.len()
+    out
+}
+
+/// Reads every tagged value, so a request with a wrong shape is noticed. Returns the tags.
+priv fn tags_of(body: [u8]) -> str {
+    let out = ""
+    let at = 0u64
+    while at < body.len() {
+        let tag = body[at]
+        out.push_scalar(tag.to_u32())
+        at += 1u64
+        at += match tag {
+            76u8 => 4u64, 78u8 | 48u8 | 49u8 => 0u64, 97u8 => 6u64, 84u8 => 8u64, 120u8 => 4u64 + be_at(body, at).to_u64(),
+            109u8 => 1u64 + body[at].to_u64(), 118u8 => 1u64 + 4u64 * body[at].to_u64(),
+            116u8 => { let n = 0u64; while body[at + n] != 0u8 { n += 1u64 }; n + 1u64 }
+            80u8 => 0u64,
+            _ => { assert false; 0u64 }
+        }
+    }
+    assert at == body.len()
+    out
+}
+
+priv fn sent_to(far: std.os.Fd) -> Vec<(u32, Vec<u8>)> needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.with_capacity(65_536u64)
+    let _ = std.sys.Net.recv_upto(far, mut got, 65_536u64)?
+    frames_of(got)
+}
+
+test "a speaker opens, is fed on request and tells how much was heard" {
+    // Windows has no local sockets of this kind, and no desktop service is offered there yet.
+    if std.os.windows() { return }
+    provide { std.sys.Unix.Live, std.sys.Net.Live } { speaker_story()? }
+}
+
+priv fn speaker_story() needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, BusError } {
+    let (near, far) = std.sys.Unix.pair()?
+    defer { std.sys.Net.close_quiet(move far) }
+    let s = start_sound(move near, SoundKind.Speaker, 2u32)?
+    defer { s.close() }
+    let hello = sent_to(far)?
+    assert hello.len() == 1u64 && hello[0].0 == NO_INDEX && tags_of(hello[0].1) == "LLLx"
+    assert number_at(hello[0].1, 0u64) == .Some(8u32)
+    // The login file of the sound server is not read: nothing of it goes out.
+    for i in 20..hello[0].1.len() { assert hello[0].1[i] == 0u8 }
+    s.play([1u8, 2u8])
+    assert s.backlog() == 0u64 && s.phase is SoundPhase.Greeting
+    std.sys.Net.send(far, told([2u32, TAG_AUTH, 35u32]))?
+    s.pump()
+    assert s.phase is SoundPhase.Opening
+    let asked = sent_to(far)?
+    assert asked.len() == 2u64 && number_at(asked[0].1, 0u64) == .Some(9u32) && number_at(asked[1].1, 0u64) == .Some(3u32)
+    assert tags_of(asked[1].1).starts_with("LLamLNL0LLLLv00000000" ) && tags_of(asked[1].1).ends_with("N00000")
+    // The name was accepted; then the stream, wanting 7000 bytes. The answer comes in two pieces.
+    std.sys.Net.send(far, told([2u32, TAG_NAME, 9u32]))?
+    let opened = told([2u32, TAG_STREAM, 4u32, 11u32, 7000u32, 1u32, 2u32])
+    std.sys.Net.send(far, opened[0..13])?
+    s.pump()
+    assert s.phase is SoundPhase.Opening
+    std.sys.Net.send(far, opened[13..opened.len()])?
+    std.sys.Net.send(far, told([61u32, NO_INDEX, 4u32, 1000u32]))?
+    std.sys.Net.send(far, told([61u32, NO_INDEX, 5u32, 9999u32]))?
+    s.pump()
+    assert s.phase is SoundPhase.Running && s.wanted == 8000u64
+    s.play([1u8, 2u8, 3u8, 4u8])
+    assert s.wanted == 7996u64
+    s.ask_clock()
+    s.ask_clock()
+    let after = sent_to(far)?
+    assert after.len() == 2u64 && after[0].0 == 4u32 && after[0].1 == [1u8, 2u8, 3u8, 4u8] && tags_of(after[1].1) == "LLLT"
+    // 19,200 bytes read, of which 20 ms (3,840 bytes) still wait in the device.
+    let clock = std.bytes.Bytes.with_capacity(128u64)
+    clock.push_bytes(numbers([2u32, TAG_CLOCK]))
+    for v in [20_000u32, 0u32] { clock.push_byte(85u8); put_be(mut clock, 0u32); put_be(mut clock, v) }
+    clock.push_byte(49u8)
+    for _i in 0..2u64 { clock.push_byte(84u8); put_be(mut clock, 1u32); put_be(mut clock, 2u32) }
+    for v in [30_000u32, 19_200u32] { clock.push_byte(114u8); put_be(mut clock, 0u32); put_be(mut clock, v) }
+    std.sys.Net.send(far, server_frame(NO_INDEX, clock.view_of()))?
+    s.pump()
+    assert s.heard == 15_360u64
+    std.sys.Net.send(far, told([64u32, NO_INDEX, 4u32]))?
+    s.pump()
+    assert s.phase is SoundPhase.Closed
+}
+
+test "a microphone hands over whole samples, and refusals, nonsense and hang-ups close it" {
+    // Windows has no local sockets of this kind, and no desktop service is offered there yet.
+    if std.os.windows() { return }
+    provide { std.sys.Unix.Live, std.sys.Net.Live } { microphone_story()?; for how in 0..5u64 { bad_server(how)? } }
+}
+
+priv fn microphone_story() needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, BusError } {
+    let (near, far) = std.sys.Unix.pair()?
+    defer { std.sys.Net.close_quiet(move far) }
+    let s = start_sound(move near, SoundKind.Microphone, 1u32)?
+    defer { s.close() }
+    let _ = sent_to(far)?
+    std.sys.Net.send(far, told([2u32, TAG_AUTH, 35u32]))?
+    s.pump()
+    let asked = sent_to(far)?
+    assert number_at(asked[1].1, 0u64) == .Some(5u32) && tags_of(asked[1].1).ends_with("NL000")
+    std.sys.Net.send(far, told([2u32, TAG_STREAM, 0u32, 3u32]))?
+    std.sys.Net.send(far, server_frame(0u32, [1u8, 2u8, 3u8]))?
+    s.pump()
+    assert s.phase is SoundPhase.Running && s.take() == [1u8, 2u8]
+    std.sys.Net.send(far, server_frame(0u32, [4u8]))?
+    s.pump()
+    assert s.take() == [3u8, 4u8] && s.take().is_empty()
+    std.sys.Net.shutdown_write(far)?
+    s.pump()
+    assert s.phase is SoundPhase.Closed
+}
+
+/// A server that refuses the user, refuses the stream, sends an impossible size, sends noise, or
+/// answers the stream without a number.
+priv fn bad_server(how: u64) needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError, BusError } {
+    let (near, far) = std.sys.Unix.pair()?
+    defer { std.sys.Net.close_quiet(move far) }
+    let s = start_sound(move near, SoundKind.Speaker, 1u32)?
+    defer { s.close() }
+    if how == 0u64 { std.sys.Net.send(far, told([0u32, TAG_AUTH, 1u32]))? }
+    if how == 2u64 { let huge: [u8; 20] = [255u8; 20]; std.sys.Net.send(far, huge)? }
+    if how == 3u64 { std.sys.Net.send(far, server_frame(NO_INDEX, [9u8, 9u8, 9u8]))?; std.sys.Net.send(far, server_frame(NO_INDEX, []))?; std.sys.Net.shutdown_write(far)? }
+    if how == 1u64 || how == 4u64 {
+        std.sys.Net.send(far, told([2u32, TAG_AUTH, 35u32]))?
+        std.sys.Net.send(far, if how == 1u64 { told([0u32, TAG_STREAM, 5u32]) } else { told([2u32, TAG_STREAM]) })?
+    }
+    s.pump()
+    assert s.phase is SoundPhase.Closed
+}

@@ -1,0 +1,95 @@
+/// The live commands: what they say, and a whole link over loopback.
+namespace zazap
+
+test "every end of a link says what happened in words, and only success exits with zero" {
+    for f in [waclient.LinkFault.Impostor, waclient.LinkFault.Garbled, waclient.LinkFault.BadProof, waclient.LinkFault.NotScanned, waclient.LinkFault.Refused(401u32), waclient.LinkFault.Refused(405u32), waclient.LinkFault.Refused(503u32), waclient.LinkFault.Lost, waclient.LinkFault.Replaced, waclient.LinkFault.NotSaved,
+        waclient.LinkFault.Proxy(watransport.ProxyFault.Password), waclient.LinkFault.Proxy(watransport.ProxyFault.Refused), waclient.LinkFault.Proxy(watransport.ProxyFault.Malformed)] {
+        let said = live_line(waclient.LinkNews.Ended(f))
+        assert said.code == .Some(1u8) && said.text.len() > 20u64
+    }
+    assert live_line(waclient.LinkNews.KeysTaken).code == .Some(0u8) && live_line(waclient.LinkNews.KeysRefused).code == .Some(1u8)
+    assert live_line(waclient.LinkNews.Linked).code is .None && live_line(waclient.LinkNews.Approved).code is .None
+    let code = live_line(waclient.LinkNews.Code("https://wa.me/settings/linked_devices#secret-part", 60u64))
+    assert code.code is .None && code.text.contains("60 seconds") && !code.text.contains("secret-part")
+}
+
+/// Why `--live` would not start with this settings file; empty when it would.
+priv fn spot_problem(path: str, text: str, password: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !text.is_empty() { std.sys.write_text(path, text)? }
+    try { let _ = live_spot(path, "", password)?; "" } catch { BadSpot { why } => why }
+}
+
+test "a settings file that cannot be used stops the connection instead of making it direct" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("zazap_spot_")?
+        defer std.r#test.TempDir.close(move td)?
+        let path = std.path.join(td.path(), "s.conf")
+        assert spot_problem(path, "", "")?.contains("could not be read")
+        assert spot_problem(path, "proxy_mode=SOCKS5\nproxy_host=127.0.0.1\nproxy_port=9050\n", "")?.contains("not valid")
+        let locked = "proxy_mode=http\nproxy_host=proxy.example\nproxy_port=3128\nproxy_user=ana\nproxy_auth_set=1\n"
+        assert spot_problem(path, locked, "")?.contains("ZAZAP_PROXY_PASSWORD") && spot_problem(path, locked, "s3nha")?.is_empty()
+        let spot = live_spot(path, "", "s3nha") ?? { assert false; return }
+        assert spot.proxy.password == "s3nha" && spot.place.host == "web.whatsapp.com" && !wadesk.proxy_url_redacted(spot.proxy).contains("s3nha")
+        let plain = live_spot("", "", "") ?? { assert false; return }
+        assert plain.proxy.mode is wadesk.ProxyMode.Direct
+    }
+}
+
+test "the version to present is three numbers or nothing" {
+    assert web_version("2.3000.1060740457") == .Some(waproto.WebVersion { primary: 2u32, secondary: 3000u32, tertiary: 1_060_740_457u32 })
+    for bad in ["", "2.3000", "2.3000.1.1", "a.b.c", "2.3000.99999999999", "2..1"] { assert web_version(bad) is .None }
+}
+
+/// Written whole before it gets its name, so the other side never reads half a file.
+priv fn put_file(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write("${path}.part", std.bytes.of_str(text))?; std.sys.Fs.rename("${path}.part", path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Plays one case and leaves what was said in its folder.
+/// A case is "login, logout or run|proxy port|authority file|root key in hex|folder".
+priv fn play_case(plan: str) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { std.sys.IoError, std.Malformed, std.Overflow, waclient.ClientError } {
+    let p = plan.split("|")
+    let root = [0u8; 32]
+    let bytes = std.enc.hex_decode_vec(p[3])?
+    for i in 0..32u64 { root[i] = bytes[i] }
+    let spot = waclient.LiveSpot {
+        place: watransport.WsPlace { host: "chat.zazap.test", port: 443u16, target: "/ws/chat" }, root, authorities: std.sys.Fs.read_text(p[2])?,
+        proxy: wadesk.ProxyConfig { mode: wadesk.ProxyMode.Socks5, host: "127.0.0.1", port: (p[1].parse_u64()?).to_u16(), username: "", password: "" }, version: waclient.WEB_VERSION,
+    }
+    let folder = p[4].clone()
+    let known = std.sys.Fs.exists("${folder}/link.db")?
+    let l = waclient.LiveLink.start("${folder}/link.db", spot)?
+    if p[0] == "run" {
+        let notes: Vec<str> = []
+        let code = run_live(move l, { text => notes.push(text.clone()) })
+        let all = ""
+        for n in notes { all.push(n); all.push("\n") }
+        return put_file("${folder}/said.txt", "${all}exit ${code}")
+    }
+    let (said, code, count, all_kept) = ("", 9u8, 0u64, true)
+    if p[0] == "login" {
+        while !l.finished() {
+            let n = l.next(200u64) ?? continue
+            let told = live_line(n)
+            // Each picture in its own file, for the phone to read.
+            if n is waclient.LinkNews.Code(_, _) { count += 1u64; all_kept = put_file("${folder}/code-${count}.txt", told.text) && all_kept } else { said.push(told.text); said.push("\n") }
+            if told.code is .Some(c) { code = c; break }
+            // A device that was here before has no new keys to give.
+            if n is waclient.LinkNews.Linked && known { code = 0u8; break }
+        }
+    } else { code = if unlink_live(mut l) { 0u8 } else { 1u8 } }
+    l.close()
+    said.push("exit ${code}")
+    put_file("${folder}/said.txt", said) && all_kept
+}
+
+/// Driven by scripts/check_link.py, which plays WhatsApp's server and the phone on this machine.
+/// ZA_LINK_CHECK holds one case per line.
+test "loopback link, run only by scripts/check_link.py" {
+    provide { std.sys.Host, tls.Unaudited, http.DnsLookup } {
+        let plans = std.sys.Env.var_non_empty("ZA_LINK_CHECK") ?? ""
+        let (asked, done) = (0u64, 0u64)
+        for plan in plans.split("\n") { if !plan.is_empty() { asked += 1u64; if play_case(plan)? { done += 1u64 } } }
+        assert done == asked
+    }
+}

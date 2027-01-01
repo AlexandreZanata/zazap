@@ -10,6 +10,8 @@ pub enum ClientErrorKind {
     Transport,
     Protocol,
     NotFound,
+    /// Another program is using the same database.
+    Busy,
 }
 
 @derive(Copy, Eq, Show)
@@ -437,20 +439,18 @@ pub fn link_status(db_path: str) -> Option<LinkedInfo> needs { std.sys.Fs } fail
     }
 }
 
-/// Logout: wipe auth, prekeys, sessions and outbox atomically.
+/// Logout: erases the account, then overwrites and removes the database, so its keys cannot be read
+/// back from the file. Fails with `Busy` while another program uses it.
 pub fn logout_account(db_path: str) -> bool needs { std.sys.Fs } fails { ClientError } {
     let exists = try { std.sys.Fs.exists(db_path)? } catch { e => { let _ = e; false } }
     if !exists { return false }
-    let store = try {
-        wastore.Store.open(db_path)?
-    } catch {
-        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
-    }
-    defer wastore.Store.close(move store)
+    let lock = acquire_profile_lock(database_lock(db_path))? ?? fail client_error(ClientErrorKind.Busy)
+    defer release_profile_lock(move lock)
     try {
-        wastore.Store.wipe_account(mut store)?
-    } catch {
-        wastore.StoreError { .. } => { fail ClientError { kind: ClientErrorKind.Store } }
-    }
+        let store = wastore.Store.open(db_path)?
+        defer wastore.Store.close(move store)
+        store.wipe_account()?
+    } catch { wastore.StoreError { .. } => fail client_error(ClientErrorKind.Store) }
+    try { wastore.shred(db_path)? } catch { wastore.StoreError { .. } => fail client_error(ClientErrorKind.Store) }
     true
 }

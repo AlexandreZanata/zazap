@@ -55,18 +55,18 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| AUTH-01 | Link device by QR code scan | Yes | M5 | todo |
+| AUTH-01 | Link device by QR code scan | Yes | M5 | verify — real exchange implemented (`login --live`) and tested against an independent local server; WhatsApp itself needs the owner's phone (#9) |
 | AUTH-02 | Link device by phone number + pairing code | Yes | M5 | todo |
-| AUTH-03 | Session restore / auto-login after restart | Yes | M5 | todo |
+| AUTH-03 | Session restore / auto-login after restart | Yes | M5 | verify — saved keys log in again without a code, tested locally; live pending #9 |
 | AUTH-04 | Multi-device: up to 4 linked devices, phone can be offline | Yes | M5 | todo |
 | AUTH-05 | View linked devices list | Yes | M12 | todo |
 | AUTH-06 | Log out a linked device / log out all devices | Verify | M12 | verify |
-| AUTH-07 | Logout/unlink current browser session | Yes | M5 | todo |
+| AUTH-07 | Logout/unlink current browser session | Yes | M5 | verify — `logout --live` tells the account and wipes the keys, tested locally; live pending #9 |
 | AUTH-08 | Primary account registration (phone only) | No (mobile only) | N/A | n/a |
-| AUTH-09 | Re-link/refresh QR (ref/rotating QR) | Yes | M5 | todo |
+| AUTH-09 | Re-link/refresh QR (ref/rotating QR) | Yes | M5 | verify — codes rotate (60 s, then 20 s), tested locally; live pending #9 |
 | AUTH-10 | Encryption/security code verification per contact | Yes | M4 | todo |
 | AUTH-11 | End-to-end encryption notice in chats | Yes | M4/M6 | todo |
-| AUTH-12 | Screen lock for WhatsApp Web (passcode) | Rollout / verify | M12 | verify |
+| AUTH-12 | Screen lock for WhatsApp Web (passcode) | Rollout / verify | M12 | verify — passcode screen wired on Linux: locks on hide, on sleep and with the computer; Windows pending |
 | AUTH-13 | Security notifications / 2-step verification visibility | Verify | M12 | verify |
 | AUTH-14 | 14-day phone-activity and linked-device policy handling | Server-side | M5 | todo |
 | AUTH-15 | Link via passkey / biometric | Verify | M12 | verify |
@@ -153,16 +153,16 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | MEDIA-03 | HD photo/video quality toggle | Yes | M8 | todo |
 | MEDIA-04 | Send documents (up to 2 GB per file) | Yes | M8 | verify — local document limit/MIME validation/encrypt/upload core; live pending |
 | MEDIA-05 | Document preview + PDF viewer/annotation (Adobe Acrobat integration) | Rollout | M8 | verify |
-| MEDIA-06 | Voice messages: record, pause/resume, send | Yes | M8 | todo |
-| MEDIA-07 | Voice messages: playback speed (1x/1.5x/2x), waveform, progress | Yes | M8 | todo |
+| MEDIA-06 | Voice messages: record, pause/resume, send | Yes | M8 | verify — record, pause, resume, discard and send wired in the UI demo on Linux (Opus in Blood); sending to a real contact pending #9 |
+| MEDIA-07 | Voice messages: playback speed (1x/1.5x/2x), waveform, progress | Yes | M8 | verify — 1x/1.5x/2x at the same pitch, waveform, seek and progress wired on Linux |
 | MEDIA-08 | Stickers: view, send, sticker picker | Yes | M8 | todo |
 | MEDIA-09 | GIFs: search, send | Yes | M8 | todo |
 | MEDIA-10 | Camera capture / webcam photo | Rollout/verify | M8 | verify |
 | MEDIA-11 | Image/video viewer lightbox, zoom, gallery navigation | Yes | M8 | todo |
 | MEDIA-12 | Download attachments; upload/download progress | Yes | M8 | verify — local upload/download manager, attempts/progress pause/retry/cache; live CDN pending #9 |
-| MEDIA-13 | Drag-and-drop files into chat | Yes (browser) | M8/M12 | verify — local Drop admission/validation pipeline; native window drop wiring M12 |
-| MEDIA-14 | Paste images/files from clipboard | Yes (browser) | M8/M12 | verify — local Paste admission/validation pipeline; native clipboard wiring M12 |
-| MEDIA-15 | Open/save file with OS handler | Yes | M8/M12 | verify — local bounded cache load; OS handler wiring M12 |
+| MEDIA-13 | Drag-and-drop files into chat | Yes (browser) | M8/M12 | verify — admission and validation ready; the toolkit offers no drop event on Linux (attach button or paste instead) |
+| MEDIA-14 | Paste images/files from clipboard | Yes (browser) | M8/M12 | verify — pasting a file copied in the file manager fills the attach form; pictures from the clipboard are not offered by the toolkit |
+| MEDIA-15 | Open/save file with OS handler | Yes | M8/M12 | verify — system open and save dialogs on Linux through the desktop portal |
 | MEDIA-16 | Sticker/GIF/sticker pack management | Partial | M8 | verify |
 | MEDIA-17 | Media gallery per chat | Yes | M8 | todo |
 | MEDIA-18 | Document/video/audio message types | Yes | M8 | verify — local waproto media message types + validation/encrypt/upload/download implemented; live pending |
@@ -238,10 +238,10 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| CALL-01 | 1:1 voice call | Yes (rollout) | M10 | verify — local lifecycle/SDP/signaling/voice media state core; live WebRTC media pending |
+| CALL-01 | 1:1 voice call | Yes (rollout) | M10 | verify — local lifecycle/SDP/signaling; RTP, SRTP, STUN and jitter buffer in `pkg/wartc` tested offline; DTLS, sockets and WhatsApp's own transport pending |
 | CALL-02 | 1:1 video call | Yes (rollout) | M10 | verify — local lifecycle/video SDP/media toggle core; live WebRTC media pending |
 | CALL-03 | Group voice/video calls | Yes (rollout) | M10 | verify — local group call kinds/participants max 32/signaling state; live media pending |
-| CALL-04 | Incoming call notification/ringing/accept/reject | Yes | M10 | verify — local incoming/dialing/ringing/accept/reject/timeout lifecycle + events; OS notify pending M12 |
+| CALL-04 | Incoming call notification/ringing/accept/reject | Yes | M10 | verify — local lifecycle and call screen; calls from a real contact pending |
 | CALL-05 | Mute/unmute microphone; video on/off; device selection | Yes | M10 | verify — local mute/video/noise/screen state + permission gating; device selection pending |
 | CALL-06 | End call controls and call duration | Yes | M10 | verify — local end/ended_at/duration_s core implemented |
 | CALL-07 | Call reactions | Yes | M10 | verify — signaling reaction node kind supported; local reaction state/UI pending |
@@ -251,8 +251,8 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | CALL-11 | Call links + waiting room/approve join | Yes | M10 | todo |
 | CALL-12 | Background noise suppression | Yes (announcement) | M10 | verify — local noise_suppression media flag persisted/evented; DSP pending |
 | CALL-13 | Missed call notifications | Yes | M10 | verify — local timeout->missed lifecycle + list_missed_calls; OS notification pending M12 |
-| CALL-14 | E2EE calls (SRTP/WebRTC) | Yes | M10 | verify — local X25519+HKDF SRTP key derivation + signaling; WebRTC/SRTP transport pending |
-| CALL-15 | Call permission handling (camera/mic via portal) | Yes | M10/M12 | verify — permission 4×4 contract + call/screen gating implemented; OS portal adapter pending M12 |
+| CALL-14 | E2EE calls (SRTP/WebRTC) | Yes | M10 | verify — SRTP checked against RFC 3711; DTLS and network pending |
+| CALL-15 | Call permission handling (camera/mic via portal) | Yes | M10/M12 | verify — permission contract implemented; microphone only through the sound server, camera and screen portals pending |
 | CALL-16 | Emergency number calling | No (web) | N/A | n/a |
 | CALL-17 | Call waiting / switch between calls? | Verify | M10 | verify |
 
@@ -338,15 +338,15 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 | NET-03 | App state sync (contacts, pins, mutes, archive, labels) | Yes | M4/M7 | verify — local mutation wire/LWW/duplicate/conflict store implemented; live server pending #9 |
 | NET-04 | History sync (on link, recent chats) | Yes | M7 | verify — batch wire/idempotent apply + notification envelope implemented; live server pending #9 |
 | NET-05 | Push notifications / wake? | Web uses live WS | M12 | todo |
-| NET-06 | Reconnect/backoff/offline handling | Yes | M5 | todo |
+| NET-06 | Reconnect/backoff/offline handling | Yes | M5 | verify — back-off and resume with saved keys, tested over a local TLS connection with cuts; live pending #9 |
 | NET-07 | Typing/chatstate/presence markers | Yes | M6 | todo |
 | NET-08 | Receipts (delivered/read/played) and retry receipts | Yes | M4/M6 | todo |
 | NET-09 | Message history/DB encryption at rest | Client concern | M13 | verify — encrypted secret vault file (F3) for credentials; SQLite history at-rest encryption still pending |
-| NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | todo |
+| NET-10 | Proxy/TLS validation/certificate pinning options | WhatSie/browser | M12/M13 | verify — HTTP and SOCKS5 proxies with password, TLS validated through them (11 checks); certificate of WhatsApp's own handshake pinned to its root key |
 | NET-11 | Media upload/download/CDN endpoints | Yes | M8 | verify — local mock CDN upload/download manager + descriptors; live endpoints pending #9 |
-| NET-12 | Call signaling and WebRTC transport | Yes | M10 | verify — local WABinary signaling nodes/SDP/call keys; live WebRTC transport pending #9 |
+| NET-12 | Call signaling and WebRTC transport | Yes | M10 | verify — signaling nodes, SDP, call keys and media packets; no live transport |
 | NET-13 | Status/Channels/Communities/Newsletter sync | Yes | M9 | verify — local schema v6/store/view-event core; live server sync pending #9 |
-| NET-14 | Prekey management, device identity, registration | Yes | M4/M5 | todo |
+| NET-14 | Prekey management, device identity, registration | Yes | M4/M5 | verify — registration and 30 one-time keys handed over at the first link, tested locally; live pending #9 |
 | NET-15 | App state recovery after reinstall | Yes | M7 | todo |
 | NET-16 | Group call signaling/screen share | Yes | M10 | verify — local group call participants/signaling/screen-share state; live pending |
 
@@ -354,20 +354,20 @@ Legend — **Target:** `M1`–`M6` = protocol MVP milestones in ARCHITECTURE.md;
 
 | ID | Feature | WhatsApp Web | Target | Status |
 |---|---|---|---|---|
-| UX-01 | Native desktop window and menus | WhatSie | M12 | todo |
-| UX-02 | Native notifications with avatars/preview | WhatSie WS-01 | M12 | verify — local notification decisions/DND/preview policy + contract; OS daemon wiring pending |
-| UX-03 | Tray icon, unread badge, DND/mute | WhatSie WS-02 | M12 | verify — local settings flags/DND model; native tray wiring pending |
-| UX-04 | Dock/taskbar unread badge | WhatSie WS-03 | M12 | verify — local badge setting persisted; native badge wiring pending |
+| UX-01 | Native desktop window and menus | WhatSie | M12 | verify — native window, menus and dialogs on Linux; Windows pending |
+| UX-02 | Native notifications with avatars/preview | WhatSie WS-01 | M12 | verify — wired on Linux through the desktop's own service, with picture, text preview, do-not-disturb and withdrawal when read; Windows pending |
+| UX-03 | Tray icon, unread badge, DND/mute | WhatSie WS-02 | M12 | verify — tray with unread mark, do-not-disturb and quit wired on Linux; Windows pending |
+| UX-04 | Dock/taskbar unread badge | WhatSie WS-03 | M12 | verify — counter in the window title, tray and launcher (Unity signal) on Linux; Windows pending |
 | UX-05 | Light/dark/follow-system themes | WhatSie WS-06 | M12 | verify — four themes and follow-system wired in the UI (COSMIC/GTK/KDE files, polled); Windows pending |
 | UX-06 | Zoom/interface scaling/HiDPI | WhatSie WS-10 | M12 | verify — zoom 50–200 wired in settings and Ctrl +/−/0, text redrawn at that size; Windows pending |
 | UX-07 | Smooth scrolling/refresh rate option | WhatSie WS-10 | M12 | todo |
-| UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | verify — local admission pipeline From Drop/Paste sources; native UI wiring M12 |
+| UX-08 | Drag-and-drop/paste attachments | WhatSie WS-09 | M8/M12 | verify — pasting a copied file works; drop is not offered by the toolkit |
 | UX-09 | Downloads manager | WhatSie WS-08 | M8/M12 | verify — local download manager records/cache bounds; UI panel M12 |
-| UX-10 | Media viewer/lightbox/zoom | WhatsApp Web | M8 | verify — local preview of cached PDF, PNG, JPEG and text with pages, zoom and save a copy; video and audio playback unavailable in the toolkit |
-| UX-11 | Full-screen call UI/PiP? | WhatSie/Web | M10/M12 | verify — local call screen over the `wacall` lifecycle; no media or PiP (WebRTC pending) |
+| UX-10 | Media viewer/lightbox/zoom | WhatsApp Web | M8 | verify — local preview of cached PDF, PNG, JPEG and text with pages, zoom and save a copy; voice messages play; video pending |
+| UX-11 | Full-screen call UI/PiP? | WhatSie/Web | M10/M12 | verify — local call screen over the `wacall` lifecycle; no media or PiP |
 | UX-12 | Fullscreen exit hint | WhatSie WS-20 | M12 | todo |
-| UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — keyboard, focus, names, target size and contrast audited in the UI demo; real screen readers on Linux blocked by `pkg/ui` 0.0.28, which does not publish AT-SPI |
-| UX-14 | RTL and localization | WhatsApp Web | M12 | verify — main window in 7 languages; secondary screens Portuguese only; RTL text shaping unavailable in the toolkit |
+| UX-13 | Keyboard navigation/accessibility/screen reader | WhatsApp Web/verify | M12 | verify — keyboard, focus, names, target size and contrast audited; screen readers work on Linux (read back with Orca and AT-SPI); Windows pending |
+| UX-14 | RTL and localization | WhatsApp Web | M12 | verify — every screen in 7 languages; right-to-left text with joined letters; translations not reviewed by native speakers |
 | UX-15 | Crash reporting/diagnostics (no private content) | WhatSie WS-18 | M13 | verify — privacy-safe diagnose + sanitized crash ring buffer/bug-report JSON (F4); OS crash capture pending |
 | UX-16 | Single instance/multi-profile | WhatSie WS-04 | M12 | verify — local profile dirs + OS file lock contention tested; CLI `--profile` wiring pending |
 | UX-17 | Autostart/start minimized | WhatSie WS-05 | M12 | verify — local autostart .desktop writer/remover + start_minimized setting; OS registration wiring pending |

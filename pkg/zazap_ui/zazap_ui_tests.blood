@@ -145,7 +145,7 @@ test "layout metrics match reference geometry and narrow adaptation" {
     assert l.composer_h == 35.0 && l.composer_inset_x == 10.0 && l.composer_inset_bottom == 12.0
     assert REFERENCE_PX_W == 1585.0 && REFERENCE_PX_H == 992.0
     assert RADIUS_BUBBLE == 7.0 && RADIUS_COMPOSER == 9.0 && RADIUS_CODE == 6.0
-    assert FONT_BRAND == 16.0 && FONT_CHAT_TITLE == 13.0 && FONT_MESSAGE == 10.5 && FONT_CODE == 9.5
+    assert FONT_BRAND == 17.5 && FONT_CHAT_TITLE == 13.5 && FONT_MESSAGE == 10.75 && FONT_CODE == 9.5
 
     let header = chat_header_rect(l)
     let composer = composer_rect(l)

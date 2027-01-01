@@ -60,6 +60,8 @@ pub struct ListItem {
     pub title: str,
     pub subtitle: str,
     pub time: str,
+    /// Name of the profile picture; empty when the row is not a contact.
+    pub photo: str,
     pub avatar: AvatarSpec,
     /// New content the person has not opened.
     pub fresh: bool,
@@ -83,7 +85,7 @@ pub struct ChannelItem {
     pub id: u64,
     pub name: str,
     pub about: str,
-    pub followers: str,
+    pub followers: u64,
     pub posts: Vec<Post>,
     pub avatar: AvatarSpec,
 }
@@ -118,71 +120,6 @@ pub struct ProductItem {
     pub about: str,
     pub price_minor: u64,
     pub phase: wabiz.ProductPhase,
-}
-
-pub fn demo_statuses() -> Vec<StatusItem> {
-    let c = demo_contacts()
-    [
-        StatusItem { id: 0u64, name: "Mariana Costa", time: "Hoje, 14:32", pages: ["Feira de ciências da escola hoje às 18h.", "Levem uma garrafa de água!"], avatar: c[3u64].avatar },
-        StatusItem { id: 1u64, name: "Lucas Martins", time: "Hoje, 11:05", pages: ["Protótipo novo rodando em 60 fps."], avatar: c[1u64].avatar },
-        StatusItem { id: 2u64, name: "Camila Rocha", time: "Ontem, 21:48", pages: ["Bom descanso, até segunda."], avatar: c[7u64].avatar },
-    ]
-}
-
-pub fn demo_channels() -> Vec<ChannelItem> {
-    [
-        ChannelItem {
-            id: 0u64, name: "Novidades do Zazap", about: "Versões, correções e próximos passos do cliente nativo.", followers: "1,2 mil seguidores",
-            posts: [
-                Post { time: "Hoje, 10:00", text: "A prévia de documentos chegou: PDF, imagens e texto abrem dentro do aplicativo." },
-                Post { time: "Ontem, 17:20", text: "Os quatro temas agora seguem o tema do sistema, quando você quiser." },
-            ],
-            avatar: avatar_brand(AvatarGlyph.ZMark, 0x0A0A0Au32, 0xFFFFFFu32),
-        },
-        ChannelItem {
-            id: 1u64, name: "Clima em São Paulo", about: "Previsão diária para a capital.", followers: "84 mil seguidores",
-            posts: [Post { time: "Hoje, 06:00", text: "Manhã com sol e pancadas isoladas no fim da tarde. Máxima de 29 °C." }],
-            avatar: avatar_landscape(0x9CC8E8u32, 0xE7C39Au32, 0x3F5D4Au32, 0xFFE090u32),
-        },
-        ChannelItem {
-            id: 2u64, name: "Dicas de TypeScript", about: "Uma dica curta por dia útil.", followers: "12 mil seguidores",
-            posts: [Post { time: "Ontem, 09:15", text: "Prefira unknown a any nas bordas do sistema e refine o tipo antes de usar." }],
-            avatar: avatar_brand(AvatarGlyph.CodeBrackets, 0x4B2A7Bu32, 0xFFFFFFu32),
-        },
-    ]
-}
-
-pub fn demo_communities() -> Vec<CommunityItem> {
-    [
-        CommunityItem {
-            id: 0u64, name: "Zaflas Tecnologia", about: "Times de produto, design e engenharia.",
-            notice: Post { time: "Hoje, 09:00", text: "Demonstração geral na sexta, às 15h. Tragam as novidades do sprint." },
-            groups: [0u64, 2u64, 6u64], avatar: avatar_group(AvatarGlyph.People, 0x0B3B33u32, 0x55F5AAu32),
-        },
-        CommunityItem {
-            id: 1u64, name: "Condomínio Jardim", about: "Avisos e grupos dos moradores.",
-            notice: Post { time: "Ontem, 19:30", text: "A limpeza da caixa d'água acontece no sábado, das 8h às 12h." },
-            groups: [4u64], avatar: avatar_group(AvatarGlyph.People, 0x3B2A0Bu32, 0xF5C955u32),
-        },
-    ]
-}
-
-pub fn demo_calls() -> Vec<CallItem> {
-    [
-        CallItem { id: 0u64, contact: 3u64, kind: wacall.CallKind.Voice, outgoing: false, result: wacall.CallPhase.Missed, time: "Hoje, 13:12", seconds: 0u64 },
-        CallItem { id: 1u64, contact: 1u64, kind: wacall.CallKind.Video, outgoing: true, result: wacall.CallPhase.Ended, time: "Hoje, 10:40", seconds: 754u64 },
-        CallItem { id: 2u64, contact: 0u64, kind: wacall.CallKind.GroupVoice, outgoing: false, result: wacall.CallPhase.Ended, time: "Ontem, 16:05", seconds: 2_310u64 },
-        CallItem { id: 3u64, contact: 8u64, kind: wacall.CallKind.Voice, outgoing: true, result: wacall.CallPhase.Rejected, time: "Ontem, 09:22", seconds: 0u64 },
-    ]
-}
-
-pub fn demo_products() -> Vec<ProductItem> {
-    [
-        ProductItem { id: 0u64, name: "Instalação residencial", about: "Visita técnica, instalação e teste.", price_minor: 24_900u64, phase: wabiz.ProductPhase.Published },
-        ProductItem { id: 1u64, name: "Manutenção preventiva", about: "Limpeza e revisão semestral.", price_minor: 15_990u64, phase: wabiz.ProductPhase.Published },
-        ProductItem { id: 2u64, name: "Kit de filtros", about: "Conjunto com três filtros laváveis.", price_minor: 7_950u64, phase: wabiz.ProductPhase.OutOfStock },
-        ProductItem { id: 3u64, name: "Sensor de vazão", about: "Compatível com a linha 2026.", price_minor: 31_200u64, phase: wabiz.ProductPhase.Draft },
-    ]
 }
 
 /// Linked devices of the demonstration: name and last activity.
@@ -224,11 +161,11 @@ pub fn order_status(p: wabiz.OrderPhase) -> str {
     }
 }
 
-pub fn call_result_label(c: CallItem) -> str {
-    let what = if wacall.call_kind_has_video(c.kind) { "Vídeo" } else { "Voz" }
+pub fn call_result_label(locale: str, c: CallItem) -> str {
+    let what = tr(locale, if wacall.call_kind_has_video(c.kind) { "Vídeo" } else { "Voz" })
     match c.result {
-        wacall.CallPhase.Missed => "${what} • Perdida",
-        wacall.CallPhase.Rejected => "${what} • Recusada",
+        wacall.CallPhase.Missed => "${what} • ${tr(locale, "Perdida")}",
+        wacall.CallPhase.Rejected => "${what} • ${tr(locale, "Recusada")}",
         _ => "${what} • ${duration_label(c.seconds)}",
     }
 }
@@ -249,6 +186,18 @@ pub fn call_phase_text(p: wacall.CallPhase) -> str {
 pub fn emoji_choices() -> Vec<str> {
     [
         "😀", "😃", "😄", "😁", "😆", "😅", "😂", "😉", "😊", "😍", "😘", "😎",
-        "😏", "😐", "😒", "😔", "😢", "😭", "😠", "😱", "😴", "😮", "❤", "☕",
+        "😏", "😐", "😒", "😔", "😢", "😭", "😠", "😱", "😴", "😮", "❤️", "☕",
     ]
+}
+
+/// Words people wrote that the open item of a section shows, for fonts and pictures to be ready.
+pub fn panel_texts(s: AppState) -> Vec<str> {
+    let out: Vec<str> = []
+    match s.section {
+        Section.Status => for x in demo_statuses() { if x.id == s.picked { for p in x.pages { out.push(p.clone()) } } },
+        Section.Channels => for x in demo_channels() { if x.id == s.picked { out.push(x.about.clone()); for p in x.posts { out.push(p.text.clone()) } } },
+        Section.Communities => for x in demo_communities() { if x.id == s.picked { out.push(x.about.clone()); out.push(x.notice.text.clone()) } },
+        _ => {}
+    }
+    out
 }

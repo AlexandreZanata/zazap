@@ -1,0 +1,157 @@
+/// `login --live` and `logout --live`: what the person sees while this computer is linked to
+/// their own WhatsApp account. The code on screen is a secret for as long as it is valid, so it
+/// goes to the terminal and nowhere else: when the output is a file or another program, no link starts.
+namespace zazap
+
+/// What to print next, and the exit code once it is over.
+pub struct LiveLine { text: str, code: Option<u8> }
+
+priv fn line(text: str) -> LiveLine { LiveLine { text: text.clone(), code: .None } }
+
+priv fn last_line(text: str, code: u8) -> LiveLine { LiveLine { text: text.clone(), code: .Some(code) } }
+
+/// Why it ended, and what the person can do about it.
+pub fn live_fault(f: waclient.LinkFault) -> str {
+    match f {
+        waclient.LinkFault.Impostor => "the server could not prove that it is WhatsApp's; nothing was sent to it. Check the network or the proxy",
+        waclient.LinkFault.Garbled => "the server answered something this version does not understand",
+        waclient.LinkFault.BadProof => "the approval was not signed by the phone that read this code; nothing was saved",
+        waclient.LinkFault.NotScanned => "no phone read the code in time; run the command again",
+        waclient.LinkFault.Refused(401u32) => "the phone unlinked this device; run 'zazap logout' and link again",
+        waclient.LinkFault.Refused(405u32) => "WhatsApp says this version is too old; pass a newer one with --wa-version 2.3000.N",
+        waclient.LinkFault.Refused(code) => "WhatsApp refused the connection (code ${code})",
+        waclient.LinkFault.Lost => "no connection to WhatsApp",
+        waclient.LinkFault.Replaced => "another program logged in with the keys of this device; close it and run the command again",
+        waclient.LinkFault.Proxy(watransport.ProxyFault.Password) => "the proxy did not accept the user name or password; nothing was sent to WhatsApp",
+        waclient.LinkFault.Proxy(watransport.ProxyFault.Refused) => "the proxy would not reach WhatsApp; nothing was sent to it",
+        waclient.LinkFault.Proxy(watransport.ProxyFault.Malformed) => "what answers at the proxy's address is not a proxy of that kind; nothing was sent to WhatsApp",
+        waclient.LinkFault.NotSaved => "the keys could not be saved here, so the link was not confirmed",
+    }
+}
+
+priv const NO_KEYS: str = "login: linked, but the server did not take the one-time keys, so nobody can start a conversation with this device; run 'zazap login --live' again"
+
+/// Turns what happened into what to print. Finishes when the device is linked and the server has
+/// its one-time keys, or when it ended.
+pub fn live_line(n: waclient.LinkNews) -> LiveLine {
+    match n {
+        waclient.LinkNews.Code(text, seconds) => match waqr.encode(text) {
+            .Some(q) => line("${q.terminal_text()}On your phone: WhatsApp > Linked devices > Link a device. This code lasts ${seconds} seconds."),
+            .None => last_line("login: the code is too long to draw", 1u8),
+        },
+        waclient.LinkNews.Approved => line("login: approved by the phone, finishing"),
+        waclient.LinkNews.Again => line("login: connecting again"),
+        waclient.LinkNews.Linked => line("login: linked"),
+        waclient.LinkNews.KeysTaken => last_line("login: ready (the one-time keys are with the server)", 0u8),
+        waclient.LinkNews.KeysRefused => last_line(NO_KEYS, 1u8),
+        waclient.LinkNews.Ended(f) => last_line("login: ${live_fault(f)}", 1u8),
+    }
+}
+
+/// `2.3000.1060740457`, or `.None` when it is not three numbers.
+pub fn web_version(text: str) -> Option<waproto.WebVersion> {
+    let p = text.split(".")
+    if p.len() != 3u64 { return .None }
+    try { .Some(waproto.WebVersion { primary: std.num.parse_u32(p[0])?, secondary: std.num.parse_u32(p[1])?, tertiary: std.num.parse_u32(p[2])? }) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// How long to stay after the login, when no keys wait for an answer and when they do.
+priv const SETTLE_MS: u64 = 3_000u64
+priv const KEYS_MS: u64 = 20_000u64
+/// Longest time for telling the account to forget this device, retries included.
+priv const UNLINK_MS: u64 = 60_000u64
+
+/// Runs a link to its end, giving each line to `show`.
+pub fn run_live(move l: waclient.LiveLink, show: str -> ()) -> u8 needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let linked_at: Option<u64> = .None
+    let code = 0u8
+    while !l.finished() {
+        if l.next(1_000u64) is .Some(n) {
+            // Counted from the first login: a server that lets in and hangs up must not keep this waiting.
+            if n is waclient.LinkNews.Linked && linked_at is .None { linked_at = .Some(std.sys.Clock.now()) }
+            let said = live_line(n)
+            show(said.text)
+            if said.code is .Some(c) { code = c; break }
+        }
+        if linked_at is .Some(t) {
+            let waited = std.sys.Clock.now() - t
+            if waited > KEYS_MS * 1_000_000u64 && l.keys_pending() { show(NO_KEYS); code = 1u8; break }
+            if waited > SETTLE_MS * 1_000_000u64 && !l.keys_pending() { break }
+        }
+    }
+    l.close()
+    code
+}
+
+/// The second of the two locks; the first is typing `--live`.
+priv fn live_allowed() -> bool needs { std.sys.Env } { (std.sys.Env.var_non_empty("ZA_LIVE") ?? "") == "1" }
+
+/// Where to connect, or what is wrong with what was asked. A settings file that cannot be used stops
+/// here: connecting directly instead would show the person's address when they asked to hide it.
+pub fn live_spot(settings_file: str, version: str, password: str) -> waclient.LiveSpot needs { std.sys.Fs } fails { BadSpot } {
+    let v = if version.is_empty() { waclient.WEB_VERSION } else { web_version(version) ?? fail BadSpot { why: "--wa-version must be three numbers, like 2.3000.1060740457" } }
+    let proxy = if settings_file.is_empty() { wadesk.default_proxy() } else {
+        try { waclient.live_proxy(settings_file, password)? } catch { waclient.ClientError { kind } => fail BadSpot { why: match kind {
+            waclient.ClientErrorKind.NotFound => "the settings file could not be read; nothing was connected",
+            waclient.ClientErrorKind.InvalidState => "this proxy asks for a password; put it in the variable ZAZAP_PROXY_PASSWORD",
+            _ => "the proxy in the settings file is not complete or not valid; nothing was connected",
+        } } }
+    }
+    waclient.LiveSpot.whatsapp(proxy, v)
+}
+
+pub struct BadSpot { why: str }
+
+priv fn start_live(db_path: str, settings_file: str, version: str) -> Option<waclient.LiveLink> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    if !live_allowed() {
+        let _ = say("live: ZA_LIVE=1 is required, and only with your own account")
+        return .None
+    }
+    let spot = try { live_spot(settings_file, version, std.sys.Env.var_non_empty("ZAZAP_PROXY_PASSWORD") ?? "")? } catch { BadSpot { why } => { let _ = say("live: ${why}"); return .None } }
+    let _ = say("live: connecting ${if spot.proxy.mode is wadesk.ProxyMode.Direct { "directly" } else { "through ${wadesk.proxy_url_redacted(spot.proxy)}" }}")
+    try { .Some(waclient.LiveLink.start(db_path, spot)?) } catch {
+        waclient.ClientError { kind } => {
+            let _ = say(match kind {
+                waclient.ClientErrorKind.InvalidState => "live: this profile holds the demonstration account; use another --profile or run 'zazap logout'",
+                waclient.ClientErrorKind.Busy => "live: another zazap is using this profile",
+                _ => "live: could not start (${client_error_name(kind)})",
+            })
+            .None
+        }
+    }
+}
+
+pub fn cmd_login_live(db_path: str, settings_file: str, version: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    if !std.sys.Stdio.is_tty(1i32) { let _ = say("live: the code is a secret and is only shown on a terminal"); return 2u8 }
+    let l = start_live(db_path, settings_file, version) ?? return 2u8
+    run_live(move l, { text => { let _ = say(text) } })
+}
+
+/// Tells the account to forget this device, then erases the keys here whatever the answer was.
+pub fn cmd_logout_live(db_path: str, settings_file: str, version: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let known = try { !(waclient.link_status(db_path)? is .None) } catch { waclient.ClientError { .. } => false }
+    if !known { let _ = say("logout: this profile is not linked"); return 2u8 }
+    let l = start_live(db_path, settings_file, version) ?? return 2u8
+    let told = unlink_live(mut l)
+    l.close()
+    let wiped = try { waclient.logout_account(db_path)? } catch { waclient.ClientError { .. } => false }
+    let _ = say(if told { "logout: the account forgot this device" } else { "logout: WhatsApp could not be told; remove this device on the phone, in Linked devices" })
+    let _ = say(if wiped { "logout: keys erased here" } else { "logout: the keys here could not be erased" })
+    if told && wiped { 0u8 } else { 1u8 }
+}
+
+/// Logs in, asks to be forgotten and waits for the server to end the session, for a minute at most.
+pub fn unlink_live(mut l: waclient.LiveLink) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let asked_at: Option<u64> = .None
+    let begun = std.sys.Clock.now()
+    while !l.finished() && std.sys.Clock.now() < begun + UNLINK_MS * 1_000_000u64 {
+        match l.next(500u64) {
+            .Some(waclient.LinkNews.Linked) => { l.unlink(); asked_at = .Some(std.sys.Clock.now()) }
+            .Some(waclient.LinkNews.Ended(waclient.LinkFault.Refused(401u32))) => return true,
+            .Some(waclient.LinkNews.Ended(_)) | .Some(waclient.LinkNews.Code(_, _)) => return false,
+            _ => {}
+        }
+        if asked_at is .Some(t) { if std.sys.Clock.now() > t + 8_000_000_000u64 { return false } }
+    }
+    false
+}

@@ -1,0 +1,70 @@
+/// Profile pictures from the cache folder, drawn in place of the drawn portraits.
+namespace zazap_ui_app
+
+/// One picture at one size. A missing or damaged file keeps an empty image, so it is read once.
+@derive(Eq)
+pub struct Photo { pub name: str, pub side: u64, pub image: ui.ImageId }
+
+priv const MAX_PHOTOS: u64 = 96u64
+/// The list and the call screen are the two sizes that matter; the others are close to the first.
+priv const ROW_PORTRAIT: f32 = 34.5
+priv const CALL_PORTRAIT: f32 = 104.0
+/// Side of the picture sent with a notice.
+priv const NOTICE_SIDE: u64 = 96u64
+
+priv fn photo_side(density: f32, size: f32) -> u64 {
+    std.num.clamp<u64>(std.f32.ceil(if size > 60.0 { CALL_PORTRAIT } else { ROW_PORTRAIT } * density).to_u64(), 16u64, 512u64)
+}
+
+priv fn photo_of(d: Demo, name: str, size: f32) -> Option<ui.ImageId> {
+    if name.is_empty() || d.app.settings.privacy_blur { return .None }
+    let side = photo_side(d.glyphs.density, size)
+    let best: Option<ui.ImageId> = .None
+    for p in d.photos {
+        if p.name == name && !p.image.is_none() { best = .Some(p.image); if p.side == side { break } }
+    }
+    best
+}
+
+/// A round portrait: the picture called `name` when there is one, the drawing `look` otherwise.
+fn portrait(mut v: ui.View<Msg>, d: Demo, key: str, name: str, look: zazap_ui.AvatarSpec, size: f32) {
+    match photo_of(d, name, size) {
+        .Some(image) => { v.image(key, ui.Size { w: size, h: size }, image); v.decorative() }
+        .None => avatar(mut v, key, look, d.app.theme, size),
+    }
+}
+
+/// The centred square of a cached picture, `side` pixels wide.
+priv fn photo_raster(dir: str, name: str, side: u64) -> Option<zazap_ui.Raster> needs { std.sys.Fs } {
+    let path = cache_path(dir, name) ?? return .None
+    match read_bounded(path, zazap_ui.MAX_DOC_BYTES) {
+        Loaded.Bytes(bytes) => {
+            try { .Some(zazap_ui.shrink_raster(zazap_ui.crop_raster(zazap_ui.decode_raster(bytes)?, 1u64, 1u64), side)) } catch { zazap_ui.RasterError { .. } => .None }
+        }
+        _ => .None,
+    }
+}
+
+/// Loads one missing picture per turn, so a long list still answers input.
+fn load_photos(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, rows: [u64]) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if d.cache_dir.is_empty() { return false }
+    for name in zazap_ui.photos_in_view(d.app, rows) {
+        let in_call = name == zazap_ui.photo_name(d.app.call.contact) && zazap_ui.in_call(d.app)
+        let side = photo_side(d.glyphs.density, if in_call { CALL_PORTRAIT } else { ROW_PORTRAIT })
+        let known = for p in d.photos { if p.side == side && p.name == name { break true } } else { false }
+        if known { continue }
+        if d.photos.len() >= MAX_PHOTOS { for p in std.mem.take(mut d.photos) { if !p.image.is_none() { d.stale.push(p.image) } } }
+        let image = ui.ImageId.none()
+        if photo_raster(d.cache_dir, name, side) is .Some(pic) { image = upload(mut r, zazap_ui.round_raster(pic)) }
+        d.photos.push(Photo { name: name.clone(), side, image })
+        return true
+    }
+    false
+}
+
+/// The picture sent to the desktop with a notice, or `.None` when there is no file.
+fn notice_picture(d: Demo, name: str) -> Option<platform.Picture> needs { std.sys.Fs } {
+    if name.is_empty() || d.cache_dir.is_empty() { return .None }
+    let pic = zazap_ui.round_raster(photo_raster(d.cache_dir, name, NOTICE_SIDE) ?? return .None)
+    .Some(platform.Picture { w: pic.w, h: pic.h, rgba: pic.rgba.clone() })
+}

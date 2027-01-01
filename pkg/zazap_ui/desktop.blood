@@ -1,0 +1,418 @@
+/// What the app tells the desktop and hears from it: screen lock, notices, tray and file dialogs.
+/// Everything here is a decision; `apps/zazap-ui` carries it out.
+namespace zazap_ui
+
+// ---- Screen lock ----
+
+@derive(Copy, Eq, Show)
+pub enum LockForm { None, Create, Remove }
+
+/// Work the adapter does because it needs random numbers, files or time.
+@derive(Eq, Show)
+pub enum LockJob {
+    Create(str),
+    Check(str),
+    Remove(str),
+    Erase,
+}
+
+@derive(Eq, Show)
+pub struct LockUi {
+    pub phase: wadesk.LockState,
+    pub form: LockForm,
+    pub typed: str,
+    pub again: str,
+    /// Text of the last problem, as a catalogue key.
+    pub error: str,
+    /// Wrong passcodes in a row; kept on disk so that restarting does not clear the wait.
+    pub fails: u32,
+    pub wait_s: u32,
+    /// The person asked what to do without the passcode.
+    pub forgot: bool,
+    pub job: Option<LockJob>,
+}
+
+@derive(Eq, Show)
+pub enum LockUiEvent {
+    Now,
+    Form(LockForm),
+    Typed(str),
+    Again(str),
+    Submit,
+    /// The adapter finished the job.
+    Done(bool),
+    /// One second of waiting went by.
+    Second,
+    Forgot,
+    Erase,
+}
+
+pub fn new_lock() -> LockUi {
+    LockUi { phase: wadesk.LockState.Unconfigured, form: LockForm.None, typed: "", again: "", error: "", fails: 0u32, wait_s: 0u32, forgot: false, job: .None }
+}
+
+pub fn is_locked(l: LockUi) -> bool { l.phase is wadesk.LockState.Locked || l.phase is wadesk.LockState.LockedOut }
+
+/// Seconds to wait after `fails` wrong passcodes in a row: four free tries, then 30 s doubling up
+/// to 15 minutes.
+pub fn lockout_seconds(fails: u32) -> u32 {
+    if fails < 5u32 { return 0u32 }
+    let wait = 30u32
+    for _i in 5u32..std.num.min<u32>(fails, 10u32) { wait = wait * 2u32 }
+    std.num.min<u32>(wait, 900u32)
+}
+
+fn lock_phase(mut l: LockUi, ev: wadesk.LockEvent) -> bool {
+    match wadesk.lock_state_step(l.phase, ev) {
+        .Ok(next) => { l.phase = next; true }
+        .Err(_) => false,
+    }
+}
+
+priv fn clear_typed(mut l: LockUi) {
+    l.typed = ""
+    l.again = ""
+}
+
+/// Starts the app with a saved passcode: the screen is locked, still waiting if it was.
+pub fn start_locked(mut l: LockUi, fails: u32) {
+    l.phase = wadesk.LockState.Locked
+    l.fails = fails
+    l.wait_s = lockout_seconds(fails)
+    if l.wait_s > 0u32 { l.phase = wadesk.LockState.LockedOut }
+}
+
+priv fn submit_lock(mut l: LockUi) {
+    if !(l.job is .None) { return }
+    let short = l.typed.len() < wadesk.MIN_PASSCODE_LEN
+    match l.phase {
+        wadesk.LockState.Unconfigured => {
+            if !(l.form is LockForm.Create) { return }
+            if short || l.typed.len() > wadesk.MAX_PASSCODE_LEN { l.error = "Use de 4 a 64 caracteres."; return }
+            if l.typed != l.again { l.error = "As senhas não são iguais."; return }
+            l.job = .Some(LockJob.Create(l.typed.clone()))
+        }
+        wadesk.LockState.Unlocked => { if l.form is LockForm.Remove && !l.typed.is_empty() { l.job = .Some(LockJob.Remove(l.typed.clone())) } }
+        wadesk.LockState.Locked => { if !l.typed.is_empty() { l.job = .Some(LockJob.Check(l.typed.clone())) } }
+        wadesk.LockState.LockedOut => {}
+    }
+}
+
+/// One more wrong passcode, wherever it was typed: unlocking and removing share the count and the
+/// wait. Returns true when that locked the screen.
+priv fn wrong_passcode(mut l: LockUi) -> bool {
+    l.fails = std.num.min<u32>(l.fails + 1u32, 99u32)
+    l.error = "Senha incorreta."
+    let wait = lockout_seconds(l.fails)
+    if wait == 0u32 { return false }
+    let open = l.phase is wadesk.LockState.Unlocked
+    if open { let _ = lock_phase(mut l, wadesk.LockEvent.Lock) }
+    l.form = LockForm.None
+    l.wait_s = wait
+    let _ = lock_phase(mut l, wadesk.LockEvent.UnlockFail)
+    open
+}
+
+priv fn finish_lock(mut l: LockUi, ok: bool) -> bool {
+    let job = l.job.clone() ?? return false
+    l.job = .None
+    clear_typed(mut l)
+    l.error = ""
+    match job {
+        LockJob.Create(_) => {
+            if ok && lock_phase(mut l, wadesk.LockEvent.SetupPasscode) { l.form = LockForm.None; l.fails = 0u32 } else { l.error = "Não consegui guardar a senha." }
+        }
+        LockJob.Remove(_) => {
+            if !(l.phase is wadesk.LockState.Unlocked) { return false }
+            if !ok { return wrong_passcode(mut l) }
+            if lock_phase(mut l, wadesk.LockEvent.DisablePasscode) { l.form = LockForm.None; l.fails = 0u32 }
+        }
+        LockJob.Check(_) => {
+            if !(l.phase is wadesk.LockState.Locked) { return false }
+            if !ok { return wrong_passcode(mut l) }
+            let _ = lock_phase(mut l, wadesk.LockEvent.UnlockSuccess)
+            l.fails = 0u32
+            l.forgot = false
+        }
+        LockJob.Erase => {
+            if ok && lock_phase(mut l, wadesk.LockEvent.Erase) { l.fails = 0u32; l.wait_s = 0u32; l.forgot = false } else { l.error = "Não consegui apagar a senha." }
+        }
+    }
+    false
+}
+
+/// Applies one event. Returns true when the screen locked now.
+pub fn lock_apply(mut l: LockUi, ev: LockUiEvent) -> bool {
+    match ev {
+        LockUiEvent.Now => {
+            if !lock_phase(mut l, wadesk.LockEvent.Lock) { return false }
+            clear_typed(mut l)
+            l.error = ""
+            l.form = LockForm.None
+            l.job = .None
+            return true
+        }
+        LockUiEvent.Form(f) => {
+            let fits = match f {
+                LockForm.None => true,
+                LockForm.Create => l.phase is wadesk.LockState.Unconfigured,
+                LockForm.Remove => l.phase is wadesk.LockState.Unlocked,
+            }
+            if fits && l.job is .None { l.form = f; clear_typed(mut l); l.error = "" }
+        }
+        LockUiEvent.Typed(text) => { if l.job is .None { l.typed = merge_hidden(l.typed, text); l.error = "" } }
+        LockUiEvent.Again(text) => { if l.job is .None { l.again = merge_hidden(l.again, text); l.error = "" } }
+        LockUiEvent.Submit => submit_lock(mut l),
+        LockUiEvent.Done(ok) => return finish_lock(mut l, ok),
+        LockUiEvent.Second => {
+            if !(l.phase is wadesk.LockState.LockedOut) { return false }
+            if l.wait_s > 0u32 { l.wait_s = l.wait_s - 1u32 }
+            if l.wait_s == 0u32 { let _ = lock_phase(mut l, wadesk.LockEvent.Reset); l.error = "" }
+        }
+        LockUiEvent.Forgot => { if is_locked(l) { l.forgot = !l.forgot } }
+        LockUiEvent.Erase => { if is_locked(l) && l.forgot && l.job is .None { l.job = .Some(LockJob.Erase) } }
+    }
+    false
+}
+
+/// A bullet for each character: what the field shows and what screen readers hear.
+pub fn hidden_text(secret: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < secret.len() {
+        out.push("•")
+        at = at + std.num.max<u64>(1u64, std.text.scalar_len(secret.byte(at)))
+    }
+    out
+}
+
+priv fn char_cut(text: str, count: u64) -> u64 {
+    let at = 0u64
+    let n = 0u64
+    while at < text.len() && n < count {
+        at = at + std.num.max<u64>(1u64, std.text.scalar_len(text.byte(at)))
+        n += 1u64
+    }
+    std.num.min<u64>(at, text.len())
+}
+
+/// The toolkit has no password field, so the text field shows bullets and this recovers the edit:
+/// the bullets left at each end are kept characters, whatever is between them was typed.
+pub fn merge_hidden(secret: str, shown: str) -> str {
+    let total = hidden_text(secret).len() / 3u64
+    let typed = shown.clone()
+    let head = 0u64
+    while head < total && typed.starts_with("•") { typed = typed[3u64..typed.len()].clone(); head += 1u64 }
+    let tail = 0u64
+    while head + tail < total && typed.ends_with("•") { typed = typed[0u64..typed.len() - 3u64].clone(); tail += 1u64 }
+    let first = secret[0u64..char_cut(secret, head)]
+    let last = secret[char_cut(secret, total - tail)..secret.len()]
+    "${first}${typed}${last}"
+}
+
+/// A saved passcode: what to check against, never the passcode itself.
+@derive(Eq)
+pub struct Passcode {
+    pub salt: [u8; 16],
+    pub rounds: u32,
+    pub hash: Vec<u8>,
+    pub fails: u32,
+}
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for b in bytes {
+        let hi = (b >> 4u8).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push(digits[hi..hi + 1u64])
+        out.push(digits[lo..lo + 1u64])
+    }
+    out
+}
+
+priv fn bytes_of_hex(text: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if text.len() % 2u64 != 0u64 { return .None }
+    for i in 0..text.len() / 2u64 {
+        let value = 0u8
+        for j in 0..2u64 {
+            let b = text.byte(i * 2u64 + j)
+            let digit = if b >= 48u8 && b <= 57u8 { b - 48u8 } else if b >= 97u8 && b <= 102u8 { b - 87u8 } else { return .None }
+            value = value * 16u8 + digit
+        }
+        out.push(value)
+    }
+    .Some(move out)
+}
+
+pub fn passcode_encode(p: Passcode) -> str { "zazap-lock 1\nrounds=${p.rounds}\nsalt=${hex_of(p.salt)}\nhash=${hex_of(p.hash)}\nfails=${p.fails}\n" }
+
+/// Reads a saved passcode. Anything odd is `.None`, and the caller must keep the screen locked
+/// instead of treating a damaged file as "no passcode".
+pub fn passcode_decode(text: str) -> Option<Passcode> {
+    let salt: Option<Vec<u8>> = .None
+    let hash: Option<Vec<u8>> = .None
+    let rounds = 0u32
+    let fails = 0u32
+    let first = true
+    for line in text.lines() {
+        if first { if line != "zazap-lock 1" { return .None }; first = false; continue }
+        let eq = std.text.find(line, "=") ?? return .None
+        let value = line[eq + 1u64..line.len()].clone()
+        match line[0u64..eq].clone() {
+            "salt" => salt = bytes_of_hex(value),
+            "hash" => hash = bytes_of_hex(value),
+            "rounds" => rounds = std.num.min<u64>(std.num.parse_u64(value) ?? 0u64, 4_000_000_000u64).to_u32(),
+            "fails" => fails = std.num.min<u64>(std.num.parse_u64(value) ?? 99u64, 99u64).to_u32(),
+            _ => return .None,
+        }
+    }
+    let .Some(s) = salt else { return .None }
+    let .Some(h) = hash else { return .None }
+    if s.len() != 16u64 || h.len() != 32u64 || rounds < wadesk.MIN_PBKDF2_ITERATIONS || rounds > wadesk.MAX_PBKDF2_ITERATIONS { return .None }
+    let fixed = [0u8; 16]
+    for i in 0..16u64 { fixed[i] = s[i] }
+    .Some(Passcode { salt: fixed, rounds, hash: move h, fails })
+}
+
+/// Waits offered before locking on its own, in seconds.
+pub fn idle_choices() -> Vec<u32> { [0u32, 60u32, 300u32, 900u32, 3600u32] }
+
+pub fn idle_label(locale: str, seconds: u32) -> str {
+    if seconds == 0u32 { return tr(locale, "Nunca") }
+    if seconds < 3600u32 { return tr_count(locale, (seconds / 60u32).to_u64(), "Depois de {0} minuto", "Depois de {0} minutos") }
+    tr_count(locale, (seconds / 3600u32).to_u64(), "Depois de {0} hora", "Depois de {0} horas")
+}
+
+// ---- Notices ----
+
+/// Something to show outside the window.
+@derive(Eq, Show)
+pub struct Notice {
+    /// Conversation it opens; the next one of the same conversation replaces it.
+    pub chat: Option<u64>,
+    pub title: str,
+    pub body: str,
+    /// Name of the profile picture to show; empty when who wrote stays hidden.
+    pub photo: str,
+    pub silent: bool,
+}
+
+pub const NOTICE_BODY_MAX: u64 = 180u64
+
+/// Cuts at a character boundary, unlike a cut by bytes.
+pub fn shorten(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    let at = max
+    while at > 0u64 && (text.byte(at) & 0xC0u8) == 0x80u8 { at = at - 1u64 }
+    "${text[0u64..at]}…"
+}
+
+/// The notice for a message, or `.None` when the settings say to stay quiet. A locked screen or
+/// hidden messages never show who wrote or what.
+pub fn notice_for(s: AppState, chat: u64, body: str) -> Option<Notice> {
+    let decision = wadesk.decide_notification(s.settings, wadesk.NotificationContext { chat_muted: is_muted(s, chat), app_focused: s.window_focused && !is_locked(s.lock) })
+    let open = decision is wadesk.NotificationDecision.Allow
+    if !open && !(decision is wadesk.NotificationDecision.AllowWithoutPreview) { return .None }
+    let silent = !s.settings.notification_sounds
+    let l = locale_of(s)
+    if is_locked(s.lock) || s.settings.privacy_blur { return .Some(Notice { chat: .Some(chat), title: "Zazap", body: tr(l, "Nova mensagem"), photo: "", silent }) }
+    let ix = contact_index(s, chat) ?? return .None
+    .Some(Notice { chat: .Some(chat), title: s.contacts[ix].name.clone(), body: if open { shorten(body, NOTICE_BODY_MAX) } else { tr(l, "Nova mensagem") }, photo: photo_name(chat), silent })
+}
+
+/// Conversations with unread messages, outside the archive.
+pub fn unread_chats(s: AppState) -> u64 {
+    let n = 0u64
+    for c in s.contacts { if c.unread > 0u64 && !is_archived(s, c.id) { n += 1u64 } }
+    n
+}
+
+/// Unread conversations that may be counted outside the window. A locked screen says nothing, and
+/// without an account there is nothing to say.
+pub fn shown_unread(s: AppState) -> u64 {
+    if is_locked(s.lock) || !(s.link is LinkPhase.Linked) || !s.settings.taskbar_badge { return 0u64 }
+    unread_chats(s)
+}
+
+// ---- Tray ----
+
+@derive(Copy, Eq, Show)
+pub enum TrayAct { Open, Dnd, Lock, Quit }
+
+pub fn all_tray_acts() -> Vec<TrayAct> { [TrayAct.Open, TrayAct.Dnd, TrayAct.Lock, TrayAct.Quit] }
+
+pub struct TrayLine { pub act: TrayAct, pub text: str, pub checked: Option<bool> }
+
+/// The tray menu. Locking is offered only when there is a passcode to unlock with.
+pub fn tray_lines(s: AppState) -> Vec<TrayLine> {
+    let l = locale_of(s)
+    let out: Vec<TrayLine> = [TrayLine { act: TrayAct.Open, text: tr(l, "Abrir o Zazap"), checked: .None }, TrayLine { act: TrayAct.Dnd, text: tr(l, "Não perturbe"), checked: .Some(s.settings.dnd) }]
+    if s.lock.phase is wadesk.LockState.Unlocked { out.push(TrayLine { act: TrayAct.Lock, text: tr(l, "Bloquear agora"), checked: .None }) }
+    out.push(TrayLine { act: TrayAct.Quit, text: tr(l, "Sair do Zazap"), checked: .None })
+    out
+}
+
+pub fn tray_detail(s: AppState) -> str {
+    if is_locked(s.lock) { return tr(locale_of(s), "O Zazap está bloqueado") }
+    if !(s.link is LinkPhase.Linked) { return tr(locale_of(s), "Vincule este computador") }
+    let n = shown_unread(s)
+    if n == 0u64 { return tr(locale_of(s), "Nenhuma mensagem nova") }
+    tr_count(locale_of(s), n, "{0} conversa não lida", "{0} conversas não lidas")
+}
+
+/// Window title, with the unread count where the taskbar shows it.
+pub fn window_title(s: AppState) -> str {
+    let n = shown_unread(s)
+    if n == 0u64 { "Zazap" } else { "(${n}) Zazap" }
+}
+
+/// What this desktop offers, learned when the app starts. Settings say so when something is missing.
+@derive(Copy, Eq, Show)
+pub struct DesktopFacts {
+    pub notices: bool,
+    pub dialogs: bool,
+    pub tray: bool,
+}
+
+// ---- Links ----
+
+/// Only these leave for another program, and only with plain characters in them.
+pub fn is_web_link(address: str) -> bool {
+    let lower = ascii_lower(address)
+    if !lower.starts_with("https://") && !lower.starts_with("http://") && !lower.starts_with("mailto:") { return false }
+    if address.len() > 2_048u64 { return false }
+    for b in std.bytes.of_str(address) { if b <= 32u8 || b == 127u8 || b == 34u8 || b == 60u8 || b == 62u8 || b == 92u8 { return false } }
+    true
+}
+
+/// What is handed over. A mail link may only say to whom, about what and the text: some mail
+/// programs also take the path of a file to attach from it.
+pub fn safe_link(address: str) -> str {
+    if !ascii_lower(address).starts_with("mailto:") { return address.clone() }
+    let mark = std.text.find(address, "?") ?? return address.clone()
+    let out = address[0u64..mark].clone()
+    let first = true
+    let rest = address[mark + 1u64..address.len()].clone()
+    for part in rest.split("&") {
+        let end = std.text.find(part, "=") ?? part.len()
+        let name = ascii_lower(part[0u64..end].clone())
+        if name != "subject" && name != "body" { continue }
+        out.push(if first { "?" } else { "&" })
+        out.push(part)
+        first = false
+    }
+    out
+}
+
+/// The first link of a message, without the punctuation that ends the sentence.
+pub fn first_link(text: str) -> Option<str> {
+    for word in std.text.split(text.replace("\n", " "), " ") {
+        let w = word.clone()
+        while !w.is_empty() && (w.ends_with(".") || w.ends_with(",") || w.ends_with(")") || w.ends_with("!") || w.ends_with("?") || w.ends_with(";") || w.ends_with(":")) { w = w[0u64..w.len() - 1u64].clone() }
+        if w.starts_with("(") { w = w[1u64..w.len()].clone() }
+        if w.len() > 10u64 && is_web_link(w) { return .Some(w) }
+    }
+    .None
+}

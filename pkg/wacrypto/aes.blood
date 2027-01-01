@@ -167,20 +167,44 @@ priv fn mix_columns(mut s: [u8; 16], inv: bool) {
     }
 }
 
-pub fn Aes256.encrypt_block(a: Aes256, block: [u8; 16]) -> [u8; 16] {
+pub fn Aes256.encrypt_block(a: Aes256, block: [u8; 16]) -> [u8; 16] { encrypt_rounds(a.rk, 14u64, block) }
+
+priv fn encrypt_rounds(rk: [u8; 240], rounds: u64, block: [u8; 16]) -> [u8; 16] {
     let s = block
-    add_round_key(mut s, a.rk, 0u64)
-    for round in 1..14u64 {
+    add_round_key(mut s, rk, 0u64)
+    for round in 1..rounds {
         sub_bytes(mut s, false)
         shift_rows(mut s, false)
         mix_columns(mut s, false)
-        add_round_key(mut s, a.rk, round)
+        add_round_key(mut s, rk, round)
     }
     sub_bytes(mut s, false)
     shift_rows(mut s, false)
-    add_round_key(mut s, a.rk, 14u64)
+    add_round_key(mut s, rk, rounds)
     s
 }
+
+/// AES with a 128-bit key, one direction: call media uses it only to make a key stream.
+pub struct Aes128 { priv rk: [u8; 240] }
+
+pub fn Aes128.new(key: [u8; 16]) -> Aes128 {
+    let rk = [0u8; 240]
+    for i in 0..16u64 { rk[i] = key[i] }
+    for word in 4..44u64 {
+        let t = [0u8; 4]
+        for j in 0..4u64 { t[j] = rk[word * 4u64 - 4u64 + j] }
+        if word % 4u64 == 0u64 {
+            let first = t[0]
+            for j in 0..3u64 { t[j] = SBOX[t[j + 1u64].to_u64()] }
+            t[3] = SBOX[first.to_u64()]
+            t[0] = t[0] ^ RCON[word / 4u64]
+        }
+        for j in 0..4u64 { rk[word * 4u64 + j] = rk[word * 4u64 - 16u64 + j] ^ t[j] }
+    }
+    Aes128 { rk }
+}
+
+pub fn Aes128.encrypt_block(a: Aes128, block: [u8; 16]) -> [u8; 16] { encrypt_rounds(a.rk, 10u64, block) }
 
 pub fn Aes256.decrypt_block(a: Aes256, block: [u8; 16]) -> [u8; 16] {
     let s = block

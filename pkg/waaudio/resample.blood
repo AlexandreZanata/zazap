@@ -1,0 +1,69 @@
+/// Brings SILK's 8, 12 or 16 kHz up to 48 kHz exactly as the reference does.
+namespace waaudio
+
+struct Resampler { khz: u64, delay: u64, step: i64, smooth: Vec<i64>, fir: Vec<i64>, held: Vec<i64> }
+
+fn new_resampler(khz: u64) -> Resampler {
+    let row = if khz == 8u64 { 0u64 } else if khz == 12u64 { 1u64 } else { 2u64 }
+    let hz = khz.to_i64() * 1000i64
+    let step = (hz << 15i64) / 48000i64 << 2i64
+    while step * 48000i64 >> 16i64 < hz << 1i64 { step += 1i64 }
+    Resampler { khz: khz, delay: RESAMPLER_DELAY[row * 5u64 + 4u64].to_u64(), step: step, smooth: Vec.filled(6u64, 0i64), fir: Vec.filled(8u64, 0i64), held: Vec.filled(16u64, 0i64) }
+}
+
+const DOUBLE_A: [i64; 3] = [1746i64, 14986i64, -26453i64]
+const DOUBLE_B: [i64; 3] = [6854i64, 25769i64, -9994i64]
+
+/// Doubles the rate of one sample with three all-pass steps for each of the two results.
+priv fn double_one(mut r: Resampler, x: i64, mut out: Vec<i64>) {
+    for half in 0..2u64 {
+        let v = x << 10i64
+        for i in 0..3u64 {
+            let k = if half == 0u64 { DOUBLE_A[i] } else { DOUBLE_B[i] }
+            let at = 3u64 * half + i
+            let y = wrap32(v - r.smooth[at])
+            let d = if i == 2u64 { y + mul_wb(y, k) } else { mul_wb(y, k) }
+            let next = wrap32(r.smooth[at] + d)
+            r.smooth[at] = wrap32(v + d)
+            v = next
+        }
+        out.push(sat16(round_shift(v, 10i64)))
+    }
+}
+
+priv fn run(mut r: Resampler, x: [i64], from: u64, count: u64, mut out: Vec<i64>) {
+    let at = from
+    let left = count
+    while left > 0u64 {
+        let n = std.num.min<u64>(left, 10u64 * r.khz)
+        let buf = r.fir.clone()
+        for i in 0..n { double_one(mut r, x[at + i], mut buf) }
+        let p = 0i64
+        while p < n.to_i64() << 17i64 {
+            let t = ((p & 0xFFFFi64) * 12i64 >> 16i64).to_u64()
+            let b = (p >> 16i64).to_u64()
+            let s = 0i64
+            for j in 0..4u64 { s += buf[b + j] * FRAC_FIR[4u64 * t + j].to_i64() + buf[b + 7u64 - j] * FRAC_FIR[4u64 * (11u64 - t) + j].to_i64() }
+            out.push(sat16(round_shift(s, 15i64)))
+            p += r.step
+        }
+        let tail: Vec<i64> = []
+        for i in 0..8u64 { tail.push(buf[2u64 * n + i]) }
+        r.fir = tail
+        at += n
+        left = left - n
+    }
+}
+
+/// `count` samples of `x` from `from` on, at 48 kHz.
+fn resample(mut r: Resampler, x: [i64], from: u64, count: u64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let n = r.khz - r.delay
+    let head: Vec<i64> = []
+    for i in 0..r.delay { head.push(r.held[i]) }
+    for i in 0..n { head.push(x[from + i]) }
+    run(mut r, head, 0u64, r.khz, mut out)
+    run(mut r, x, from + n, count - r.khz, mut out)
+    for i in 0..r.delay { r.held[i] = x[from + count - r.delay + i] }
+    out
+}

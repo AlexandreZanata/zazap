@@ -1,0 +1,126 @@
+/// Opens the WebSocket through a proxy: connect to the proxy, ask for the tunnel, then TLS and the
+/// upgrade with the real server inside it. The proxy sees the server's name and encrypted bytes.
+namespace watransport
+
+@derive(Copy)
+pub enum TunnelError {
+    /// The proxy itself could not be reached.
+    Unreachable,
+    Proxy(ProxyFault),
+    Timeout,
+    Tls,
+    Upgrade,
+}
+
+/// Where the WebSocket lives: `wss://host:port target`.
+pub struct WsPlace { host: str, port: u16, target: str }
+
+/// Waits for bytes until `deadline` on the monotonic clock.
+priv fn wait_until(fd: std.os.Fd, deadline: u64) -> bool needs { std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= deadline { return false }
+    try {
+        let p = std.sys.Poll.open()?
+        defer { std.sys.Poll.close(mut p) ?? {} }
+        std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1u64 }, std.sys.Interest.of(std.sys.InterestFlag.Readable))?
+        let out: Vec<std.sys.PollEvent> = []
+        std.sys.Poll.wait(mut p, mut out, .Some(deadline - now))? > 0u64
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Has the whole conversation with the proxy on a connected socket.
+pub fn run_proxy_talk(fd: std.os.Fd, mut talk: ProxyTalk, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { TunnelError } {
+    let out = talk.begin()
+    let buf = std.bytes.Bytes.new()
+    loop {
+        if !out.is_empty() { try { std.sys.Net.send(fd, out)? } catch { std.sys.IoError { .. } => fail TunnelError.Unreachable } }
+        let need = talk.wants()
+        if need == 0u64 { break }
+        buf.clear()
+        while buf.len() < need {
+            if !wait_until(fd, deadline) { fail TunnelError.Timeout }
+            let n = try { std.sys.Net.recv_upto(fd, mut buf, need - buf.len())? } catch { std.sys.IoError { .. } => fail TunnelError.Unreachable }
+            if n == 0u64 { fail TunnelError.Proxy(ProxyFault.Malformed) }
+        }
+        out = talk.feed(buf.view_of())
+    }
+    if !(talk.phase is ProxyPhase.Open) { fail TunnelError.Proxy(talk.fault ?? ProxyFault.Malformed) }
+}
+
+/// A socket connected to the proxy. Private addresses are fine here: the person typed this one.
+priv fn reach_proxy(route: ProxyRoute, deadline: u64) -> std.os.Fd needs { std.sys.Net, std.sys.Clock, http.HostLookup } fails { TunnelError } {
+    let addrs: Vec<str> = try { let _ = std.sys.IpAddr.parse(route.host)?; [route.host.clone()] } catch {
+        std.Malformed { .. } => http.HostLookup.resolve(route.host) ?? { fail TunnelError.Unreachable },
+    }
+    for a in addrs {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail TunnelError.Timeout }
+        let left = deadline - now
+        try {
+            let to = std.sys.SocketAddr.parse_ip(a, route.port)?
+            return std.sys.Net.connect(to, .Some(std.os.Timespec { sec: (left / 1_000_000_000u64).to_i64(), nsec: (left % 1_000_000_000u64).to_i64() }))?
+        } catch { std.Malformed { .. } => continue, std.sys.IoError { .. } => continue }
+    }
+    fail TunnelError.Unreachable
+}
+
+priv fn random16() -> Option<[u8; 16]> needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(16u64) ?? return .None
+    if bytes.len() != 16u64 { return .None }
+    let out = [0u8; 16]
+    for i in 0..16u64 { out[i] = bytes[i] }
+    .Some(out)
+}
+
+priv fn random32() -> Option<[u8; 32]> needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(32u64) ?? return .None
+    if bytes.len() != 32u64 { return .None }
+    let out = [0u8; 32]
+    for i in 0..32u64 { out[i] = bytes[i] }
+    .Some(out)
+}
+
+priv fn client_config(host: str, roots: tls.TrustStore) -> Option<tls.ClientConfig> {
+    try { .Some(tls.ClientConfig { server_name: tls.ServerName.parse(host)?, roots: roots.clone(), alpn: ["http/1.1"] }) } catch { tls.BadServerName { .. } => .None }
+}
+
+priv fn secure_tunnel(move fd: std.os.Fd, place: WsPlace, headers: [(str, str)], protocol: Option<str>, max_frame_bytes: u64, roots: tls.TrustStore, deadline: u64) -> http.WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { TunnelError } {
+    let config = match client_config(place.host, roots) { .Some(c) => c, .None => { std.sys.Net.close_quiet(move fd); fail TunnelError.Tls } }
+    let (seed, once) = match (random32(), random16()) { (.Some(a), .Some(b)) => (a, b), _ => { std.sys.Net.close_quiet(move fd); fail TunnelError.Tls } }
+    let now = std.sys.Clock.now()
+    let left_ms = if deadline > now { (deadline - now) / 1_000_000u64 } else { 0u64 }
+    let hs = try { tls.io.Handshake.client(move config, move fd, seed, std.sys.Clock.wall(), now / 1_000_000u64, left_ms)? } catch { _ => fail TunnelError.Tls }
+    let sock = try { http.Socket.handshake(move hs, deadline)? } catch { _ => fail TunnelError.Tls }
+    let host_header = if place.port == 443u16 { place.host.clone() } else { "${place.host}:${place.port}" }
+    let made = try http.WsClient.connect(host_header, place.target, once, headers, protocol, http.WsClientConfig { max_frame_bytes, max_message_bytes: max_frame_bytes })
+    let client = match move made { .Ok(c) => c, .Err(_) => { sock.close_before(0u64); fail TunnelError.Upgrade } }
+    try { http.WsConn.from_socket(move sock, move client, deadline)? } catch { _ => fail TunnelError.Upgrade }
+}
+
+/// Connects through `route` with an explicit list of trusted authorities.
+pub fn WsTransport.connect_through_with_roots(place: WsPlace, headers: [(str, str)], protocol: Option<str>, route: ProxyRoute, timeout_ms: u64, max_frame_bytes: u64, roots: tls.TrustStore) -> WsTransport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { TunnelError } {
+    let deadline = std.sys.Clock.now() + timeout_ms * 1_000_000u64
+    let fd = reach_proxy(route, deadline)?
+    let talk = ProxyTalk.new(route, place.host, place.port)
+    match move try run_proxy_talk(fd, mut talk, deadline) {
+        .Ok(_) => {}
+        .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
+    }
+    // A socket that waits by itself would ignore every time limit from here on.
+    let ready = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    if !ready { std.sys.Net.close_quiet(move fd); fail TunnelError.Unreachable }
+    let conn = secure_tunnel(move fd, place, headers, protocol, max_frame_bytes, roots, deadline)?
+    WsTransport { conn, phase: TransportPhase.Open, max_frame_bytes }
+}
+
+/// Connects through `route` trusting the system's authorities.
+pub fn WsTransport.connect_through(place: WsPlace, headers: [(str, str)], protocol: Option<str>, route: ProxyRoute, timeout_ms: u64, max_frame_bytes: u64) -> WsTransport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { TunnelError } {
+    let roots = try { tls.TrustStore.system()? } catch { _ => fail TunnelError.Tls }
+    WsTransport.connect_through_with_roots(place, headers, protocol, route, timeout_ms, max_frame_bytes, roots)?
+}
+
+/// Connects through `route` trusting only the authorities in `pem`. For checks on this computer.
+pub fn WsTransport.connect_through_trusting(place: WsPlace, headers: [(str, str)], protocol: Option<str>, route: ProxyRoute, timeout_ms: u64, max_frame_bytes: u64, pem: str) -> WsTransport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { TunnelError } {
+    let roots = try { tls.TrustStore.from_pem(std.bytes.of_str(pem))? } catch { _ => fail TunnelError.Tls }
+    WsTransport.connect_through_with_roots(place, headers, protocol, route, timeout_ms, max_frame_bytes, roots)?
+}
