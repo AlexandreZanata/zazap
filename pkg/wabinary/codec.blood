@@ -15,8 +15,11 @@ pub enum CodecErrorKind {
     DepthExceeded,
     TooLarge,
     TrailingBytes,
-    UnsupportedCompression,
+    /// The packed part of a frame is damaged, or grows past the limit.
+    BadCompression,
     InvalidFrame,
+    /// More nodes and attributes than any real message has.
+    TooManyParts,
 }
 
 @derive(Copy, Eq, Show)
@@ -288,7 +291,8 @@ priv fn read_list_size(data: [u8], mut pos: u64, tag: u8) -> u64 fails { CodecEr
     fail CodecError { kind: CodecErrorKind.InvalidListSize }
 }
 
-priv fn decode_node_at(data: [u8], mut pos: u64, depth: u64) -> Node fails { CodecError } {
+/// `left` is how many nodes and attributes this frame may still hold.
+priv fn decode_node_at(data: [u8], mut pos: u64, depth: u64, mut left: u64) -> Node fails { CodecError } {
     if depth > MAX_DEPTH {
         fail CodecError { kind: CodecErrorKind.DepthExceeded }
     }
@@ -301,6 +305,8 @@ priv fn decode_node_at(data: [u8], mut pos: u64, depth: u64) -> Node fails { Cod
     }
     let attrs: Vec<Attr> = []
     let attr_count = if lsize > 1u64 { (lsize - 1u64) / 2u64 } else { 0u64 }
+    if attr_count + 1u64 > left { fail CodecError { kind: CodecErrorKind.TooManyParts } }
+    left -= attr_count + 1u64
     for _i in 0..attr_count {
         let ktag = read_byte(data, mut pos)?
         let key = read_string(data, mut pos, ktag, true)?
@@ -315,7 +321,7 @@ priv fn decode_node_at(data: [u8], mut pos: u64, depth: u64) -> Node fails { Cod
             let size = read_list_size(data, mut pos, ctag)?
             let children: Vec<Node> = []
             for _j in 0..size {
-                let child = decode_node_at(data, mut pos, depth + 1u64)?
+                let child = decode_node_at(data, mut pos, depth + 1u64, mut left)?
                 children.push(child)
             }
             content = NodeContent.Children(children)
@@ -340,8 +346,8 @@ priv fn decode_node_at(data: [u8], mut pos: u64, depth: u64) -> Node fails { Cod
 }
 
 priv fn decode_at(data: [u8], start: u64) -> DecodedNode fails { CodecError } {
-    let pos = start
-    let node = decode_node_at(data, mut pos, 0u64)?
+    let (pos, left) = (start, MAX_PARTS)
+    let node = decode_node_at(data, mut pos, 0u64, mut left)?
     DecodedNode { node, next: pos }
 }
 
@@ -354,27 +360,34 @@ pub fn decode_node(data: [u8]) -> Node fails { CodecError } {
 }
 
 priv fn decode_many(data: [u8]) -> Vec<Node> fails { CodecError } {
-    let pos = 0u64
+    let (pos, left) = (0u64, MAX_PARTS)
     let out: Vec<Node> = []
     while pos < data.len() {
-        let node = decode_node_at(data, mut pos, 0u64)?
+        let node = decode_node_at(data, mut pos, 0u64, mut left)?
         out.push(node)
     }
     out
 }
 
+/// Most nodes and attributes in one frame. Each takes a few bytes on the wire and many more in memory.
+pub const MAX_PARTS: u64 = 250_000u64
+
+/// Largest node accepted from a compressed frame, so a small one cannot fill the memory.
+pub const MAX_UNPACKED: u64 = 33_554_432u64
+
+/// Reads one decrypted frame: a byte of flags, then the node, packed with zlib when bit 1 is set.
 pub fn decode_frame(data: [u8]) -> Node fails { CodecError } {
     if data.len() == 0u64 {
         fail CodecError { kind: CodecErrorKind.Truncated }
     }
     let flags = data[0]
-    if (flags & 2u8) != 0u8 {
-        fail CodecError { kind: CodecErrorKind.UnsupportedCompression }
-    }
-    if flags != 0u8 {
+    if (flags & 0xFDu8) != 0u8 {
         fail CodecError { kind: CodecErrorKind.InvalidFrame }
     }
-    decode_node(data[1..])?
+    if flags == 0u8 { return decode_node(data[1..])? }
+    let options = std.compress.deflate.Options { max_out: MAX_UNPACKED }
+    let plain = try { std.compress.deflate.inflate_zlib(data[1..], options)? } catch { _ => { fail CodecError { kind: CodecErrorKind.BadCompression } } }
+    decode_node(plain)?
 }
 
 priv fn find_token(s: str) -> Option<TokenRef> {

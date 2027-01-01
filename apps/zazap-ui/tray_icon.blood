@@ -1,0 +1,121 @@
+/// Renders a vector icon to plain pixels for the desktop's tray, which draws nothing itself.
+namespace zazap_ui_app
+
+/// Samples per pixel side.
+priv const TRAY_SUB: u64 = 4u64
+
+priv struct Inks { pick: Vec<u32>, side: u64 }
+
+priv fn unit(ix: u64) -> f32 { ICON_OPS[ix].to_f32() / 100.0 }
+
+/// Paints where `inside` holds, within the box around it.
+priv fn stamp(mut b: Inks, x0: f32, y0: f32, x1: f32, y1: f32, color: u32, inside: (f32, f32) -> bool) {
+    let last = b.side.to_f32() - 1.0
+    let (ax, bx) = (std.f32.clamp(x0, 0.0, last).to_u64(), std.f32.clamp(x1 + 1.0, 0.0, last).to_u64())
+    let (ay, by) = (std.f32.clamp(y0, 0.0, last).to_u64(), std.f32.clamp(y1 + 1.0, 0.0, last).to_u64())
+    for y in ay..by + 1u64 {
+        for x in ax..bx + 1u64 { if inside(x.to_f32() + 0.5, y.to_f32() + 0.5) { b.pick[y * b.side + x] = color } }
+    }
+}
+
+priv fn stamp_line(mut b: Inks, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: u32) {
+    let r = width * 0.5
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let long = dx * dx + dy * dy
+    stamp(mut b, std.num.min<f32>(x0, x1) - r, std.num.min<f32>(y0, y1) - r, std.num.max<f32>(x0, x1) + r, std.num.max<f32>(y0, y1) + r, color, |px, py| {
+        let along = if long <= 0.0 { 0.0 } else { std.f32.clamp(((px - x0) * dx + (py - y0) * dy) / long, 0.0, 1.0) }
+        let (ex, ey) = (px - x0 - along * dx, py - y0 - along * dy)
+        ex * ex + ey * ey <= r * r
+    })
+}
+
+priv fn stamp_tri(mut b: Inks, x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, color: u32) {
+    stamp(mut b, std.num.min<f32>(x0, std.num.min<f32>(x1, x2)), std.num.min<f32>(y0, std.num.min<f32>(y1, y2)), std.num.max<f32>(x0, std.num.max<f32>(x1, x2)), std.num.max<f32>(y0, std.num.max<f32>(y1, y2)), color, |px, py| {
+        let a = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)
+        let c = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)
+        let e = (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)
+        (a >= 0.0 && c >= 0.0 && e >= 0.0) || (a <= 0.0 && c <= 0.0 && e <= 0.0)
+    })
+}
+
+/// `kind` in `size` x `size` pixels as the tray wants them: alpha, red, green, blue.
+pub fn icon_argb(kind: Icon, size: u32, ink: u32, knockout: u32, dot: Option<u32>) -> Vec<u8> {
+    let (start, vw, vh) = icon_entry(kind)
+    let side = size.to_u64() * TRAY_SUB
+    let b = Inks { pick: Vec.filled(side * side, 0xFFFFFFFFu32), side }
+    let k = side.to_f32() / std.num.max<f32>(vw, vh)
+    let i = start
+    let color = ink
+    while i < ICON_OPS.len() {
+        match ICON_OPS[i] {
+            1i16 => { stamp_line(mut b, unit(i + 1u64) * k, unit(i + 2u64) * k, unit(i + 3u64) * k, unit(i + 4u64) * k, unit(i + 5u64) * k, color); i = i + 7u64 }
+            2i16 => {
+                let (x0, y0, cx, cy, x1, y1) = (unit(i + 1u64) * k, unit(i + 2u64) * k, unit(i + 3u64) * k, unit(i + 4u64) * k, unit(i + 5u64) * k, unit(i + 6u64) * k)
+                let (px, py) = (x0, y0)
+                for n in 1..9u64 {
+                    let s = n.to_f32() / 8.0
+                    let r = 1.0 - s
+                    let (qx, qy) = (r * r * x0 + 2.0 * r * s * cx + s * s * x1, r * r * y0 + 2.0 * r * s * cy + s * s * y1)
+                    stamp_line(mut b, px, py, qx, qy, unit(i + 7u64) * k, color)
+                    px = qx
+                    py = qy
+                }
+                i = i + 9u64
+            }
+            3i16 => {
+                let (cx, cy, r) = (unit(i + 1u64) * k, unit(i + 2u64) * k, unit(i + 3u64) * k)
+                let a0 = ICON_OPS[i + 4u64].to_f32() / 2000.0
+                let a1 = ICON_OPS[i + 5u64].to_f32() / 2000.0
+                for n in 0..24u64 {
+                    let s = a0 + (a1 - a0) * n.to_f32() / 24.0
+                    let e = a0 + (a1 - a0) * (n + 1u64).to_f32() / 24.0
+                    stamp_line(mut b, cx + r * std.f32.cos(s), cy + r * std.f32.sin(s), cx + r * std.f32.cos(e), cy + r * std.f32.sin(e), unit(i + 6u64) * k, color)
+                }
+                i = i + 8u64
+            }
+            4i16 => { stamp_tri(mut b, unit(i + 1u64) * k, unit(i + 2u64) * k, unit(i + 3u64) * k, unit(i + 4u64) * k, unit(i + 5u64) * k, unit(i + 6u64) * k, color); i = i + 7u64 }
+            5i16 => {
+                color = match ICON_OPS[i + 1u64] {
+                    0i16 => ink,
+                    1i16 => knockout,
+                    _ => (ICON_OPS[i + 2u64].to_u32() << 16u32) | (ICON_OPS[i + 3u64].to_u32() << 8u32) | ICON_OPS[i + 4u64].to_u32(),
+                }
+                i = i + 5u64
+            }
+            _ => break,
+        }
+    }
+    if dot is .Some(c) {
+        // Unread messages: a dot with a clear ring around it.
+        let (x, r) = (side.to_f32() * 0.77, side.to_f32() * 0.21)
+        stamp_line(mut b, x, x, x, x, r * 2.6, 0xFFFFFFFFu32)
+        stamp_line(mut b, x, x, x, x, r * 2.0, c)
+    }
+    resolve(b, size.to_u64())
+}
+
+priv fn resolve(b: Inks, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..size {
+        for x in 0..size {
+            let (n, r, g, bl) = (0u32, 0u32, 0u32, 0u32)
+            for sy in 0..TRAY_SUB {
+                for sx in 0..TRAY_SUB {
+                    let c = b.pick[(y * TRAY_SUB + sy) * b.side + x * TRAY_SUB + sx]
+                    if c == 0xFFFFFFFFu32 { continue }
+                    n += 1u32
+                    r += (c >> 16u32) & 255u32
+                    g += (c >> 8u32) & 255u32
+                    bl += c & 255u32
+                }
+            }
+            let all = (TRAY_SUB * TRAY_SUB).to_u32()
+            out.push((n * 255u32 / all).to_u8())
+            let d = std.num.max<u32>(n, 1u32)
+            out.push((r / d).to_u8())
+            out.push((g / d).to_u8())
+            out.push((bl / d).to_u8())
+        }
+    }
+    out
+}

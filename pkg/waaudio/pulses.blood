@@ -1,0 +1,150 @@
+/// Pulse vectors: numbering them (RFC 6716, 4.3.4.2), spreading and normalising.
+namespace waaudio
+
+/// `U(n, k)` for every n and k up to the given ones, row by row: how many vectors of n entries
+/// with k pulses start with a pulse. Rows have `k + 2` entries.
+priv fn pulse_counts(n: u64, k: u64) -> Vec<u64> {
+    let w = k + 2u64
+    let u: Vec<u64> = Vec.filled((n + 1u64) * w, 0u64)
+    u[0] = 1u64
+    for i in 1..n + 1u64 {
+        for j in 1..w { u[i * w + j] = u[(i - 1u64) * w + j] + u[i * w + j - 1u64] + u[(i - 1u64) * w + j - 1u64] }
+    }
+    u
+}
+
+/// Reads or writes the `n` entries of `y` at `at`, whose sizes add up to `k`.
+fn code_pulses(mut rc: RangeCoder, mut y: Vec<i64>, n: u64, k: u64) {
+    let u = pulse_counts(n, k)
+    let w = k + 2u64
+    let total = u[n * w + k] + u[n * w + k + 1u64]
+    if rc.writing {
+        let index = 0u64
+        let seen = 0u64
+        for back in 0..n {
+            let v = y[n - 1u64 - back]
+            let rows = back + 1u64
+            index += u[rows * w + seen]
+            seen += std.i64.unsigned_abs(v)
+            if v < 0i64 { index += u[rows * w + seen + 1u64] }
+        }
+        let _ = rc.number(index, total)
+        return
+    }
+    let index = rc.number(0u64, total)
+    let left = k
+    for i in 0..n {
+        let row = (n - i) * w
+        let negative = index >= u[row + left + 1u64]
+        if negative { index = index - u[row + left + 1u64] }
+        let keep = left
+        while u[row + keep] > index { keep = keep - 1u64 }
+        index = index - u[row + keep]
+        let size = (left - keep).to_i64()
+        y[i] = if negative { 0i64 - size } else { size }
+        left = keep
+    }
+}
+
+priv fn rotate_step(mut x: Vec<f32>, at: u64, len: u64, stride: u64, c: f32, s: f32) {
+    for i in 0..len - stride {
+        let (a, b) = (x[at + i], x[at + i + stride])
+        x[at + i + stride] = c * b + s * a
+        x[at + i] = c * a - s * b
+    }
+    if len < 2u64 * stride + 1u64 { return }
+    for back in 0..len - 2u64 * stride {
+        let i = len - 2u64 * stride - 1u64 - back
+        let (a, b) = (x[at + i], x[at + i + stride])
+        x[at + i + stride] = c * b + s * a
+        x[at + i] = c * a - s * b
+    }
+}
+
+/// Spreads few pulses over the whole band, or undoes that.
+priv fn rotate(mut x: Vec<f32>, at: u64, n: u64, forward: bool, blocks: u64, k: u64, spread: u64) {
+    if 2u64 * k >= n || spread == 0u64 { return }
+    let factor = [15u64, 10u64, 5u64]
+    let gain = n.to_f32() / (n + factor[spread - 1u64] * k).to_f32()
+    let theta = 0.5 * gain * gain
+    let c = std.f32.cos(0.5 * PI * theta)
+    let s = std.f32.cos(0.5 * PI * (1.0 - theta))
+    let stride = 0u64
+    if n >= 8u64 * blocks {
+        stride = 1u64
+        while (stride * stride + stride) * blocks + (blocks >> 2u64) < n { stride += 1u64 }
+    }
+    let len = n / blocks
+    for i in 0..blocks {
+        if forward {
+            rotate_step(mut x, at + i * len, len, 1u64, c, 0.0 - s)
+            if stride > 0u64 { rotate_step(mut x, at + i * len, len, stride, s, 0.0 - c) }
+        } else {
+            if stride > 0u64 { rotate_step(mut x, at + i * len, len, stride, s, c) }
+            rotate_step(mut x, at + i * len, len, 1u64, c, s)
+        }
+    }
+}
+
+/// Finds the `k` pulses that point closest to `x`, greedily.
+priv fn search_pulses(x: [f32], at: u64, n: u64, k: u64) -> Vec<i64> {
+    let y: Vec<i64> = Vec.filled(n, 0i64)
+    let sum = 0.0f32
+    for i in 0..n { sum += std.f32.abs(x[at + i]) }
+    let (xy, yy, used) = (0.0f32, 0.0f32, 0u64)
+    if sum > 0.000001 {
+        let scale = (k.to_f32() - 0.5) / sum
+        if k > n / 2u64 {
+            for i in 0..n {
+                let m = std.f32.floor(std.num.max<f32>(scale, 0.0) * std.f32.abs(x[at + i])).to_i64()
+                y[i] = m
+                used += m.to_u64()
+                xy += m.to_f32() * std.f32.abs(x[at + i])
+                yy += m.to_f32() * m.to_f32()
+            }
+        }
+    }
+    while used > k { for i in 0..n { if y[i] > 0i64 && used > k { y[i] = y[i] - 1i64; used = used - 1u64 } } }
+    while used < k {
+        let best = 0u64
+        let (top, low) = (-1.0f32, 1.0f32)
+        for i in 0..n {
+            let a = xy + std.f32.abs(x[at + i])
+            let e = yy + 2.0 * y[i].to_f32() + 1.0
+            // Compares a²/e without dividing.
+            if a * a * low > top * e { top = a * a; low = e; best = i }
+        }
+        xy += std.f32.abs(x[at + best])
+        yy += 2.0 * y[best].to_f32() + 1.0
+        y[best] = y[best] + 1i64
+        used += 1u64
+    }
+    for i in 0..n { if x[at + i] < 0.0 { y[i] = 0i64 - y[i] } }
+    y
+}
+
+/// Codes `n` lines at `at` as `k` pulses and leaves the decoded shape, of size `gain`, there.
+/// Returns one bit for each short block that got a pulse.
+fn code_shape(mut rc: RangeCoder, mut x: Vec<f32>, at: u64, n: u64, k: u64, spread: u64, blocks: u64, gain: f32) -> u64 {
+    let y: Vec<i64> = []
+    if rc.writing { rotate(mut x, at, n, true, blocks, k, spread); y = search_pulses(x, at, n, k) } else { y = Vec.filled(n, 0i64) }
+    code_pulses(mut rc, mut y, n, k)
+    let energy = 0.0f32
+    for v in y { energy += v.to_f32() * v.to_f32() }
+    let g = gain / std.f32.sqrt(energy)
+    for i in 0..n { x[at + i] = g * y[i].to_f32() }
+    rotate(mut x, at, n, false, blocks, k, spread)
+    if blocks <= 1u64 { return 1u64 }
+    let len = n / blocks
+    let mask = 0u64
+    for b in 0..blocks { for j in 0..len { if y[b * len + j] != 0i64 { mask = mask | (1u64 << b) } } }
+    mask
+}
+
+/// Scales `n` lines at `at` to size `gain`.
+fn normalise(mut x: Vec<f32>, at: u64, n: u64, gain: f32) {
+    let e = 0.000000000000001f32
+    for i in 0..n { e += x[at + i] * x[at + i] }
+    let g = gain / std.f32.sqrt(e)
+    for i in 0..n { x[at + i] = g * x[at + i] }
+}

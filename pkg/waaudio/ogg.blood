@@ -1,0 +1,182 @@
+/// The Ogg container with one Opus stream (RFC 3533 and RFC 7845).
+namespace waaudio
+
+/// The most sound a file may hold here: two hours.
+pub const SAMPLES_MAX: u64 = 345600000u64
+
+/// The most packets, which is two hours of the shortest ones in use (10 ms).
+priv const PACKETS_MAX: u64 = 720_000u64
+
+@derive(Copy, Eq, Show)
+pub enum AudioError { NotOgg, NotOpus, TooManyChannels, Damaged, TooLong }
+
+pub struct OpusFile {
+    pub channels: u64,
+    /// Samples to drop from the start, at 48 kHz.
+    pub skip: u64,
+    /// Volume change in 1/256 dB.
+    pub gain: i64,
+    /// Samples for each channel once `skip` is dropped.
+    pub samples: u64,
+    pub packets: Vec<Vec<u8>>,
+}
+
+priv fn crc_table() -> [u32; 256] {
+    let out = [0u32; 256]
+    for i in 0..256u64 {
+        let c = i.to_u32() << 24u32
+        for _bit in 0..8u64 { c = if (c & 0x80000000u32) != 0u32 { (c << 1u32) ^ 0x04C11DB7u32 } else { c << 1u32 } }
+        out[i] = c
+    }
+    out
+}
+
+priv fn page_crc(table: [u32; 256], data: [u8], from: u64, to: u64) -> u32 {
+    let c = 0u32
+    for i in from..to {
+        // The checksum's own four bytes count as zero.
+        let b = if i >= from + 22u64 && i < from + 26u64 { 0u32 } else { data[i].to_u32() }
+        c = (c << 8u32) ^ table[((c >> 24u32) ^ b).to_u64()]
+    }
+    c
+}
+
+priv fn read_number(data: [u8], at: u64, bytes: u64) -> u64 {
+    let out = 0u64
+    for i in 0..bytes { out = out | (data[at + i].to_u64() << (8u64 * i)) }
+    out
+}
+
+priv fn is_text(data: [u8], at: u64, word: str) -> bool {
+    if at + word.len() > data.len() { return false }
+    for i in 0..word.len() { if data[at + i] != word.byte(i) { return false } }
+    true
+}
+
+/// Takes an Ogg Opus file apart. Pages with a wrong checksum are refused.
+pub fn open_opus(data: [u8]) -> OpusFile fails { AudioError } {
+    let f = OpusFile { channels: 0u64, skip: 0u64, gain: 0i64, samples: 0u64, packets: [] }
+    let at = 0u64
+    let serial = 0u64
+    let part: Vec<u8> = []
+    let (seen, open, last, held) = (0u64, false, 0u64, 0u64)
+    let table = crc_table()
+    if !is_text(data, 0u64, "OggS") { fail AudioError.NotOgg }
+    while at + 27u64 <= data.len() {
+        if !is_text(data, at, "OggS") || data[at + 4u64] != 0u8 { fail AudioError.Damaged }
+        let count = data[at + 26u64].to_u64()
+        let body = at + 27u64 + count
+        if body > data.len() { break }
+        let size = 0u64
+        for i in 0..count { size += data[at + 27u64 + i].to_u64() }
+        let end = body + size
+        // A file cut short keeps what came before the cut.
+        if end > data.len() { break }
+        let mine = read_number(data, at + 14u64, 4u64)
+        if seen == 0u64 { serial = mine }
+        if mine != serial { at = end; continue }
+        if page_crc(table, data, at, end).to_u64() != read_number(data, at + 22u64, 4u64) { fail AudioError.Damaged }
+        let continued = (data[at + 5u64] & 1u8) != 0u8
+        if continued != open { part = []; open = false }
+        let skipping = continued && !open && part.len() == 0u64 && seen > 0u64
+        let granule = read_number(data, at + 6u64, 8u64)
+        let pos = body
+        for i in 0..count {
+            let n = data[at + 27u64 + i].to_u64()
+            if !skipping { for k in pos..pos + n { part.push(data[k]) } }
+            pos += n
+            if n == 255u64 { open = true; continue }
+            open = false
+            if skipping { skipping = false; part = []; continue }
+            take_packet(mut f, seen, part, mut held)?
+            seen += 1u64
+            part = []
+        }
+        if granule != 0xFFFFFFFFFFFFFFFFu64 { last = granule }
+        at = end
+    }
+    if seen < 2u64 { fail AudioError.NotOpus }
+    f.samples = std.num.max<u64>(std.num.min<u64>(if last > 0u64 { last } else { held }, held), f.skip) - f.skip
+    f
+}
+
+/// `held` counts the sound so far. Packets that hold none, empty or damaged, are left out.
+priv fn take_packet(mut f: OpusFile, index: u64, part: Vec<u8>, mut held: u64) fails { AudioError } {
+    if index == 0u64 {
+        if part.len() < 19u64 || !is_text(part, 0u64, "OpusHead") || part[8] > 15u8 { fail AudioError.NotOpus }
+        f.channels = part[9].to_u64()
+        if f.channels == 0u64 || f.channels > 2u64 || part[18] != 0u8 { fail AudioError.TooManyChannels }
+        f.skip = read_number(part, 10u64, 2u64)
+        f.gain = wrap16(read_number(part, 16u64, 2u64).to_i64())
+    } else if index == 1u64 {
+        if !is_text(part, 0u64, "OpusTags") { fail AudioError.NotOpus }
+    } else {
+        let n = packet_samples(part)
+        if n == 0u64 { return }
+        held += n
+        if held > SAMPLES_MAX + f.skip || f.packets.len() >= PACKETS_MAX { fail AudioError.TooLong }
+        f.packets.push(part.clone())
+    }
+}
+
+/// How many samples a packet lasts at 48 kHz; zero when it is damaged.
+pub fn packet_samples(data: [u8]) -> u64 {
+    let frames: Option<Vec<(u64, u64)>> = packet_frames(data)
+    match frames { .Some(list) => list.len() * packet_header(data[0]).samples, .None => 0u64 }
+}
+
+priv fn put_number(mut out: Vec<u8>, v: u64, bytes: u64) { for i in 0..bytes { out.push((v >> (8u64 * i) & 255u64).to_u8()) } }
+
+priv fn put_text(mut out: Vec<u8>, word: str) { for i in 0..word.len() { out.push(word.byte(i)) } }
+
+priv fn put_page(mut out: Vec<u8>, kind: u8, granule: u64, serial: u64, index: u64, packets: [Vec<u8>]) {
+    let from = out.len()
+    put_text(mut out, "OggS")
+    out.push(0u8)
+    out.push(kind)
+    put_number(mut out, granule, 8u64)
+    put_number(mut out, serial, 4u64)
+    put_number(mut out, index, 4u64)
+    put_number(mut out, 0u64, 4u64)
+    let laces: Vec<u8> = []
+    for p in packets {
+        for _i in 0..p.len() / 255u64 { laces.push(255u8) }
+        laces.push((p.len() % 255u64).to_u8())
+    }
+    out.push(laces.len().to_u8())
+    for n in laces { out.push(n) }
+    for p in packets { for b in p { out.push(b) } }
+    let crc = page_crc(crc_table(), out, from, out.len())
+    for i in 0..4u64 { out[from + 22u64 + i] = (crc >> (8u32 * i.to_u32()) & 255u32).to_u8() }
+}
+
+/// Packs 20 ms packets of one channel into an Ogg Opus file with a page for each second.
+/// `samples` is the length of the sound, without the `skip` samples at its start.
+pub fn write_opus(packets: [Vec<u8>], samples: u64, skip: u64, serial: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let head: Vec<u8> = []
+    put_text(mut head, "OpusHead")
+    head.push(1u8)
+    head.push(1u8)
+    put_number(mut head, skip, 2u64)
+    put_number(mut head, 48000u64, 4u64)
+    put_number(mut head, 0u64, 3u64)
+    put_page(mut out, 2u8, 0u64, serial, 0u64, [move head])
+    let tags: Vec<u8> = []
+    put_text(mut tags, "OpusTags")
+    put_number(mut tags, 5u64, 4u64)
+    put_text(mut tags, "Zazap")
+    put_number(mut tags, 0u64, 4u64)
+    put_page(mut out, 0u8, 0u64, serial, 1u64, [move tags])
+    let (at, index) = (0u64, 2u64)
+    while at < packets.len() {
+        let n = std.num.min<u64>(50u64, packets.len() - at)
+        let page: Vec<Vec<u8>> = []
+        for i in 0..n { page.push(packets[at + i].clone()) }
+        at += n
+        let end = at == packets.len()
+        put_page(mut out, if end { 4u8 } else { 0u8 }, if end { samples + skip } else { at * 960u64 }, serial, index, page)
+        index += 1u64
+    }
+    out
+}

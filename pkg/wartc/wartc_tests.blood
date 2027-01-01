@@ -1,0 +1,328 @@
+/// Call building blocks against published values, another implementation and a bad network.
+namespace wartc
+
+priv fn hex(text: str) -> Vec<u8> { std.enc.hex_decode_vec(text) ?? [] }
+
+priv fn key16(text: str) -> [u8; 16] { let b = hex(text); let out = [0u8; 16]; for i in 0..16u64 { out[i] = b[i] }; out }
+priv fn salt14(text: str) -> [u8; 14] { let b = hex(text); let out = [0u8; 14]; for i in 0..14u64 { out[i] = b[i] }; out }
+
+priv fn published_stream() -> SrtpStream { SrtpStream.new(key16("E1F97A0D3E018BE0D64FA32C06DE4139"), salt14("0EC675AD498AFEEBB6960B3AABE6")) }
+
+test "the key stream and the keys are the ones RFC 3711 publishes" {
+    let stream = key_stream(wacrypto.Aes128.new(key16("2B7E151628AED2A6ABF7158809CF4F3C")), key16("F0F1F2F3F4F5F6F7F8F9FAFBFCFD0000"), 1_044_512u64 / 16u64)
+    assert stream[0u64..48u64].to_vec() == hex("E03EAD0935C95E80E166B16DD92B4EB4D23513162B02D0F72A43A2FE4A5F97AB41E95B3BB0A2E8DD477901E4FCA894C0")
+    let far = key_stream(wacrypto.Aes128.new(key16("2B7E151628AED2A6ABF7158809CF4F3C")), key16("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF"), 48u64)
+    assert far == hex("EC8CDF7398607CB0F2D21675EA9EA1E4362B7C3C6773516318A077D7FC5073AE6A2CC3787889374FBEB4C81B17BA6C44")
+    let (master, salt) = (wacrypto.Aes128.new(key16("E1F97A0D3E018BE0D64FA32C06DE4139")), salt14("0EC675AD498AFEEBB6960B3AABE6"))
+    assert derived(master, salt, 0u8, 16u64) == hex("C61E7A93744F39EE10734AFE3FF7A087")
+    assert derived(master, salt, 2u8, 14u64) == hex("30CBBC08863D8C85D49DB34A9AE1")
+    assert derived(master, salt, 1u8, 94u64) == hex("CEBE321F6FF7716B6FD4AB49AF256A156D38BAA48F0A0ACF3C34E2359E6CDBCEE049646C43D9327AD175578EF72270986371C10C9A369AC2F94A8C5FBCDDDC256D6E919A48B610EF17C2041E474035766B68642C59BBFC2F34DB60DBDFB2")
+}
+
+test "whole packets are sealed as another implementation seals them, and open again" {
+    let (out, back) = (published_stream(), published_stream())
+    for (plain, sealed) in srtp_vectors() {
+        assert out.protect(hex(plain))? == hex(sealed)
+        assert back.unprotect(hex(sealed))? == hex(plain)
+    }
+}
+
+priv fn fault_of(mut s: SrtpStream, packet: [u8]) -> Option<RtcFault> { match try s.unprotect(packet) { .Ok(_) => .None, .Err(f) => .Some(f) } }
+
+priv fn piece(sequence: u16) -> Vec<u8> { encode_rtp(RtpPacket { kind: 111u8, marker: false, sequence, timestamp: 0u32, source: 7u32, payload: [1u8, 2u8, 3u8, 4u8] }) }
+
+test "a changed, repeated or foreign packet is refused, and a late one is not" {
+    let (out, back) = (published_stream(), published_stream())
+    let sent: Vec<Vec<u8>> = []
+    for i in 0..100u16 { sent.push(out.protect(piece(i))?) }
+    for i in 0..sent[0].len() {
+        let bent = sent[0].clone()
+        bent[i] = bent[i] ^ 0x10u8
+        assert !(fault_of(mut back, bent) is .None)
+    }
+    // None of those moved the window.
+    assert fault_of(mut back, sent[5]) is .None && fault_of(mut back, sent[5]) == .Some(RtcFault.Repeated)
+    assert fault_of(mut back, sent[2]) is .None && fault_of(mut back, sent[2]) == .Some(RtcFault.Repeated)
+    assert fault_of(mut back, sent[99]) is .None
+    assert fault_of(mut back, sent[36]) is .None && fault_of(mut back, sent[35]) == .Some(RtcFault.Repeated)
+    let foreign = SrtpStream.new([1u8; 16], [2u8; 14])
+    assert fault_of(mut back, foreign.protect(piece(200u16))?) == .Some(RtcFault.Forged)
+    for n in 0..12u64 { assert !(fault_of(mut back, sent[50][0u64..n]) is .None) }
+    // The same number is never sealed twice: that would show the difference of two sounds.
+    assert (try out.protect(piece(99u16))) is .Err(RtcFault.Repeated) && (try out.protect(piece(50u16))) is .Err(RtcFault.Repeated)
+}
+
+test "the turn of the 16-bit number is found again after losses around it" {
+    for (last, sequence, want) in [(65_530u64, 3u64, 65_539u64), (65_539u64, 65_531u64, 65_531u64), (10u64, 65_530u64, 65_530u64), (200_000u64, 3_392u64, 200_000u64), (131_072u64, 65_535u64, 131_071u64), (40_000u64, 7_000u64, 72_536u64)] {
+        assert index_of(.Some(last), sequence) == want
+    }
+}
+
+test "rtp reads what it writes and refuses what is cut" {
+    let p = RtpPacket { kind: 96u8, marker: true, sequence: 65_535u16, timestamp: 0xFFFF_FFFFu32, source: 1u32, payload: [9u8, 8u8] }
+    assert decode_rtp(encode_rtp(p))? == p
+    // Two sources, an extension of one word, and three bytes of padding.
+    let full = hex("b2600001000000020000000300000004000000050001000110203040aabb000003")
+    assert decode_rtp(full)?.payload == [0xAAu8, 0xBBu8].to_vec()
+    for n in 0..29u64 { let _ = try decode_rtp(full[0u64..n]) }
+    for bad in ["", "80", "4060000100000002000000ff", "a0600001000000020000000304", "a0600001000000020000000300", "9060000100000002000000030001ffff"] { assert (try decode_rtp(hex(bad))) is .Err(RtcFault.Malformed) }
+}
+
+priv const STUN_PASSWORD: str = "VOkJxbRl1RmTxUk/WvJxBt"
+
+test "the three messages RFC 5769 publishes are read and their seals hold" {
+    let ask = hex("000100582112a442b7e7a701bc34d686fa87dfae802200105354554e207465737420636c69656e74002400046e0001ff80290008932ff9b151263b36000600096576746a3a68367659202020000800149aeaa70cbfd8cb56781ef2b5b2d3f249c1b571a280280004e57a3bcf")
+    let m = decode_stun(ask, STUN_PASSWORD)?
+    assert m.kind is StunKind.Request && m.username == "evtj:h6vY" && m.priority == .Some(0x6E00_01FFu32) && m.controlling == .Some(false)
+    let four = decode_stun(hex("0101003c2112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000080001a147e112a643000800142b91f599fd9e90c38c7489f92af9ba53f06be7d780280004c07d4c96"), STUN_PASSWORD)?
+    assert four.kind is StunKind.Response && four.mapped == .Some(([192u8, 0u8, 2u8, 1u8].to_vec(), 32_853u16))
+    let six = decode_stun(hex("010100482112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d900080014a382954e4be67bf11784c97c8292c275bfe3ed4180280004c8fb0b4c"), STUN_PASSWORD)?
+    assert six.mapped == .Some((hex("20010db8123456780011223344556677"), 32_853u16))
+    assert (try decode_stun(ask, "another password")) is .Err(RtcFault.Forged)
+    for i in 0..ask.len() { let bent = ask.clone(); bent[i] = bent[i] ^ 1u8; assert (try decode_stun(bent, STUN_PASSWORD)) is .Err(_) }
+    for n in 0..ask.len() { assert (try decode_stun(ask[0u64..n], STUN_PASSWORD)) is .Err(_) }
+}
+
+/// The path rules written another way: a letter for each phase, a dot for a forbidden pair.
+test "every pair of path phase and event follows the table" {
+    // Start Answered Silence GaveUp Close, for New Checking Connected Disconnected Failed Closed
+    let table = ["k...x", ".o.fx", ".od.x", ".o.fx", "k...x", "....."]
+    let (phases, events, letters) = (all_path_phases(), all_path_events(), "nkodfx")
+    let valid = 0u64
+    for p in 0..6u64 {
+        for e in 0..5u64 {
+            match path_step(phases[p], events[e]) {
+                .Some(next) => { valid += 1u64; let at = for i in 0..6u64 { if phases[i] == next { break i } } else { 9u64 }; assert letters.byte(at) == table[p].byte(e) }
+                .None => assert table[p].byte(e) == 46u8,
+            }
+        }
+    }
+    assert valid == 13u64
+}
+
+priv fn two_sides() -> (PathCheck, PathCheck) {
+    let (ana, bia) = (("ana1", "password-of-ana-0000000"), ("bia1", "password-of-bia-0000000"))
+    (PathCheck.new(ana, bia, true, [1u8; 8]), PathCheck.new(bia, ana, false, [2u8; 8]))
+}
+
+priv fn here(port: u16) -> (Vec<u8>, u16) { ([127u8, 0u8, 0u8, 1u8].to_vec(), port) }
+
+priv fn id_of(n: u64) -> [u8; 12] { let out = [0u8; 12]; for i in 0..8u64 { out[i] = ((n >> (i * 8u64)) & 255u64).to_u8() }; out }
+
+test "two sides prove a path, keep it, lose it and find it again" {
+    let (a, b) = two_sides()
+    assert a.ask(0u64, id_of(0u64)) is .None
+    a.start(0u64)
+    b.start(0u64)
+    let asked = 0u64
+    let calm = 0u64
+    // 60 seconds: from 20 to 35 nothing passes.
+    for tick in 0..600u64 {
+        let now = tick * 100u64
+        let broken = now >= 20_000u64 && now < 35_000u64
+        for side in 0..2u64 {
+            let q = if side == 0u64 { a.ask(now, id_of(tick * 2u64)) } else { b.ask(now, id_of(tick * 2u64 + 1u64)) }
+            if q is .Some(data) {
+                asked += 1u64
+                if broken { continue }
+                let answer = if side == 0u64 { b.hear(data, here(1000u16), now)? } else { a.hear(data, here(2000u16), now)? }
+                if answer is .Some(back) { let _ = if side == 0u64 { a.hear(back, here(2000u16), now)? } else { b.hear(back, here(1000u16), now)? } }
+            }
+        }
+        if now == 19_000u64 { calm = asked }
+        if now == 19_000u64 { assert a.may_send() && b.may_send() && a.seen_as == .Some(here(1000u16)) && b.seen_as == .Some(here(2000u16)) }
+        if now == 34_000u64 { assert a.phase is PathPhase.Disconnected && !b.may_send() }
+        if now == 36_000u64 { assert a.may_send() && b.may_send() }
+    }
+    // A path in use costs little: each side asks at 0, 5, 10 and 15 seconds.
+    assert calm == 8u64
+    a.close()
+    assert a.ask(70_000u64, id_of(9_999u64)) is .None && a.phase is PathPhase.Closed
+}
+
+test "a stranger can neither answer for the other side nor make this side answer" {
+    let (a, _) = two_sides()
+    a.start(0u64)
+    let q = a.ask(0u64, id_of(1u64)) ?? { assert false; return }
+    let stranger = PathCheck.new(("bia1", "guess"), ("ana1", "guess"), false, [3u8; 8])
+    stranger.start(0u64)
+    assert (try stranger.hear(q, here(1u16), 0u64)) is .Err(RtcFault.Forged)
+    let forged = encode_stun(StunMessage { kind: StunKind.Response, id: id_of(1u64).to_vec(), username: "", mapped: .Some(here(1u16)), priority: .None, controlling: .None, nominated: false, reason: .None }, "guess", [0u8; 8])
+    assert (try a.hear(forged, here(1u16), 0u64)) is .Err(RtcFault.Forged)
+    let asks = stranger.ask(0u64, id_of(2u64)) ?? { assert false; return }
+    assert (try a.hear(asks, here(1u16), 0u64)) is .Err(RtcFault.Forged) && a.phase is PathPhase.Checking
+    // An answer to a question never asked changes nothing.
+    let unasked = encode_stun(StunMessage { kind: StunKind.Response, id: id_of(77u64).to_vec(), username: "", mapped: .None, priority: .None, controlling: .None, nominated: false, reason: .None }, "password-of-bia-0000000", [0u8; 8])
+    assert a.hear(unasked, here(1u16), 0u64)? is .None && a.phase is PathPhase.Checking
+    // Nobody answers for 30 seconds.
+    let _ = a.ask(GIVE_UP_MS, id_of(3u64))
+    assert a.phase is PathPhase.Failed
+}
+
+priv fn tone(piece_at: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..PIECE {
+        let t = (piece_at * PIECE + i).to_f32() / 48_000.0f32
+        out.push(6_000.0f32 * std.f32.sin(2_764.6015f32 * t) + 3_000.0f32 * std.f32.sin(5_654.8667f32 * t))
+    }
+    out
+}
+
+/// How much of `sound` is `wanted`, in decibels, over the samples given.
+priv fn likeness(wanted: [f32], sound: [f32]) -> f64 {
+    let (signal, noise) = (0.0f64, 1.0f64)
+    for i in 0..wanted.len() { let (w, d) = (wanted[i].to_f64(), (wanted[i] - sound[i]).to_f64()); signal += w * w; noise += d * d }
+    10.0f64 * std.f64.log10(signal / noise)
+}
+
+test "a voice crosses a clean network exactly as coded and 40 ms late" {
+    let (out, back) = (VoiceOut.new(published_stream(), 5u32, 0u16, 0xFFFF_0000u32), VoiceIn.new(published_stream()))
+    // Close to the end, so that the number goes round on the way.
+    out.sequence = 65_500u16
+    // The same sound through the same coder, with no network between.
+    let (coder, reader) = (waaudio.new_opus_encoder(), waaudio.new_opus_decoder(1u64))
+    let (said, direct, heard): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+    for n in 0..100u64 {
+        let sound = tone(n)
+        for v in sound { said.push(v) }
+        assert reader.decode(coder.encode(sound), mut direct)
+        back.hear(out.say(sound)?)?
+        for v in back.play() { heard.push(v) }
+    }
+    assert back.inbox.lost == 0u64 && back.inbox.late == 0u64
+    let wait = (FIRST_WAIT - 1u64) * PIECE
+    assert heard[0u64..wait].to_vec() == Vec.filled(wait, 0.0f32) && heard[wait..heard.len()].to_vec() == direct[0u64..heard.len() - wait].to_vec()
+    let delay = wait + waaudio.ENCODER_DELAY
+    assert likeness(said[20u64 * PIECE..90u64 * PIECE], heard[20u64 * PIECE + delay..90u64 * PIECE + delay]) > 18.0f64
+}
+
+test "losses, repeats and disorder are covered, counted and never stop the sound" {
+    let (out, back) = (VoiceOut.new(published_stream(), 5u32, 0u16, 0u32), VoiceIn.new(published_stream()))
+    out.sequence = 65_000u16
+    let road: Vec<(u64, Vec<u8>)> = []
+    let (dropped, dice) = (0u64, 12_345u64)
+    let pieces = 1_000u64
+    let (quiet, repeated) = (0u64, 0u64)
+    for n in 0..pieces {
+        let packet = out.say(tone(n))?
+        dice = (dice * 1_103_515_245u64 + 12_345u64) & 0x7FFF_FFFFu64
+        let roll = (dice >> 8u64) % 100u64
+        // 5 in 100 lost, 10 in 100 up to two pieces late, 5 in 100 sent twice.
+        if roll < 5u64 { dropped += 1u64 }
+        else {
+            road.push((n + (if roll < 15u64 { roll % 3u64 } else { 0u64 }), packet.clone()))
+            if roll >= 95u64 { road.push((n + 1u64, move packet)) }
+        }
+        let left: Vec<(u64, Vec<u8>)> = []
+        for r in road { if r.0 > n { left.push(r.clone()) } else { match try back.hear(r.1) { .Ok(_) => {}, .Err(RtcFault.Repeated) => { repeated += 1u64 }, .Err(f) => fail f } } }
+        road = move left
+        let sound = back.play()
+        assert sound.len() == PIECE
+        let loudest = 0.0f32
+        for v in sound { assert std.f32.is_finite(v); loudest = std.f32.max(loudest, std.f32.abs(v)) }
+        if n > 5u64 && loudest < 1_000.0f32 { quiet += 1u64 }
+    }
+    assert dropped > 30u64 && repeated > 30u64
+    // Only what never came, or came after its time, was covered up.
+    assert back.inbox.lost >= dropped - 3u64 && back.inbox.lost <= dropped + back.inbox.late
+    assert back.inbox.waiting() <= 6u64 && quiet <= 6u64
+}
+
+test "the wait grows with lateness, shrinks when it calms down, and a pause starts it again" {
+    let b = VoiceInbox.new()
+    let n = 0u64
+    while n < 3u64 { assert b.turn() is Turn.Wait; b.put(n.to_u16(), [1u8]); n += 1u64 }
+    assert b.turn() == Turn.Sound([1u8]) && b.waiting() == 3u64
+    b.put(0u16, [1u8])
+    // Time goes on while this side waits once more, and a piece arrives meanwhile.
+    b.put(n.to_u16(), [2u8])
+    n += 1u64
+    assert b.waiting() == 4u64 && b.late == 1u64 && b.turn() is Turn.Wait
+    while n < 1_200u64 { b.put(n.to_u16(), [2u8]); let _ = b.turn(); n += 1u64 }
+    assert b.waiting() == 3u64 && b.lost == 0u64
+    let turns = 0u64
+    while b.turn() is Turn.Sound(_) { turns += 1u64 }
+    assert turns <= 4u64
+    for _ in 0..10u64 { let _ = b.turn() }
+    assert b.turn() is Turn.Wait
+    // Speaking again, much later.
+    for i in 0..3u64 { b.put((5_000u64 + i).to_u16(), [3u8]) }
+    assert b.turn() == Turn.Sound([3u8])
+}
+
+test "a refusal says why, as real ones do" {
+    // Made with Python's hmac and zlib: error 487 with its text, a list of unknown attributes, a name.
+    let data = std.enc.hex_decode_vec("011100482112a4420102030405060708090a0b0c0009001100000457526f6c6520436f6e666c696374000000000a000280290000802200047065657200080014627bba0b66042268ab3dff3e85105933f4d6dd3080280004b3685433")?
+    let m = decode_stun(data, "password-of-bia-0000000")?
+    assert m.kind is StunKind.Refusal && m.reason == .Some(487u16)
+    let again = decode_stun(encode_stun(m, "another", [0u8; 8]), "another")?
+    assert again == m
+    for (at, value) in [(26u64, 2u8), (26u64, 7u8), (27u64, 100u8)] {
+        let odd = encode_stun(m, "another", [0u8; 8])
+        // Sealed again after the change, so only the number is wrong.
+        odd[at] = value
+        let body = odd[0u64..28u64].to_vec()
+        let seal = [0u8; 20]
+        std.crypto.hmac_sha1_into("another", with_length(body, 32u64), mut seal)
+        attribute(mut body, 0x0008u64, seal)
+        let sum: Vec<u8> = []
+        sum.push_u32_be(std.hash.crc32(with_length(body, 40u64)) ^ FINGERPRINT_MASK)
+        attribute(mut body, 0x8028u64, sum)
+        assert (try decode_stun(with_length(body, 40u64), "another")) is .Err(RtcFault.Malformed)
+    }
+}
+
+test "a burst never makes the other person sound late for long" {
+    let b = VoiceInbox.new()
+    let n = 0u64
+    while n < 50u64 { b.put(n.to_u16(), [1u8]); let _ = b.turn(); n += 1u64 }
+    // Two seconds of silence from the network, then everything at once.
+    for _ in 0..100u64 { let _ = b.turn() }
+    for _ in 0..100u64 { b.put(n.to_u16(), [1u8]); n += 1u64 }
+    assert b.held.len() <= LONGEST_WAIT
+    // A calm minute brings the delay back to what the wait asks for.
+    for _ in 0..3_000u64 { b.put(n.to_u16(), [1u8]); let _ = b.turn(); n += 1u64 }
+    assert b.held.len() <= b.waiting() + 1u64 && b.waiting() == FIRST_WAIT
+    // A flood is bounded too.
+    for _ in 0..5_000u64 { b.put(n.to_u16(), [1u8]); n += 1u64 }
+    assert b.held.len() <= LONGEST_WAIT
+}
+
+test "speaking again after a pause loses nothing, and a long hole is jumped over" {
+    let b = VoiceInbox.new()
+    let n = 0u64
+    while n < 20u64 { b.put(n.to_u16(), [1u8]); let _ = b.turn(); n += 1u64 }
+    for _ in 0..50u64 { let _ = b.turn() }
+    let (late, lost) = (b.late, b.lost)
+    // The other side stopped sending, so the numbers go on from where they were.
+    let heard = 0u64
+    for _ in 0..40u64 { b.put(n.to_u16(), [2u8]); n += 1u64; if b.turn() is Turn.Sound(_) { heard += 1u64 } }
+    assert b.late == late && b.lost == lost && heard >= 40u64 - FIRST_WAIT
+    // A piece that was already played is not played twice after the pause.
+    for _ in 0..50u64 { let _ = b.turn() }
+    b.put(5u16, [9u8])
+    assert b.held.is_empty() && b.late == late + 1u64
+    // Numbers that jump by a thousand do not become twenty seconds of silence.
+    for _ in 0..5u64 { b.put(n.to_u16(), [3u8]); let _ = b.turn(); n += 1u64 }
+    n += 1_000u64
+    let silent = 0u64
+    for _ in 0..60u64 { b.put(n.to_u16(), [4u8]); n += 1u64; if !(b.turn() is Turn.Sound(_)) { silent += 1u64 } }
+    assert silent <= LONGEST_WAIT
+}
+
+test "numbers start low enough for early losses, and a worn out key stops" {
+    // Every start above the middle is brought below it, or losing the first pieces would silence the call.
+    let (out, back) = (VoiceOut.new(published_stream(), 5u32, 65_500u16, 0u32), VoiceIn.new(published_stream()))
+    for n in 0..100u64 {
+        let packet = out.say(tone(n))?
+        if n == 0u64 { assert be(packet, 2u64, 2u64) < 32_768u64 }
+        if n >= 40u64 { back.hear(packet)? }
+    }
+    let old = published_stream()
+    old.top = .Some(LAST_INDEX)
+    let p = encode_rtp(RtpPacket { kind: VOICE_KIND, marker: false, sequence: 0u16, timestamp: 0u32, source: 5u32, payload: [1u8, 2u8] })
+    assert (try old.protect(p)) is .Err(RtcFault.WornOut)
+    let fresh = published_stream()
+    let sealed = fresh.protect(p)?
+    assert (try old.unprotect(sealed)) is .Err(RtcFault.WornOut)
+}

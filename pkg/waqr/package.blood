@@ -1,0 +1,7 @@
+/// Pure QR code maker (ISO/IEC 18004): bytes in, squares out.
+Package {
+    name: "waqr"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}

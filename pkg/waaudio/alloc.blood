@@ -1,0 +1,211 @@
+/// How CELT divides the bits of a frame among its bands (RFC 6716, 4.3.3).
+namespace waaudio
+
+pub const BANDS: u64 = 21u64
+
+fn width_of(band: u64) -> i64 { BAND_EDGES[band + 1u64] - BAND_EDGES[band] }
+
+/// What a frame looks like to the allocator.
+@derive(Copy)
+pub struct Frame {
+    pub start: u64,
+    pub end: u64,
+    /// Coded channels, one or two.
+    pub channels: u64,
+    /// The frame has 120 << size samples.
+    pub size: u64,
+}
+
+pub struct Shares {
+    /// Eighths of a bit for the shape of each band.
+    pub shape: Vec<i64>,
+    /// Extra bits for the energy of each band.
+    pub fine: Vec<i64>,
+    /// Bands that wait for the second round of spare bits.
+    pub late: Vec<bool>,
+    pub intensity: u64,
+    pub dual: bool,
+    pub coded: u64,
+    pub balance: i64,
+}
+
+/// The most bits each band can use.
+pub fn band_caps(f: Frame) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..BANDS {
+        let n = width_of(i) << f.size.to_i64()
+        out.push((CACHE_CAPS[BANDS * (2u64 * f.size + f.channels - 1u64) + i].to_i64() + 64i64) * f.channels.to_i64() * n >> 2i64)
+    }
+    out
+}
+
+/// Bits of one row of the static table, before tilt and boosts.
+priv fn given(f: Frame, row: u64, band: u64) -> i64 { f.channels.to_i64() * width_of(band) * BAND_ALLOCATION[row * BANDS + band].to_i64() << f.size.to_i64() >> 2i64 }
+
+pub fn share_bits(mut rc: RangeCoder, f: Frame, offsets: [i64], caps: [i64], trim: i64, bits: i64) -> Shares {
+    let c = f.channels.to_i64()
+    let lm = f.size.to_i64()
+    let total = std.num.max<i64>(bits, 0i64)
+    let skip_start = f.start
+    let skip_rsv = if total >= 8i64 { 8i64 } else { 0i64 }
+    total = total - skip_rsv
+    let (intensity_rsv, dual_rsv) = (0i64, 0i64)
+    if f.channels == 2u64 {
+        intensity_rsv = LOG2_FRAC[f.end - f.start].to_i64()
+        if intensity_rsv > total { intensity_rsv = 0i64 } else {
+            total = total - intensity_rsv
+            dual_rsv = if total >= 8i64 { 8i64 } else { 0i64 }
+            total = total - dual_rsv
+        }
+    }
+    let floor: Vec<i64> = Vec.filled(BANDS, 0i64)
+    let tilt: Vec<i64> = Vec.filled(BANDS, 0i64)
+    for j in f.start..f.end {
+        let n = width_of(j)
+        floor[j] = std.num.max<i64>(c << 3i64, (3i64 * n << lm << 3i64) >> 4i64)
+        tilt[j] = c * n * (trim - 5i64 - lm) * (f.end - j - 1u64).to_i64() * (1i64 << (lm + 3i64)) >> 6i64
+        if n << lm == 1i64 { tilt[j] = tilt[j] - (c << 3i64) }
+    }
+    let (lo, hi) = (1i64, 10i64)
+    while lo <= hi {
+        let mid = (lo + hi) >> 1i64
+        let (done, sum) = (false, 0i64)
+        for back in 0..f.end - f.start {
+            let j = f.end - 1u64 - back
+            let b = given(f, mid.to_u64(), j)
+            if b > 0i64 { b = std.num.max<i64>(0i64, b + tilt[j]) }
+            b += offsets[j]
+            if b >= floor[j] || done { done = true; sum += std.num.min<i64>(b, caps[j]) } else if b >= c << 3i64 { sum += c << 3i64 }
+        }
+        if sum > total { hi = mid - 1i64 } else { lo = mid + 1i64 }
+    }
+    hi = lo
+    lo = lo - 1i64
+    let low: Vec<i64> = Vec.filled(BANDS, 0i64)
+    let more: Vec<i64> = Vec.filled(BANDS, 0i64)
+    for j in f.start..f.end {
+        let a = given(f, lo.to_u64(), j)
+        let b = if hi >= 11i64 { caps[j] } else { given(f, hi.to_u64(), j) }
+        if a > 0i64 { a = std.num.max<i64>(0i64, a + tilt[j]) }
+        if b > 0i64 { b = std.num.max<i64>(0i64, b + tilt[j]) }
+        if lo > 0i64 { a += offsets[j] }
+        b += offsets[j]
+        if offsets[j] > 0i64 { skip_start = j }
+        low[j] = a
+        more[j] = std.num.max<i64>(0i64, b - a)
+    }
+    let out = Shares { shape: Vec.filled(BANDS, 0i64), fine: Vec.filled(BANDS, 0i64), late: Vec.filled(BANDS, false), intensity: 0u64, dual: false, coded: f.end, balance: 0i64 }
+    settle_shares(mut rc, mut out, f, low, more, floor, caps, total, skip_start, skip_rsv, intensity_rsv, dual_rsv)
+    out
+}
+
+/// Interpolates between two rows of the table, drops bands that got too little, and splits each
+/// band's bits between energy and shape.
+priv fn settle_shares(mut rc: RangeCoder, mut out: Shares, f: Frame, low: [i64], more: [i64], floor: [i64], caps: [i64], budget: i64, skip_start: u64, skip_rsv: i64, intensity_bits: i64, dual_bits: i64) {
+    let c = f.channels.to_i64()
+    let lm = f.size.to_i64()
+    let stereo = if f.channels == 2u64 { 1i64 } else { 0i64 }
+    let least = c << 3i64
+    let total = budget
+    let intensity_rsv = intensity_bits
+    let dual_rsv = dual_bits
+    let (lo, hi) = (0i64, 64i64)
+    for _step in 0..6u64 {
+        let mid = (lo + hi) >> 1i64
+        let (done, sum) = (false, 0i64)
+        for back in 0..f.end - f.start {
+            let j = f.end - 1u64 - back
+            let b = low[j] + (mid * more[j] >> 6i64)
+            if b >= floor[j] || done { done = true; sum += std.num.min<i64>(b, caps[j]) } else if b >= least { sum += least }
+        }
+        if sum > total { hi = mid } else { lo = mid }
+    }
+    let (done, sum) = (false, 0i64)
+    for back in 0..f.end - f.start {
+        let j = f.end - 1u64 - back
+        let b = low[j] + (lo * more[j] >> 6i64)
+        if b < floor[j] && !done { b = if b >= least { least } else { 0i64 } } else { done = true }
+        b = std.num.min<i64>(b, caps[j])
+        out.shape[j] = b
+        sum += b
+    }
+    let base = BAND_EDGES[f.start]
+    let coded = f.end
+    while true {
+        let j = coded - 1u64
+        if j <= skip_start { total += skip_rsv; break }
+        let left = total - sum
+        let each = div(left, BAND_EDGES[coded] - base)
+        left = left - (BAND_EDGES[coded] - base) * each
+        let rem = std.num.max<i64>(left - (BAND_EDGES[j] - base), 0i64)
+        let width = BAND_EDGES[coded] - BAND_EDGES[j]
+        let b = out.shape[j] + each * width + rem
+        if b >= std.num.max<i64>(floor[j], least + 8i64) {
+            // A writer gives up on high bands that would only get a few bits.
+            let worth = coded <= f.start + 2u64 || b > ((if coded > 17u64 { 9i64 } else { 0i64 }) * width << lm << 3i64) >> 4i64
+            if rc.flag(worth, 1u64) { break }
+            sum += 8i64
+            b = b - 8i64
+        }
+        sum = sum - out.shape[j] - intensity_rsv
+        if intensity_rsv > 0i64 { intensity_rsv = LOG2_FRAC[j - f.start].to_i64() }
+        sum += intensity_rsv
+        if b >= least { sum += least; out.shape[j] = least } else { out.shape[j] = 0i64 }
+        coded = coded - 1u64
+    }
+    out.coded = coded
+    if intensity_rsv > 0i64 { out.intensity = f.start + rc.number(0u64, coded + 1u64 - f.start) }
+    if out.intensity <= f.start { total += dual_rsv; dual_rsv = 0i64 }
+    if dual_rsv > 0i64 { out.dual = rc.flag(false, 1u64) }
+    let left = total - sum
+    let each = div(left, BAND_EDGES[coded] - base)
+    left = left - (BAND_EDGES[coded] - base) * each
+    for j in f.start..coded { out.shape[j] = out.shape[j] + each * width_of(j) }
+    for j in f.start..coded {
+        let t = std.num.min<i64>(left, width_of(j))
+        out.shape[j] = out.shape[j] + t
+        left = left - t
+    }
+    let balance = 0i64
+    for j in f.start..coded {
+        let n = width_of(j) << lm
+        let bit = out.shape[j] + balance
+        let excess = 0i64
+        if n > 1i64 {
+            excess = std.num.max<i64>(bit - caps[j], 0i64)
+            out.shape[j] = bit - excess
+            let den = c * n + if f.channels == 2u64 && n > 2i64 && !out.dual && j < out.intensity { 1i64 } else { 0i64 }
+            let logs = den * (LOG_N[j] + (lm << 3i64))
+            let offset = (logs >> 1i64) - den * 21i64
+            if n == 2i64 { offset += den << 3i64 >> 2i64 }
+            if out.shape[j] + offset < den * 2i64 << 3i64 { offset += logs >> 2i64 } else if out.shape[j] + offset < den * 3i64 << 3i64 { offset += logs >> 3i64 }
+            let e = div(std.num.max<i64>(0i64, out.shape[j] + offset + (den << 2i64)), den) >> 3i64
+            if c * e > out.shape[j] >> 3i64 { e = out.shape[j] >> stereo >> 3i64 }
+            e = std.num.min<i64>(e, 8i64)
+            out.late[j] = e * (den << 3i64) >= out.shape[j] + offset
+            out.fine[j] = e
+            out.shape[j] = out.shape[j] - (c * e << 3i64)
+        } else {
+            excess = std.num.max<i64>(0i64, bit - (c << 3i64))
+            out.shape[j] = bit - excess
+            out.late[j] = true
+        }
+        if excess > 0i64 {
+            let extra = std.num.min<i64>(excess >> (stereo + 3i64), 8i64 - out.fine[j])
+            out.fine[j] = out.fine[j] + extra
+            let used = extra * c << 3i64
+            out.late[j] = used >= excess - balance
+            excess = excess - used
+        }
+        balance = excess
+    }
+    out.balance = balance
+    for j in coded..f.end {
+        out.fine[j] = out.shape[j] >> stereo >> 3i64
+        out.shape[j] = 0i64
+        out.late[j] = out.fine[j] < 1i64
+    }
+}
+
+/// Division of numbers that are never negative here.
+fn div(a: i64, b: i64) -> i64 { if b == 0i64 { 0i64 } else { a / b } }

@@ -1,0 +1,415 @@
+# Interface text: Portuguese (the key), English, Spanish, French, German, Italian, Russian.
+# Lines that start with = are names and units that stay the same in every language.
+Conversas	Chats	Chats	Discussions	Chats	Chat	Чаты
+Status	Status	Estados	Statuts	Status	Stato	Статус
+Canais	Channels	Canales	Chaînes	Kanäle	Canali	Каналы
+Comunidades	Communities	Comunidades	Communautés	Communitys	Community	Сообщества
+Arquivadas	Archived	Archivados	Archivées	Archiviert	Archiviate	Архив
+Favoritas	Starred	Destacados	Importants	Markiert	Importanti	Избранное
+Chamadas	Calls	Llamadas	Appels	Anrufe	Chiamate	Звонки
+Empresa	Business	Empresa	Entreprise	Unternehmen	Azienda	Бизнес
+Configurações	Settings	Ajustes	Paramètres	Einstellungen	Impostazioni	Настройки
+Buscar conversas	Search chats	Buscar chats	Rechercher	Chats suchen	Cerca chat	Поиск чатов
+Nova conversa	New chat	Nuevo chat	Nouvelle discussion	Neuer Chat	Nuova chat	Новый чат
+Mais opções	More options	Más opciones	Plus d'options	Weitere Optionen	Altre opzioni	Другие действия
+Todas	All	Todos	Toutes	Alle	Tutte	Все
+Não lidas	Unread	No leídos	Non lues	Ungelesen	Non lette	Новые
+Favoritas##conversas	Favorites	Favoritos	Favoris	Favoriten	Preferite	Важные
+Grupos	Groups	Grupos	Groupes	Gruppen	Gruppi	Группы
+Nenhuma conversa encontrada	No chats found	No se encontraron chats	Aucune discussion trouvée	Keine Chats gefunden	Nessuna chat trovata	Чаты не найдены
+Digite uma mensagem	Type a message	Escribe un mensaje	Écrivez un message	Nachricht schreiben	Scrivi un messaggio	Введите сообщение
+Anexar	Attach	Adjuntar	Joindre	Anhängen	Allega	Прикрепить
+Emojis	Emoji	Emojis	Émojis	Emojis	Emoji	Эмодзи
+Inserir bloco de código	Insert code block	Insertar bloque de código	Insérer un bloc de code	Codeblock einfügen	Inserisci blocco di codice	Вставить блок кода
+Enviar	Send	Enviar	Envoyer	Senden	Invia	Отправить
+Hoje	Today	Hoy	Aujourd'hui	Heute	Oggi	Сегодня
+Copiar	Copy	Copiar	Copier	Kopieren	Copia	Копировать
+Copiado	Copied	Copiado	Copié	Kopiert	Copiato	Скопировано
+Falha ao copiar	Copy failed	Error al copiar	Échec de la copie	Kopieren fehlgeschlagen	Copia non riuscita	Не удалось скопировать
+Voltar	Back	Volver	Retour	Zurück	Indietro	Назад
+Fechar	Close	Cerrar	Fermer	Schließen	Chiudi	Закрыть
+{0} grupo	{0} group	{0} grupo	{0} groupe	{0} Gruppe	{0} gruppo	{0} группа
+{0} grupos	{0} groups	{0} grupos	{0} groupes	{0} Gruppen	{0} gruppi	{0} группы|{0} групп
+Nunca	Never	Nunca	Jamais	Nie	Mai	Никогда
+Depois de {0} minuto	After {0} minute	Después de {0} minuto	Après {0} minute	Nach {0} Minute	Dopo {0} minuto	Через {0} минуту
+Depois de {0} minutos	After {0} minutes	Después de {0} minutos	Après {0} minutes	Nach {0} Minuten	Dopo {0} minuti	Через {0} минуты|Через {0} минут
+Depois de {0} hora	After {0} hour	Después de {0} hora	Après {0} heure	Nach {0} Stunde	Dopo {0} ora	Через {0} час
+Depois de {0} horas	After {0} hours	Después de {0} horas	Après {0} heures	Nach {0} Stunden	Dopo {0} ore	Через {0} часа|Через {0} часов
+Nova mensagem	New message	Mensaje nuevo	Nouveau message	Neue Nachricht	Nuovo messaggio	Новое сообщение
+Abrir o Zazap	Open Zazap	Abrir Zazap	Ouvrir Zazap	Zazap öffnen	Apri Zazap	Открыть Zazap
+Não perturbe	Do not disturb	No molestar	Ne pas déranger	Nicht stören	Non disturbare	Не беспокоить
+Bloquear agora	Lock now	Bloquear ahora	Verrouiller maintenant	Jetzt sperren	Blocca ora	Заблокировать сейчас
+Sair do Zazap	Quit Zazap	Salir de Zazap	Quitter Zazap	Zazap beenden	Esci da Zazap	Выйти из Zazap
+Nenhuma mensagem nova	No new messages	No hay mensajes nuevos	Aucun nouveau message	Keine neuen Nachrichten	Nessun nuovo messaggio	Нет новых сообщений
+{0} conversa não lida	{0} unread chat	{0} chat no leído	{0} discussion non lue	{0} ungelesener Chat	{0} chat non letta	{0} непрочитанный чат
+{0} conversas não lidas	{0} unread chats	{0} chats no leídos	{0} discussions non lues	{0} ungelesene Chats	{0} chat non lette	{0} непрочитанных чата|{0} непрочитанных чатов
+As notificações estão funcionando.	Notifications are working.	Las notificaciones funcionan.	Les notifications fonctionnent.	Benachrichtigungen funktionieren.	Le notifiche funzionano.	Уведомления работают.
+# Conversation
+agora	now	ahora	maintenant	jetzt	ora	сейчас
+Ontem	Yesterday	Ayer	Hier	Gestern	Ieri	Вчера
+Você	You	Tú	Vous	Du	Tu	Вы
+Você: {0}	You: {0}	Tú: {0}	Vous : {0}	Du: {0}	Tu: {0}	Вы: {0}
+Rascunho: {0}	Draft: {0}	Borrador: {0}	Brouillon : {0}	Entwurf: {0}	Bozza: {0}	Черновик: {0}
+Mensagens	Messages	Mensajes	Messages	Nachrichten	Messaggi	Сообщения
+mensagem oculta	hidden message	mensaje oculto	message masqué	verborgene Nachricht	messaggio nascosto	скрытое сообщение
+favorita	starred	destacado	important	markiert	importante	в избранном
+aguardando envio	waiting to send	pendiente de envío	en attente d'envoi	wartet auf Versand	in attesa di invio	ожидает отправки
+enviada	sent	enviado	envoyé	gesendet	inviato	отправлено
+entregue	delivered	entregado	distribué	zugestellt	consegnato	доставлено
+lida	read	leído	lu	gelesen	letto	прочитано
+não enviada	not sent	no enviado	non envoyé	nicht gesendet	non inviato	не отправлено
+fixada	pinned	fijado	épinglée	angeheftet	fissata	закреплён
+silenciada	muted	silenciado	en sourdine	stummgeschaltet	silenziata	без звука
+{0} mensagem não lida	{0} unread message	{0} mensaje no leído	{0} message non lu	{0} ungelesene Nachricht	{0} messaggio non letto	{0} непрочитанное сообщение
+{0} mensagens não lidas	{0} unread messages	{0} mensajes no leídos	{0} messages non lus	{0} ungelesene Nachrichten	{0} messaggi non letti	{0} непрочитанных сообщения|{0} непрочитанных сообщений
+{0} reação	{0} reaction	{0} reacción	{0} réaction	{0} Reaktion	{0} reazione	{0} реакция
+{0} reações	{0} reactions	{0} reacciones	{0} réactions	{0} Reaktionen	{0} reazioni	{0} реакции|{0} реакций
+Abrir conversa	Open chat	Abrir chat	Ouvrir la discussion	Chat öffnen	Apri chat	Открыть чат
+Não enviada. Tentar novamente	Not sent. Try again	No enviado. Reintentar	Non envoyé. Réessayer	Nicht gesendet. Erneut versuchen	Non inviato. Riprova	Не отправлено. Повторить
+Ações da mensagem	Message actions	Acciones del mensaje	Actions du message	Nachrichtenaktionen	Azioni del messaggio	Действия с сообщением
+Ações da mensagem das {0}	Actions for the message at {0}	Acciones del mensaje de las {0}	Actions du message de {0}	Aktionen für die Nachricht von {0}	Azioni del messaggio delle {0}	Действия с сообщением от {0}
+Código	Code	Código	Code	Code	Codice	Код
+Copiar bloco de código	Copy code block	Copiar bloque de código	Copier le bloc de code	Codeblock kopieren	Copia blocco di codice	Копировать блок кода
+Opções da conversa	Chat options	Opciones del chat	Options de la discussion	Chat-Optionen	Opzioni della chat	Действия с чатом
+Opções de chamada	Call options	Opciones de llamada	Options d'appel	Anrufoptionen	Opzioni di chiamata	Варианты звонка
+Chamada de vídeo com {0}	Video call with {0}	Videollamada con {0}	Appel vidéo avec {0}	Videoanruf mit {0}	Videochiamata con {0}	Видеозвонок: {0}
+Chamada de voz	Voice call	Llamada de voz	Appel vocal	Sprachanruf	Chiamata vocale	Аудиозвонок
+Chamada de vídeo	Video call	Videollamada	Appel vidéo	Videoanruf	Videochiamata	Видеозвонок
+Limpar busca	Clear search	Borrar búsqueda	Effacer la recherche	Suche löschen	Cancella ricerca	Очистить поиск
+Filtrar: {0}	Filter: {0}	Filtrar: {0}	Filtrer : {0}	Filter: {0}	Filtra: {0}	Фильтр: {0}
+Nenhuma conversa arquivada	No archived chats	No hay chats archivados	Aucune discussion archivée	Keine archivierten Chats	Nessuna chat archiviata	В архиве нет чатов
+Arquive uma conversa pelo menu dela.	Archive a chat from its menu.	Archiva un chat desde su menú.	Archivez une discussion depuis son menu.	Archiviere einen Chat über sein Menü.	Archivia una chat dal suo menu.	Чат можно архивировать в его меню.
+Tente outro nome, palavra ou arquivo.	Try another name, word or file.	Prueba con otro nombre, palabra o archivo.	Essayez un autre nom, mot ou fichier.	Versuche einen anderen Namen, ein anderes Wort oder eine Datei.	Prova con un altro nome, parola o file.	Попробуйте другое имя, слово или файл.
+Mude o filtro para ver outras conversas.	Change the filter to see other chats.	Cambia el filtro para ver otros chats.	Changez de filtre pour voir d'autres discussions.	Ändere den Filter, um andere Chats zu sehen.	Cambia filtro per vedere altre chat.	Измените фильтр, чтобы увидеть другие чаты.
+Nada encontrado	Nothing found	No se encontró nada	Aucun résultat	Nichts gefunden	Nessun risultato	Ничего не найдено
+Nenhuma mensagem favorita	No starred messages	No hay mensajes destacados	Aucun message important	Keine markierten Nachrichten	Nessun messaggio importante	Нет избранных сообщений
+Nada por aqui ainda	Nothing here yet	Aún no hay nada aquí	Rien ici pour l'instant	Hier ist noch nichts	Ancora niente qui	Здесь пока ничего нет
+Tente outra palavra.	Try another word.	Prueba con otra palabra.	Essayez un autre mot.	Versuche ein anderes Wort.	Prova con un'altra parola.	Попробуйте другое слово.
+Use a estrela no menu de uma mensagem para guardá-la aqui.	Use the star in a message's menu to keep it here.	Usa la estrella del menú de un mensaje para guardarlo aquí.	Utilisez l'étoile du menu d'un message pour le garder ici.	Mit dem Stern im Menü einer Nachricht behältst du sie hier.	Usa la stella nel menu di un messaggio per tenerlo qui.	Отметьте сообщение звездой в его меню, и оно появится здесь.
+# Sections
+Conta e dispositivos	Account and devices	Cuenta y dispositivos	Compte et appareils	Konto und Geräte	Account e dispositivi	Аккаунт и устройства
+Somem depois de 24 horas	Gone after 24 hours	Desaparecen en 24 horas	Disparaissent après 24 heures	Verschwinden nach 24 Stunden	Spariscono dopo 24 ore	Исчезают через 24 часа
+Atualizações de quem você segue	Updates from who you follow	Novedades de quienes sigues	Actualités de vos abonnements	Neues von deinen Kanälen	Aggiornamenti di chi segui	Новости ваших подписок
+Grupos reunidos por assunto	Groups gathered by topic	Grupos reunidos por tema	Groupes réunis par sujet	Gruppen nach Thema	Gruppi riuniti per tema	Группы по темам
+Mensagens marcadas com estrela	Messages marked with a star	Mensajes con estrella	Messages marqués d'une étoile	Nachrichten mit Stern	Messaggi con la stella	Сообщения со звездой
+Histórico deste dispositivo	History of this device	Historial de este dispositivo	Historique de cet appareil	Verlauf dieses Geräts	Cronologia del dispositivo	История этого устройства
+Catálogo e pedido	Catalog and order	Catálogo y pedido	Catalogue et commande	Katalog und Bestellung	Catalogo e ordine	Каталог и заказ
+Nada selecionado	Nothing selected	Nada seleccionado	Rien de sélectionné	Nichts ausgewählt	Nessuna selezione	Ничего не выбрано
+Escolha um item da lista.	Choose an item from the list.	Elige un elemento de la lista.	Choisissez un élément de la liste.	Wähle einen Eintrag aus der Liste.	Scegli un elemento dall'elenco.	Выберите элемент из списка.
+Abrir	Open	Abrir	Ouvrir	Öffnen	Apri	Открыть
+Visto	Seen	Visto	Vu	Gesehen	Visto	Просмотрено
+Atualização nova	New update	Estado nuevo	Nouveau statut	Neuer Status	Nuovo stato	Новый статус
+Atualização anterior	Previous update	Estado anterior	Statut précédent	Vorheriger Status	Stato precedente	Предыдущий статус
+Próxima atualização	Next update	Estado siguiente	Statut suivant	Nächster Status	Stato successivo	Следующий статус
+{0} de {1}	{0} of {1}	{0} de {1}	{0} sur {1}	{0} von {1}	{0} di {1}	{0} из {1}
+Seguir	Follow	Seguir	Suivre	Folgen	Segui	Подписаться
+Seguindo	Following	Siguiendo	Abonné	Abonniert	Segui già	Вы подписаны
+{0} seguidor	{0} follower	{0} seguidor	{0} abonné	{0} Follower	{0} follower	{0} подписчик
+{0} seguidores	{0} followers	{0} seguidores	{0} abonnés	{0} Follower	{0} follower	{0} подписчика|{0} подписчиков
+{0} mil seguidores	{0}K followers	{0} mil seguidores	{0} k abonnés	{0} Tsd. Follower	{0} mila follower	{0} тыс. подписчиков
+{0} mi de seguidores	{0}M followers	{0} M de seguidores	{0} M d'abonnés	{0} Mio. Follower	{0} mln di follower	{0} млн подписчиков
+Canais são públicos: só quem administra publica, e quem segue não aparece para os outros.	Channels are public: only admins post, and followers are not visible to each other.	Los canales son públicos: solo publican los administradores y los seguidores no se ven entre sí.	Les chaînes sont publiques : seuls les admins publient, et les abonnés ne se voient pas entre eux.	Kanäle sind öffentlich: Nur Admins posten, und Follower sehen einander nicht.	I canali sono pubblici: pubblicano solo gli amministratori e chi segue non è visibile agli altri.	Каналы открыты для всех: публикуют только админы, а подписчики не видят друг друга.
+Avisos	Announcements	Avisos	Annonces	Ankündigungen	Annunci	Объявления
+Abrir grupo {0}	Open group {0}	Abrir el grupo {0}	Ouvrir le groupe {0}	Gruppe {0} öffnen	Apri il gruppo {0}	Открыть группу {0}
+# Calls
+Ligar	Call	Llamar	Appeler	Anrufen	Chiama	Позвонить
+Vídeo	Video	Video	Vidéo	Video	Video	Видео
+Voz	Voice	Voz	Vocal	Sprache	Voce	Голос
+Chamada feita	Outgoing call	Llamada realizada	Appel émis	Ausgehender Anruf	Chiamata effettuata	Исходящий звонок
+Chamada recebida	Incoming call	Llamada entrante	Appel entrant	Eingehender Anruf	Chiamata in arrivo	Входящий звонок
+Perdida	Missed	Perdida	Manqué	Verpasst	Persa	Пропущен
+Recusada	Declined	Rechazada	Refusé	Abgelehnt	Rifiutata	Отклонён
+Chamando…	Calling…	Llamando…	Appel en cours…	Wird angerufen…	Chiamata in corso…	Вызов…
+Conectando…	Connecting…	Conectando…	Connexion…	Wird verbunden…	Connessione…	Соединение…
+Em chamada	On a call	En llamada	En communication	Im Gespräch	In chiamata	Идёт разговор
+Chamada encerrada	Call ended	Llamada finalizada	Appel terminé	Anruf beendet	Chiamata terminata	Звонок завершён
+Sem resposta	No answer	Sin respuesta	Pas de réponse	Keine Antwort	Nessuna risposta	Нет ответа
+Chamada recusada	Call declined	Llamada rechazada	Appel refusé	Anruf abgelehnt	Chiamata rifiutata	Звонок отклонён
+Ligar de novo	Call again	Volver a llamar	Rappeler	Erneut anrufen	Richiama	Перезвонить
+Recusar	Decline	Rechazar	Refuser	Ablehnen	Rifiuta	Отклонить
+Atender	Answer	Contestar	Répondre	Annehmen	Rispondi	Ответить
+Ativar microfone	Unmute	Activar micrófono	Activer le micro	Mikrofon an	Riattiva	Вкл. звук
+Silenciar	Mute	Silenciar	Couper le micro	Stumm	Silenzia	Выкл. звук
+Ligar câmera	Turn camera on	Activar cámara	Activer la caméra	Kamera an	Accendi video	Вкл. камеру
+Desligar câmera	Turn camera off	Apagar cámara	Couper la caméra	Kamera aus	Spegni video	Выкл. камеру
+Compartilhar	Share	Compartir	Partager	Teilen	Condividi	Показать экран
+Encerrar	End	Colgar	Raccrocher	Auflegen	Riaggancia	Завершить
+Chamada com {0}	Call with {0}	Llamada con {0}	Appel avec {0}	Anruf mit {0}	Chiamata con {0}	Звонок: {0}
+Demonstração: nenhuma chamada sai deste computador. Áudio e vídeo reais dependem do módulo WebRTC, ainda pendente.	Demo: no call leaves this computer. Real audio and video need the WebRTC module, still pending.	Demostración: ninguna llamada sale de este equipo. El audio y el vídeo reales dependen del módulo WebRTC, aún pendiente.	Démonstration : aucun appel ne quitte cet ordinateur. L'audio et la vidéo réels dépendent du module WebRTC, encore à venir.	Demo: Kein Anruf verlässt diesen Computer. Echter Ton und echtes Video brauchen das WebRTC-Modul, das noch fehlt.	Dimostrazione: nessuna chiamata esce da questo computer. Audio e video reali richiedono il modulo WebRTC, non ancora pronto.	Демонстрация: звонки не покидают этот компьютер. Для настоящего звука и видео нужен модуль WebRTC, он ещё не готов.
+O histórico é local. Chamadas reais dependem do módulo WebRTC, ainda pendente.	The history is local. Real calls need the WebRTC module, still pending.	El historial es local. Las llamadas reales dependen del módulo WebRTC, aún pendiente.	L'historique est local. Les appels réels dépendent du module WebRTC, encore à venir.	Der Verlauf ist lokal. Echte Anrufe brauchen das WebRTC-Modul, das noch fehlt.	La cronologia è locale. Le chiamate reali richiedono il modulo WebRTC, non ancora pronto.	История хранится локально. Для настоящих звонков нужен модуль WebRTC, он ещё не готов.
+Simular chamada recebida	Simulate incoming call	Simular llamada entrante	Simuler un appel entrant	Eingehenden Anruf simulieren	Simula chiamata in arrivo	Имитировать входящий звонок
+Simular atendimento	Simulate answer	Simular respuesta	Simuler la réponse	Annahme simulieren	Simula risposta	Имитировать ответ
+Simular conexão	Simulate connection	Simular conexión	Simuler la connexion	Verbindung simulieren	Simula connessione	Имитировать соединение
+Simular sem resposta	Simulate no answer	Simular sin respuesta	Simuler sans réponse	Keine Antwort simulieren	Simula nessuna risposta	Имитировать отсутствие ответа
+# Business
+Disponível	Available	Disponible	Disponible	Verfügbar	Disponibile	В наличии
+Sem estoque	Out of stock	Agotado	Épuisé	Nicht auf Lager	Esaurito	Нет в наличии
+Rascunho	Draft	Borrador	Brouillon	Entwurf	Bozza	Черновик
+Oculto	Hidden	Oculto	Masqué	Verborgen	Nascosto	Скрыт
+Arquivado	Archived	Archivado	Archivé	Archiviert	Archiviato	В архиве
+Adicionar ao pedido	Add to order	Añadir al pedido	Ajouter à la commande	Zur Bestellung hinzufügen	Aggiungi all'ordine	Добавить в заказ
+Pedido	Order	Pedido	Commande	Bestellung	Ordine	Заказ
+Total	Total	Total	Total	Summe	Totale	Итого
+Nenhum item	No items	Ningún artículo	Aucun article	Keine Artikel	Nessun articolo	Нет товаров
+Em montagem	In progress	En preparación	En préparation	In Arbeit	In preparazione	Собирается
+Pedido enviado	Order sent	Pedido enviado	Commande envoyée	Bestellung gesendet	Ordine inviato	Заказ отправлен
+Pedido confirmado	Order confirmed	Pedido confirmado	Commande confirmée	Bestellung bestätigt	Ordine confermato	Заказ подтверждён
+Pedido concluído	Order completed	Pedido completado	Commande terminée	Bestellung abgeschlossen	Ordine completato	Заказ выполнен
+Pedido cancelado	Order cancelled	Pedido cancelado	Commande annulée	Bestellung storniert	Ordine annullato	Заказ отменён
+O pedido fica só nesta demonstração. O Zazap não processa pagamentos.	The order stays in this demo. Zazap does not process payments.	El pedido se queda en esta demostración. Zazap no procesa pagos.	La commande reste dans cette démonstration. Zazap ne traite pas les paiements.	Die Bestellung bleibt in dieser Demo. Zazap wickelt keine Zahlungen ab.	L'ordine resta in questa dimostrazione. Zazap non elabora pagamenti.	Заказ остаётся в этой демонстрации. Zazap не проводит платежи.
+Enviar pedido	Send order	Enviar pedido	Envoyer la commande	Bestellung senden	Invia ordine	Отправить заказ
+Esvaziar	Empty	Vaciar	Vider	Leeren	Svuota	Очистить
+Simular confirmação	Simulate confirmation	Simular confirmación	Simuler la confirmation	Bestätigung simulieren	Simula conferma	Имитировать подтверждение
+Cancelar pedido	Cancel order	Cancelar pedido	Annuler la commande	Bestellung stornieren	Annulla ordine	Отменить заказ
+Simular conclusão	Simulate completion	Simular finalización	Simuler la fin	Abschluss simulieren	Simula completamento	Имитировать завершение
+Novo pedido	New order	Pedido nuevo	Nouvelle commande	Neue Bestellung	Nuovo ordine	Новый заказ
+Adicione um item disponível para começar.	Add an available item to start.	Añade un artículo disponible para empezar.	Ajoutez un article disponible pour commencer.	Füge einen verfügbaren Artikel hinzu.	Aggiungi un articolo disponibile per iniziare.	Добавьте доступный товар, чтобы начать.
+# Menus
+Dispositivos vinculados	Linked devices	Dispositivos vinculados	Appareils connectés	Verknüpfte Geräte	Dispositivi collegati	Связанные устройства
+Reativar notificações	Unmute notifications	Reactivar notificaciones	Réactiver les notifications	Stummschaltung aufheben	Riattiva notifiche	Включить уведомления
+Silenciar conversa	Mute chat	Silenciar chat	Mettre en sourdine	Chat stummschalten	Silenzia chat	Без звука
+Desarquivar conversa	Unarchive chat	Desarchivar chat	Désarchiver la discussion	Chat aus Archiv holen	Estrai dall'archivio	Вернуть из архива
+Arquivar conversa	Archive chat	Archivar chat	Archiver la discussion	Chat archivieren	Archivia chat	В архив
+Mensagens favoritas	Starred messages	Mensajes destacados	Messages importants	Markierte Nachrichten	Messaggi importanti	Избранные сообщения
+Copiar nome do arquivo	Copy file name	Copiar nombre del archivo	Copier le nom du fichier	Dateinamen kopieren	Copia nome del file	Копировать имя файла
+Copiar mensagem	Copy message	Copiar mensaje	Copier le message	Nachricht kopieren	Copia messaggio	Копировать сообщение
+Abrir link	Open link	Abrir enlace	Ouvrir le lien	Link öffnen	Apri link	Открыть ссылку
+Remover das favoritas	Remove star	Quitar de destacados	Retirer des importants	Markierung entfernen	Rimuovi dagli importanti	Убрать из избранного
+Marcar como favorita	Star message	Destacar mensaje	Marquer comme important	Nachricht markieren	Aggiungi agli importanti	В избранное
+Cancelar transferência	Cancel transfer	Cancelar transferencia	Annuler le transfert	Übertragung abbrechen	Annulla trasferimento	Отменить передачу
+Tentar enviar novamente	Try sending again	Intentar enviar de nuevo	Réessayer l'envoi	Erneut senden	Riprova a inviare	Отправить ещё раз
+Anexar arquivo	Attach file	Adjuntar archivo	Joindre un fichier	Datei anhängen	Allega file	Прикрепить файл
+Escolher no computador	Choose on this computer	Elegir en el equipo	Choisir sur l'ordinateur	Auf dem Computer auswählen	Scegli sul computer	Выбрать на компьютере
+Ou informe o caminho completo do arquivo.	Or enter the full path of the file.	O escribe la ruta completa del archivo.	Ou saisissez le chemin complet du fichier.	Oder gib den vollständigen Dateipfad ein.	Oppure inserisci il percorso completo del file.	Или укажите полный путь к файлу.
+Informe o caminho completo. Este ambiente não oferece o seletor de arquivos do sistema.	Enter the full path. This desktop does not offer the system's file chooser.	Escribe la ruta completa. Este entorno no ofrece el selector de archivos del sistema.	Saisissez le chemin complet. Cet environnement n'offre pas le sélecteur de fichiers du système.	Gib den vollständigen Pfad ein. Diese Umgebung bietet keine Dateiauswahl des Systems.	Inserisci il percorso completo. Questo ambiente non offre il selettore di file del sistema.	Укажите полный путь. В этой среде нет системного окна выбора файлов.
+Caminho do arquivo	File path	Ruta del archivo	Chemin du fichier	Dateipfad	Percorso del file	Путь к файлу
+Cancelar	Cancel	Cancelar	Annuler	Abbrechen	Annulla	Отмена
+Salvar uma cópia	Save a copy	Guardar una copia	Enregistrer une copie	Kopie speichern	Salva una copia	Сохранить копию
+Desvincular este dispositivo	Unlink this device	Desvincular este dispositivo	Déconnecter cet appareil	Dieses Gerät abmelden	Scollega questo dispositivo	Отвязать это устройство
+Desvincular este dispositivo?	Unlink this device?	¿Desvincular este dispositivo?	Déconnecter cet appareil ?	Dieses Gerät abmelden?	Scollegare questo dispositivo?	Отвязать это устройство?
+As conversas deixam de aparecer aqui até você vincular de novo pelo celular. Nada é apagado no celular.	Chats stop showing here until you link again from your phone. Nothing is deleted on the phone.	Los chats dejan de aparecer aquí hasta que vuelvas a vincular desde el teléfono. No se borra nada en el teléfono.	Les discussions n'apparaissent plus ici tant que vous ne reconnectez pas le téléphone. Rien n'est supprimé sur le téléphone.	Die Chats erscheinen hier erst wieder, wenn du das Gerät am Handy neu verknüpfst. Auf dem Handy wird nichts gelöscht.	Le chat non saranno più visibili qui finché non ricolleghi dal telefono. Sul telefono non si cancella nulla.	Чаты не будут видны здесь, пока вы снова не привяжете устройство с телефона. На телефоне ничего не удаляется.
+Desvincular	Unlink	Desvincular	Déconnecter	Abmelden	Scollega	Отвязать
+# Files and preview
+Foto	Photo	Foto	Photo	Foto	Foto	Фото
+Áudio	Audio	Audio	Audio	Audio	Audio	Аудио
+Documento	Document	Documento	Document	Dokument	Documento	Документ
+Áudio • {0}	Audio • {0}	Audio • {0}	Audio • {0}	Audio • {0}	Audio • {0}	Аудио • {0}
+Documento {0}	Document {0}	Documento {0}	Document {0}	Dokument {0}	Documento {0}	Документ {0}
+Imagem {0}	Image {0}	Imagen {0}	Image {0}	Bild {0}	Immagine {0}	Изображение {0}
+Áudio de {0}	Audio, {0}	Audio de {0}	Audio de {0}	Audio, {0}	Audio di {0}	Аудио, {0}
+{0} B	{0} B	{0} B	{0} o	{0} B	{0} B	{0} Б
+{0} KB	{0} KB	{0} KB	{0} Ko	{0} KB	{0} KB	{0} КБ
+{0} MB	{0} MB	{0} MB	{0} Mo	{0} MB	{0} MB	{0} МБ
+{0} GB	{0} GB	{0} GB	{0} Go	{0} GB	{0} GB	{0} ГБ
+{0} página	{0} page	{0} página	{0} page	{0} Seite	{0} pagina	{0} страница
+{0} páginas	{0} pages	{0} páginas	{0} pages	{0} Seiten	{0} pagine	{0} страницы|{0} страниц
+Página {0} de {1}	Page {0} of {1}	Página {0} de {1}	Page {0} sur {1}	Seite {0} von {1}	Pagina {0} di {1}	Страница {0} из {1}
+Aguardando envio	Waiting to send	Pendiente de envío	En attente d'envoi	Wartet auf Versand	In attesa di invio	Ожидает отправки
+Aguardando download	Waiting to download	Pendiente de descarga	En attente	Wartet auf Download	In attesa di download	Ожидает загрузки
+Enviando {0}%	Sending {0}%	Enviando {0}%	Envoi {0} %	Wird gesendet {0} %	Invio {0}%	Отправка {0}%
+Baixando {0}%	Downloading {0}%	Descargando {0}%	Téléchargement {0} %	Download {0} %	Download {0}%	Загрузка {0}%
+Pausado em {0}%	Paused at {0}%	En pausa al {0}%	En pause à {0} %	Pausiert bei {0} %	In pausa al {0}%	Пауза на {0}%
+Falha no envio	Sending failed	Error al enviar	Échec de l'envoi	Senden fehlgeschlagen	Invio non riuscito	Ошибка отправки
+Falha no download	Download failed	Error al descargar	Échec du téléchargement	Download fehlgeschlagen	Download non riuscito	Ошибка загрузки
+Cancelado	Cancelled	Cancelado	Annulé	Abgebrochen	Annullato	Отменено
+Removido do cache	Removed from cache	Eliminado de la caché	Retiré du cache	Aus dem Cache entfernt	Rimosso dalla cache	Удалено из кэша
+Enviar agora	Send now	Enviar ahora	Envoyer maintenant	Jetzt senden	Invia ora	Отправить сейчас
+Baixar agora	Download now	Descargar ahora	Télécharger maintenant	Jetzt herunterladen	Scarica ora	Загрузить сейчас
+Pausar	Pause	Pausar	Pause	Pausieren	Pausa	Пауза
+Continuar	Resume	Reanudar	Reprendre	Fortsetzen	Riprendi	Продолжить
+Tentar novamente	Try again	Reintentar	Réessayer	Erneut versuchen	Riprova	Повторить
+Baixar novamente	Download again	Descargar de nuevo	Télécharger à nouveau	Erneut herunterladen	Scarica di nuovo	Загрузить снова
+Abrir prévia	Open preview	Abrir vista previa	Ouvrir l'aperçu	Vorschau öffnen	Apri anteprima	Открыть просмотр
+Abrir imagem	Open image	Abrir imagen	Ouvrir l'image	Bild öffnen	Apri immagine	Открыть изображение
+Prévia de {0}	Preview of {0}	Vista previa de {0}	Aperçu de {0}	Vorschau von {0}	Anteprima di {0}	Просмотр: {0}
+Fechar prévia	Close preview	Cerrar vista previa	Fermer l'aperçu	Vorschau schließen	Chiudi anteprima	Закрыть просмотр
+Salvar cópia	Save copy	Guardar copia	Enregistrer une copie	Kopie speichern	Salva copia	Сохранить копию
+Página anterior	Previous page	Página anterior	Page précédente	Vorherige Seite	Pagina precedente	Предыдущая страница
+Próxima página	Next page	Página siguiente	Page suivante	Nächste Seite	Pagina successiva	Следующая страница
+Diminuir zoom	Zoom out	Reducir	Réduire	Verkleinern	Riduci zoom	Уменьшить масштаб
+Aumentar zoom	Zoom in	Ampliar	Agrandir	Vergrößern	Aumenta zoom	Увеличить масштаб
+Ajustar à janela	Fit to window	Ajustar a la ventana	Ajuster à la fenêtre	An Fenster anpassen	Adatta alla finestra	По размеру окна
+Abrindo {0}…	Opening {0}…	Abriendo {0}…	Ouverture de {0}…	{0} wird geöffnet…	Apertura di {0}…	Открывается {0}…
+O arquivo é longo: a prévia mostra só as primeiras linhas.	The file is long: the preview shows only the first lines.	El archivo es largo: la vista previa muestra solo las primeras líneas.	Le fichier est long : l'aperçu ne montre que les premières lignes.	Die Datei ist lang: Die Vorschau zeigt nur die ersten Zeilen.	Il file è lungo: l'anteprima mostra solo le prime righe.	Файл длинный: показаны только первые строки.
+Parte desta página não pôde ser desenhada. Salve uma cópia para ver o original.	Part of this page could not be drawn. Save a copy to see the original.	No se pudo dibujar parte de esta página. Guarda una copia para ver el original.	Une partie de cette page n'a pas pu être affichée. Enregistrez une copie pour voir l'original.	Ein Teil dieser Seite konnte nicht dargestellt werden. Speichere eine Kopie, um das Original zu sehen.	Una parte della pagina non può essere mostrata. Salva una copia per vedere l'originale.	Часть страницы не удалось показать. Сохраните копию, чтобы увидеть оригинал.
+Arquivo fora do cache	File not in cache	Archivo fuera de la caché	Fichier absent du cache	Datei nicht im Cache	File non in cache	Файла нет в кэше
+Sem prévia para este formato	No preview for this format	Sin vista previa para este formato	Pas d'aperçu pour ce format	Keine Vorschau für dieses Format	Nessuna anteprima per questo formato	Нет просмотра для этого формата
+Não foi possível abrir	Could not open	No se pudo abrir	Ouverture impossible	Öffnen nicht möglich	Impossibile aprire	Не удалось открыть
+Voltar à conversa	Back to the chat	Volver al chat	Retour à la discussion	Zurück zum Chat	Torna alla chat	Вернуться в чат
+Página sem texto	Page without text	Página sin texto	Page sans texte	Seite ohne Text	Pagina senza testo	Страница без текста
+Este formato não tem prévia. Você ainda pode salvar uma cópia.	This format has no preview. You can still save a copy.	Este formato no tiene vista previa. Aún puedes guardar una copia.	Ce format n'a pas d'aperçu. Vous pouvez quand même enregistrer une copie.	Für dieses Format gibt es keine Vorschau. Du kannst trotzdem eine Kopie speichern.	Questo formato non ha anteprima. Puoi comunque salvare una copia.	Для этого формата нет просмотра. Но копию можно сохранить.
+Este PDF está protegido por senha.	This PDF is password protected.	Este PDF está protegido con contraseña.	Ce PDF est protégé par mot de passe.	Diese PDF ist passwortgeschützt.	Questo PDF è protetto da password.	Этот PDF защищён паролем.
+O arquivo está danificado ou incompleto.	The file is damaged or incomplete.	El archivo está dañado o incompleto.	Le fichier est endommagé ou incomplet.	Die Datei ist beschädigt oder unvollständig.	Il file è danneggiato o incompleto.	Файл повреждён или неполон.
+O arquivo é grande demais para a prévia.	The file is too large to preview.	El archivo es demasiado grande para la vista previa.	Le fichier est trop volumineux pour l'aperçu.	Die Datei ist zu groß für die Vorschau.	Il file è troppo grande per l'anteprima.	Файл слишком велик для просмотра.
+O arquivo não está mais no cache deste computador.	The file is no longer in this computer's cache.	El archivo ya no está en la caché de este equipo.	Le fichier n'est plus dans le cache de cet ordinateur.	Die Datei ist nicht mehr im Cache dieses Computers.	Il file non è più nella cache di questo computer.	Файла больше нет в кэше этого компьютера.
+Não consegui salvar em {0}.	Could not save to {0}.	No se pudo guardar en {0}.	Impossible d'enregistrer dans {0}.	Speichern in {0} nicht möglich.	Impossibile salvare in {0}.	Не удалось сохранить в {0}.
+Salvo em {0}	Saved to {0}	Guardado en {0}	Enregistré dans {0}	Gespeichert in {0}	Salvato in {0}	Сохранено в {0}
+O arquivo não está mais disponível.	The file is no longer available.	El archivo ya no está disponible.	Le fichier n'est plus disponible.	Die Datei ist nicht mehr verfügbar.	Il file non è più disponibile.	Файл больше недоступен.
+Não encontrei a pasta de downloads.	Downloads folder not found.	No se encontró la carpeta de descargas.	Dossier de téléchargements introuvable.	Download-Ordner nicht gefunden.	Cartella dei download non trovata.	Папка загрузок не найдена.
+Não consegui abrir {0}.	Could not open {0}.	No se pudo abrir {0}.	Impossible d'ouvrir {0}.	{0} konnte nicht geöffnet werden.	Impossibile aprire {0}.	Не удалось открыть {0}.
+Já existem cópias demais deste arquivo em {0}.	There are already too many copies of this file in {0}.	Ya hay demasiadas copias de este archivo en {0}.	Il y a déjà trop de copies de ce fichier dans {0}.	In {0} gibt es schon zu viele Kopien dieser Datei.	Ci sono già troppe copie di questo file in {0}.	В {0} уже слишком много копий этого файла.
+Informe o caminho de um arquivo.	Enter the path of a file.	Escribe la ruta de un archivo.	Saisissez le chemin d'un fichier.	Gib einen Dateipfad ein.	Inserisci il percorso di un file.	Укажите путь к файлу.
+Esse caminho não aponta para um arquivo.	This path does not point to a file.	Esa ruta no lleva a un archivo.	Ce chemin ne mène pas à un fichier.	Dieser Pfad führt zu keiner Datei.	Questo percorso non porta a un file.	Этот путь не ведёт к файлу.
+Tipo de arquivo não aceito.	File type not accepted.	Tipo de archivo no admitido.	Type de fichier non accepté.	Dateityp wird nicht unterstützt.	Tipo di file non accettato.	Такой тип файла не поддерживается.
+Arquivo não encontrado ou sem permissão de leitura.	File not found or not readable.	Archivo no encontrado o sin permiso de lectura.	Fichier introuvable ou illisible.	Datei nicht gefunden oder nicht lesbar.	File non trovato o non leggibile.	Файл не найден или нет прав на чтение.
+Arquivo grande demais para enviar.	File too large to send.	Archivo demasiado grande para enviar.	Fichier trop volumineux pour l'envoi.	Datei zu groß zum Senden.	File troppo grande da inviare.	Файл слишком велик для отправки.
+O arquivo está vazio.	The file is empty.	El archivo está vacío.	Le fichier est vide.	Die Datei ist leer.	Il file è vuoto.	Файл пуст.
+O conteúdo não corresponde à extensão do arquivo.	The content does not match the file extension.	El contenido no corresponde a la extensión del archivo.	Le contenu ne correspond pas à l'extension du fichier.	Der Inhalt passt nicht zur Dateiendung.	Il contenuto non corrisponde all'estensione del file.	Содержимое не соответствует расширению файла.
+# Voice messages
+Ouvir áudio	Play audio	Reproducir audio	Écouter l'audio	Audio abspielen	Riproduci audio	Воспроизвести
+Pausar áudio	Pause audio	Pausar audio	Mettre l'audio en pause	Audio pausieren	Metti in pausa	Приостановить
+Posição: {0} de {1}	Position: {0} of {1}	Posición: {0} de {1}	Position : {0} sur {1}	Position: {0} von {1}	Posizione: {0} di {1}	Позиция: {0} из {1}
+Velocidade {0}	Speed {0}	Velocidad {0}	Vitesse {0}	Geschwindigkeit {0}	Velocità {0}	Скорость {0}
+Gravar mensagem de voz	Record voice message	Grabar mensaje de voz	Enregistrer un message vocal	Sprachnachricht aufnehmen	Registra messaggio vocale	Записать голосовое сообщение
+Gravando mensagem de voz	Recording voice message	Grabando mensaje de voz	Enregistrement d'un message vocal	Sprachnachricht wird aufgenommen	Registrazione messaggio vocale	Идёт запись голосового сообщения
+Gravação em pausa	Recording paused	Grabación en pausa	Enregistrement en pause	Aufnahme pausiert	Registrazione in pausa	Запись приостановлена
+Voltar à gravação	Back to the recording	Volver a la grabación	Retour à l'enregistrement	Zurück zur Aufnahme	Torna alla registrazione	Вернуться к записи
+Descartar gravação	Discard recording	Descartar grabación	Supprimer l'enregistrement	Aufnahme verwerfen	Elimina registrazione	Удалить запись
+Pausar gravação	Pause recording	Pausar grabación	Mettre en pause	Aufnahme pausieren	Metti in pausa	Приостановить запись
+Continuar gravação	Resume recording	Reanudar grabación	Reprendre l'enregistrement	Aufnahme fortsetzen	Riprendi registrazione	Продолжить запись
+Abrindo o microfone…	Opening the microphone…	Abriendo el micrófono…	Ouverture du micro…	Mikrofon wird geöffnet…	Apertura del microfono…	Включается микрофон…
+Este áudio não está neste computador	This audio is not on this computer	Este audio no está en este equipo	Cet audio n'est pas sur cet ordinateur	Dieses Audio ist nicht auf diesem Computer	Questo audio non è su questo computer	Этого аудио нет на компьютере
+Áudio grande demais	Audio too large	Audio demasiado grande	Audio trop volumineux	Audio zu groß	Audio troppo grande	Аудио слишком большое
+Áudio danificado	Damaged audio	Audio dañado	Audio endommagé	Beschädigtes Audio	Audio danneggiato	Аудио повреждено
+Formato de áudio sem reprodução	This audio format cannot be played	Formato de audio no reproducible	Format audio non lisible	Audioformat nicht abspielbar	Formato audio non riproducibile	Этот формат не воспроизводится
+Nenhuma saída de som disponível	No sound output available	No hay salida de sonido	Aucune sortie audio disponible	Keine Tonausgabe verfügbar	Nessuna uscita audio disponibile	Нет устройства вывода звука
+Nenhum microfone disponível	No microphone available	No hay micrófono disponible	Aucun micro disponible	Kein Mikrofon verfügbar	Nessun microfono disponibile	Микрофон не найден
+O microfone parou; a gravação está guardada	The microphone stopped; the recording is kept	El micrófono se detuvo; la grabación se conserva	Le micro s'est arrêté ; l'enregistrement est conservé	Das Mikrofon hat gestoppt; die Aufnahme bleibt erhalten	Il microfono si è fermato; la registrazione è salva	Микрофон отключился; запись сохранена
+# Linking
+Vincular dispositivo	Link device	Vincular dispositivo	Connecter un appareil	Gerät verknüpfen	Collega dispositivo	Привязать устройство
+Vincule este computador	Link this computer	Vincula este equipo	Connectez cet ordinateur	Diesen Computer verknüpfen	Collega questo computer	Привяжите этот компьютер
+Informe o número do celular com DDI e DDD.	Enter your phone number with country and area code.	Escribe tu número con el código de país y de área.	Saisissez votre numéro avec l'indicatif du pays.	Gib deine Handynummer mit Landesvorwahl ein.	Inserisci il numero di telefono con il prefisso internazionale.	Введите номер телефона с кодом страны.
+Digite no celular o código mostrado aqui.	Type the code shown here on your phone.	Escribe en el teléfono el código que aparece aquí.	Tapez sur le téléphone le code affiché ici.	Gib den hier gezeigten Code auf dem Handy ein.	Digita sul telefono il codice mostrato qui.	Введите на телефоне показанный здесь код.
+Aprove o novo dispositivo no celular.	Approve the new device on your phone.	Aprueba el dispositivo nuevo en el teléfono.	Approuvez le nouvel appareil sur le téléphone.	Bestätige das neue Gerät auf dem Handy.	Approva il nuovo dispositivo sul telefono.	Подтвердите новое устройство на телефоне.
+Abra o WhatsApp no celular.	Open WhatsApp on your phone.	Abre WhatsApp en el teléfono.	Ouvrez WhatsApp sur le téléphone.	Öffne WhatsApp auf dem Handy.	Apri WhatsApp sul telefono.	Откройте WhatsApp на телефоне.
+Entre em Dispositivos conectados e toque em Conectar dispositivo.	Go to Linked devices and tap Link a device.	Ve a Dispositivos vinculados y toca Vincular un dispositivo.	Allez dans Appareils connectés et touchez Connecter un appareil.	Gehe zu Verknüpfte Geräte und tippe auf Gerät hinzufügen.	Vai in Dispositivi collegati e tocca Collega un dispositivo.	Откройте «Связанные устройства» и нажмите «Привязка устройства».
+Aponte a câmera para o código ao lado.	Point the camera at the code beside this.	Apunta la cámara al código de al lado.	Pointez l'appareil photo vers le code ci-contre.	Richte die Kamera auf den Code daneben.	Inquadra il codice qui accanto.	Наведите камеру на код рядом.
+O código expirou	The code expired	El código caducó	Le code a expiré	Der Code ist abgelaufen	Il codice è scaduto	Срок действия кода истёк
+Código expirado	Expired code	Código caducado	Code expiré	Abgelaufener Code	Codice scaduto	Просроченный код
+Gerar novo código	Get a new code	Generar código nuevo	Générer un nouveau code	Neuen Code erzeugen	Genera nuovo codice	Получить новый код
+Exemplo: não é um código válido	Example: not a valid code	Ejemplo: no es un código válido	Exemple : ce code n'est pas valide	Beispiel: kein gültiger Code	Esempio: non è un codice valido	Пример: код недействителен
+Exemplo de QR code, sem dados	Example QR code, without data	Ejemplo de código QR, sin datos	Exemple de QR code, sans données	Beispiel-QR-Code ohne Daten	Esempio di codice QR, senza dati	Пример QR-кода без данных
+Usar número de telefone	Use phone number	Usar número de teléfono	Utiliser le numéro	Telefonnummer verwenden	Usa il numero di telefono	По номеру телефона
+Número de telefone com DDI	Phone number with country code	Número de teléfono con código de país	Numéro avec l'indicatif du pays	Telefonnummer mit Landesvorwahl	Numero con prefisso internazionale	Номер телефона с кодом страны
+Entre 10 e 15 dígitos, com o código do país	10 to 15 digits, with the country code	De 10 a 15 dígitos, con el código de país	10 à 15 chiffres, avec l'indicatif du pays	10 bis 15 Ziffern mit Landesvorwahl	Da 10 a 15 cifre, con il prefisso	От 10 до 15 цифр с кодом страны
+Número incompleto	Incomplete number	Número incompleto	Numéro incomplet	Unvollständige Nummer	Numero incompleto	Номер неполный
+Gerar código	Get code	Generar código	Générer le code	Code erzeugen	Genera codice	Получить код
+Usar QR code	Use QR code	Usar código QR	Utiliser le QR code	QR-Code verwenden	Usa codice QR	По QR-коду
+Código de exemplo para {0}	Example code for {0}	Código de ejemplo para {0}	Code d'exemple pour {0}	Beispielcode für {0}	Codice di esempio per {0}	Пример кода для {0}
+Vinculando…	Linking…	Vinculando…	Connexion…	Wird verknüpft…	Collegamento…	Привязка…
+Mantenha o celular conectado	Keep your phone connected	Mantén el teléfono conectado	Gardez le téléphone connecté	Lass das Handy verbunden	Tieni il telefono connesso	Не отключайте телефон от сети
+Não foi possível vincular	Could not link	No se pudo vincular	Connexion impossible	Verknüpfen nicht möglich	Impossibile collegare	Не удалось привязать
+Verifique a internet do celular e tente de novo	Check your phone's internet and try again	Comprueba el internet del teléfono y reintenta	Vérifiez la connexion du téléphone et réessayez	Prüfe das Internet am Handy und versuche es erneut	Controlla la connessione del telefono e riprova	Проверьте интернет на телефоне и повторите
+Simular aprovação	Simulate approval	Simular aprobación	Simuler l'approbation	Bestätigung simulieren	Simula approvazione	Имитировать одобрение
+Simular expiração	Simulate expiry	Simular caducidad	Simuler l'expiration	Ablauf simulieren	Simula scadenza	Имитировать истечение
+Simular falha	Simulate failure	Simular error	Simuler un échec	Fehler simulieren	Simula errore	Имитировать сбой
+Demonstração local: vincular de verdade exige aprovação no celular.	Local demo: real linking needs approval on your phone.	Demostración local: vincular de verdad exige aprobarlo en el teléfono.	Démonstration locale : une vraie connexion exige l'accord du téléphone.	Lokale Demo: Echtes Verknüpfen braucht die Bestätigung am Handy.	Dimostrazione locale: il collegamento reale va approvato sul telefono.	Локальная демонстрация: для настоящей привязки нужно подтверждение на телефоне.
+# Screen lock
+O Zazap está bloqueado	Zazap is locked	Zazap está bloqueado	Zazap est verrouillé	Zazap ist gesperrt	Zazap è bloccato	Zazap заблокирован
+Tente de novo em {0}	Try again in {0}	Reintenta en {0}	Réessayez dans {0}	Neuer Versuch in {0}	Riprova tra {0}	Повторите через {0}
+Senha	Passcode	Contraseña	Mot de passe	Passwort	Password	Пароль
+Senha de bloqueio	Lock passcode	Contraseña de bloqueo	Mot de passe de verrouillage	Sperrpasswort	Password di blocco	Пароль блокировки
+Desbloquear	Unlock	Desbloquear	Déverrouiller	Entsperren	Sblocca	Разблокировать
+Sem a senha, o único caminho é desvincular este computador. As conversas continuam no celular e voltam quando você vincular de novo.	Without the passcode, the only way is to unlink this computer. Your chats stay on the phone and come back when you link again.	Sin la contraseña, la única salida es desvincular este equipo. Los chats siguen en el teléfono y vuelven cuando vincules de nuevo.	Sans le mot de passe, la seule solution est de déconnecter cet ordinateur. Les discussions restent sur le téléphone et reviennent à la prochaine connexion.	Ohne das Passwort hilft nur, diesen Computer abzumelden. Die Chats bleiben auf dem Handy und kommen beim nächsten Verknüpfen zurück.	Senza la password, l'unica via è scollegare questo computer. Le chat restano sul telefono e tornano quando ricolleghi.	Без пароля остаётся только отвязать этот компьютер. Чаты останутся на телефоне и вернутся после новой привязки.
+Esqueci a senha	Forgot passcode	Olvidé la contraseña	Mot de passe oublié	Passwort vergessen	Password dimenticata	Забыли пароль?
+Criar senha	Create passcode	Crear contraseña	Créer un mot de passe	Passwort festlegen	Crea password	Создать пароль
+Remover senha	Remove passcode	Quitar contraseña	Supprimer le mot de passe	Passwort entfernen	Rimuovi password	Удалить пароль
+Senha atual	Current passcode	Contraseña actual	Mot de passe actuel	Aktuelles Passwort	Password attuale	Текущий пароль
+Nova senha	New passcode	Contraseña nueva	Nouveau mot de passe	Neues Passwort	Nuova password	Новый пароль
+Repita a senha	Repeat the passcode	Repite la contraseña	Répétez le mot de passe	Passwort wiederholen	Ripeti la password	Повторите пароль
+Use de 4 a 64 caracteres.	Use 4 to 64 characters.	Usa de 4 a 64 caracteres.	Utilisez de 4 à 64 caractères.	Verwende 4 bis 64 Zeichen.	Usa da 4 a 64 caratteri.	От 4 до 64 символов.
+As senhas não são iguais.	The passcodes do not match.	Las contraseñas no coinciden.	Les mots de passe diffèrent.	Die Passwörter stimmen nicht überein.	Le password non coincidono.	Пароли не совпадают.
+Senha incorreta.	Wrong passcode.	Contraseña incorrecta.	Mot de passe incorrect.	Falsches Passwort.	Password errata.	Неверный пароль.
+Não consegui guardar a senha.	Could not save the passcode.	No se pudo guardar la contraseña.	Impossible d'enregistrer le mot de passe.	Das Passwort konnte nicht gespeichert werden.	Impossibile salvare la password.	Не удалось сохранить пароль.
+Não consegui apagar a senha.	Could not erase the passcode.	No se pudo borrar la contraseña.	Impossible d'effacer le mot de passe.	Das Passwort konnte nicht gelöscht werden.	Impossibile cancellare la password.	Не удалось удалить пароль.
+# Settings
+Aparência	Appearance	Apariencia	Apparence	Darstellung	Aspetto	Внешний вид
+Idioma e zoom	Language and zoom	Idioma y zoom	Langue et zoom	Sprache und Zoom	Lingua e zoom	Язык и масштаб
+Notificações	Notifications	Notificaciones	Notifications	Benachrichtigungen	Notifiche	Уведомления
+Privacidade	Privacy	Privacidad	Confidentialité	Datenschutz	Privacy	Приватность
+Rede e proxy	Network and proxy	Red y proxy	Réseau et proxy	Netzwerk und Proxy	Rete e proxy	Сеть и прокси
+Dispositivos	Devices	Dispositivos	Appareils	Geräte	Dispositivi	Устройства
+Seguir o tema do sistema	Follow the system theme	Seguir el tema del sistema	Suivre le thème du système	Systemdesign folgen	Segui il tema del sistema	Как в системе
+Usar a versão minimalista	Use the minimal version	Usar la versión minimalista	Utiliser la version minimaliste	Minimalistische Version verwenden	Usa la versione minimalista	Минималистичный вариант
+Notificações na área de trabalho	Desktop notifications	Notificaciones de escritorio	Notifications sur le bureau	Desktop-Benachrichtigungen	Notifiche sul desktop	Уведомления на рабочем столе
+Mostrar o texto da mensagem	Show the message text	Mostrar el texto del mensaje	Afficher le texte du message	Nachrichtentext anzeigen	Mostra il testo del messaggio	Показывать текст сообщения
+Sons	Sounds	Sonidos	Sons	Töne	Suoni	Звуки
+Contador de conversas não lidas	Unread chat counter	Contador de chats no leídos	Compteur de discussions non lues	Zähler für ungelesene Chats	Contatore delle chat non lette	Счётчик непрочитанных чатов
+Continuar na bandeja ao fechar	Stay in the tray when closed	Seguir en la bandeja al cerrar	Rester dans la zone de notification	Beim Schließen im Infobereich bleiben	Resta nell'area di notifica	Оставаться в трее при закрытии
+Ocultar mensagens	Hide messages	Ocultar mensajes	Masquer les messages	Nachrichten verbergen	Nascondi messaggi	Скрывать сообщения
+Bloquear ao esconder a janela	Lock when the window is hidden	Bloquear al ocultar la ventana	Verrouiller quand la fenêtre est masquée	Beim Ausblenden des Fensters sperren	Blocca quando la finestra è nascosta	Блокировать при скрытии окна
+Verificação ortográfica	Spell check	Corrector ortográfico	Correcteur orthographique	Rechtschreibprüfung	Controllo ortografico	Проверка орфографии
+Alterna entre claro e escuro junto com o ambiente de trabalho.	Switches between light and dark with your desktop.	Cambia entre claro y oscuro junto con el escritorio.	Passe du clair au sombre avec votre bureau.	Wechselt mit dem Desktop zwischen hell und dunkel.	Passa da chiaro a scuro insieme al desktop.	Переключается между светлой и тёмной темой вместе с системой.
+Aplica os temas em tons de cinza ao seguir o sistema.	Uses the grey themes when following the system.	Aplica los temas en grises al seguir el sistema.	Applique les thèmes en gris en suivant le système.	Nutzt die grauen Designs, wenn dem System gefolgt wird.	Applica i temi in scala di grigi seguendo il sistema.	Использует серые темы, когда включено «Как в системе».
+Avisa quando chegar uma mensagem nova.	Tells you when a new message arrives.	Avisa cuando llega un mensaje nuevo.	Prévient à l'arrivée d'un nouveau message.	Meldet neue Nachrichten.	Avvisa quando arriva un nuovo messaggio.	Сообщает о новых сообщениях.
+Desligado, a notificação mostra só o nome de quem enviou.	When off, the notification shows only the sender's name.	Si está apagado, la notificación muestra solo quién envió.	Désactivé, la notification n'affiche que le nom de l'expéditeur.	Ausgeschaltet zeigt die Benachrichtigung nur den Namen des Absenders.	Se disattivato, la notifica mostra solo il nome di chi ha scritto.	Если выключено, видно только имя отправителя.
+Toca um som junto com a notificação.	Plays a sound with the notification.	Reproduce un sonido con la notificación.	Joue un son avec la notification.	Spielt einen Ton zur Benachrichtigung ab.	Riproduce un suono con la notifica.	Воспроизводит звук вместе с уведомлением.
+Silencia todas as notificações até você desligar.	Silences all notifications until you turn it off.	Silencia todas las notificaciones hasta que lo apagues.	Coupe toutes les notifications jusqu'à ce que vous la désactiviez.	Schaltet alle Benachrichtigungen stumm, bis du es ausschaltest.	Silenzia tutte le notifiche finché non lo disattivi.	Отключает все уведомления, пока вы не выключите этот режим.
+Aparece no título da janela, na bandeja e na barra de tarefas.	Shown in the window title, the tray and the taskbar.	Aparece en el título de la ventana, la bandeja y la barra de tareas.	Affiché dans le titre de la fenêtre, la zone de notification et la barre des tâches.	Erscheint im Fenstertitel, im Infobereich und in der Taskleiste.	Appare nel titolo della finestra, nell'area di notifica e nella barra.	Виден в заголовке окна, в трее и на панели задач.
+Fechar a janela deixa o Zazap ativo no ícone da bandeja.	Closing the window keeps Zazap running in the tray icon.	Al cerrar la ventana, Zazap sigue activo en el icono de la bandeja.	Fermer la fenêtre laisse Zazap actif dans la zone de notification.	Beim Schließen des Fensters läuft Zazap im Infobereich weiter.	Chiudendo la finestra, Zazap resta attivo nell'area di notifica.	После закрытия окна Zazap продолжает работать в трее.
+Cobre nomes e mensagens; passe o ponteiro sobre uma conversa para revelar.	Covers names and messages; move the pointer over a chat to reveal it.	Cubre nombres y mensajes; pasa el puntero sobre un chat para verlo.	Masque les noms et les messages ; survolez une discussion pour la voir.	Verdeckt Namen und Nachrichten; zeige auf einen Chat, um ihn zu sehen.	Copre nomi e messaggi; passa il puntatore su una chat per vederla.	Закрывает имена и сообщения; наведите указатель на чат, чтобы увидеть.
+Também bloqueia quando o computador bloqueia ou suspende.	Also locks when the computer locks or sleeps.	También bloquea cuando el equipo se bloquea o se suspende.	Verrouille aussi quand l'ordinateur se verrouille ou se met en veille.	Sperrt auch, wenn der Computer gesperrt wird oder schläft.	Blocca anche quando il computer si blocca o va in sospensione.	Также блокирует, когда компьютер блокируется или засыпает.
+Sublinha palavras desconhecidas no campo de mensagem.	Underlines unknown words in the message field.	Subraya las palabras desconocidas en el campo de mensaje.	Souligne les mots inconnus dans le champ de message.	Unterstreicht unbekannte Wörter im Nachrichtenfeld.	Sottolinea le parole sconosciute nel campo del messaggio.	Подчёркивает незнакомые слова в поле сообщения.
+Enviar notificação de teste	Send a test notification	Enviar notificación de prueba	Envoyer une notification de test	Testbenachrichtigung senden	Invia notifica di prova	Отправить пробное уведомление
+Este ambiente não oferece notificações. As escolhas ficam salvas.	This desktop does not offer notifications. Your choices are saved.	Este entorno no ofrece notificaciones. Tus opciones quedan guardadas.	Cet environnement n'offre pas de notifications. Vos choix sont enregistrés.	Diese Umgebung bietet keine Benachrichtigungen. Deine Auswahl bleibt gespeichert.	Questo ambiente non offre notifiche. Le scelte restano salvate.	В этой среде нет уведомлений. Ваш выбор сохранён.
+Este ambiente não mostra ícones na bandeja, então fechar a janela encerra o Zazap.	This desktop does not show tray icons, so closing the window quits Zazap.	Este entorno no muestra iconos en la bandeja, así que cerrar la ventana cierra Zazap.	Cet environnement n'affiche pas d'icônes de notification : fermer la fenêtre quitte Zazap.	Diese Umgebung zeigt keine Symbole im Infobereich, daher beendet das Schließen Zazap.	Questo ambiente non mostra icone di notifica, quindi chiudere la finestra chiude Zazap.	В этой среде нет значков в трее, поэтому закрытие окна завершает Zazap.
+Bloqueio de tela	Screen lock	Bloqueo de pantalla	Verrouillage de l'écran	Bildschirmsperre	Blocco schermo	Блокировка экрана
+Bloquear sem uso	Lock when idle	Bloquear sin uso	Verrouiller après inactivité	Bei Inaktivität sperren	Blocca se inattivo	Блокировать при бездействии
+O bloqueio protege a tela deste computador. A senha não sai daqui e não pode ser recuperada.	The lock protects the screen of this computer. The passcode never leaves it and cannot be recovered.	El bloqueo protege la pantalla de este equipo. La contraseña no sale de aquí y no se puede recuperar.	Le verrouillage protège l'écran de cet ordinateur. Le mot de passe ne le quitte pas et ne peut pas être récupéré.	Die Sperre schützt den Bildschirm dieses Computers. Das Passwort verlässt ihn nicht und kann nicht wiederhergestellt werden.	Il blocco protegge lo schermo di questo computer. La password non esce da qui e non si può recuperare.	Блокировка защищает экран этого компьютера. Пароль не покидает его, и восстановить пароль нельзя.
+Seguindo o sistema. Escolher um tema abaixo desliga essa opção.	Following the system. Choosing a theme below turns this off.	Siguiendo el sistema. Elegir un tema abajo apaga esta opción.	Suit le système. Choisir un thème ci-dessous désactive cette option.	Folgt dem System. Ein Design unten zu wählen schaltet das aus.	Segue il sistema. Scegliere un tema qui sotto disattiva l'opzione.	Тема берётся из системы. Выбор темы ниже отключит это.
+A troca é imediata e mantém conversa, rascunho e seleção.	The change is immediate and keeps your chat, draft and selection.	El cambio es inmediato y conserva el chat, el borrador y la selección.	Le changement est immédiat et garde la discussion, le brouillon et la sélection.	Der Wechsel erfolgt sofort und behält Chat, Entwurf und Auswahl.	Il cambio è immediato e mantiene chat, bozza e selezione.	Тема меняется сразу; чат, черновик и выбор сохраняются.
+Tema {0}	Theme: {0}	Tema {0}	Thème {0}	Design {0}	Tema {0}	Тема: {0}
+Clássico escuro	Classic dark	Clásico oscuro	Classique sombre	Klassisch dunkel	Classico scuro	Классическая тёмная
+Clássico claro	Classic light	Clásico claro	Classique clair	Klassisch hell	Classico chiaro	Классическая светлая
+Minimalista claro	Minimal light	Minimalista claro	Minimaliste clair	Minimalistisch hell	Minimalista chiaro	Минималистичная светлая
+Minimalista escuro	Minimal dark	Minimalista oscuro	Minimaliste sombre	Minimalistisch dunkel	Minimalista scuro	Минималистичная тёмная
+Tamanho da interface	Interface size	Tamaño de la interfaz	Taille de l'interface	Größe der Oberfläche	Dimensione dell'interfaccia	Размер интерфейса
+Diminuir	Smaller	Reducir	Réduire	Kleiner	Riduci	Меньше
+Aumentar	Larger	Aumentar	Agrandir	Größer	Aumenta	Больше
+Restaurar	Reset	Restablecer	Réinitialiser	Zurücksetzen	Ripristina	Сбросить
+Também com Ctrl +, Ctrl − e Ctrl 0.	Also with Ctrl +, Ctrl − and Ctrl 0.	También con Ctrl +, Ctrl − y Ctrl 0.	Aussi avec Ctrl +, Ctrl − et Ctrl 0.	Auch mit Strg +, Strg − und Strg 0.	Anche con Ctrl +, Ctrl − e Ctrl 0.	Также Ctrl +, Ctrl − и Ctrl 0.
+Idioma	Language	Idioma	Langue	Sprache	Lingua	Язык
+Automático	Automatic	Automático	Automatique	Automatisch	Automatico	Автоматически
+As mensagens ficam como foram escritas; só a interface muda.	Messages stay as they were written; only the interface changes.	Los mensajes quedan como se escribieron; solo cambia la interfaz.	Les messages restent tels quels ; seule l'interface change.	Nachrichten bleiben, wie sie geschrieben wurden; nur die Oberfläche ändert sich.	I messaggi restano come sono stati scritti; cambia solo l'interfaccia.	Сообщения остаются как были; меняется только интерфейс.
+Atalhos	Shortcuts	Atajos	Raccourcis	Tastenkürzel	Scorciatoie	Горячие клавиши
+Mudar de conversa durante a busca	Move between chats while searching	Cambiar de chat durante la búsqueda	Parcourir les discussions trouvées	Beim Suchen den Chat wechseln	Cambiare chat durante la ricerca	Переключать чаты во время поиска
+Enviar mensagem	Send message	Enviar mensaje	Envoyer le message	Nachricht senden	Inviare il messaggio	Отправить сообщение
+Nova linha	New line	Línea nueva	Nouvelle ligne	Neue Zeile	Nuova riga	Новая строка
+Rolar o histórico	Scroll the history	Desplazar el historial	Faire défiler l'historique	Im Verlauf blättern	Scorrere la cronologia	Прокручивать историю
+Abrir configurações	Open settings	Abrir ajustes	Ouvrir les paramètres	Einstellungen öffnen	Aprire le impostazioni	Открыть настройки
+Fechar a camada aberta	Close the open layer	Cerrar la capa abierta	Fermer la fenêtre ouverte	Offene Ebene schließen	Chiudere il livello aperto	Закрыть открытое окно
+Ctrl K	Ctrl K	Ctrl K	Ctrl K	Strg K	Ctrl K	Ctrl K
+Ctrl ,	Ctrl ,	Ctrl ,	Ctrl ,	Strg ,	Ctrl ,	Ctrl ,
+Enter	Enter	Intro	Entrée	Eingabe	Invio	Enter
+Shift Enter	Shift Enter	Mayús Intro	Maj Entrée	Umschalt Eingabe	Maiusc Invio	Shift Enter
+PgUp PgDn	PgUp PgDn	RePág AvPág	PgPréc PgSuiv	Bild↑ Bild↓	Pag↑ Pag↓	PgUp PgDn
+Esc	Esc	Esc	Échap	Esc	Esc	Esc
+A verificação ortográfica fica salva, mas ainda depende dos dicionários do sistema.	The spell check choice is saved, but it still depends on the system's dictionaries.	La elección se guarda, pero el corrector aún depende de los diccionarios del sistema.	Le choix est enregistré, mais le correcteur dépend encore des dictionnaires du système.	Die Auswahl wird gespeichert, hängt aber noch von den Wörterbüchern des Systems ab.	La scelta viene salvata, ma dipende ancora dai dizionari del sistema.	Выбор сохраняется, но проверка пока зависит от словарей системы.
+Conexão direta	Direct connection	Conexión directa	Connexion directe	Direkte Verbindung	Connessione diretta	Прямое соединение
+Proxy HTTP	HTTP proxy	Proxy HTTP	Proxy HTTP	HTTP-Proxy	Proxy HTTP	HTTP-прокси
+Proxy SOCKS5	SOCKS5 proxy	Proxy SOCKS5	Proxy SOCKS5	SOCKS5-Proxy	Proxy SOCKS5	SOCKS5-прокси
+Servidor	Server	Servidor	Serveur	Server	Server	Сервер
+Servidor do proxy	Proxy server	Servidor del proxy	Serveur du proxy	Proxyserver	Server del proxy	Адрес прокси
+Porta	Port	Puerto	Port	Port	Porta	Порт
+Porta do proxy	Proxy port	Puerto del proxy	Port du proxy	Proxy-Port	Porta del proxy	Порт прокси
+Endereço válido e salvo	Valid address, saved	Dirección válida y guardada	Adresse valide et enregistrée	Gültige Adresse, gespeichert	Indirizzo valido e salvato	Адрес верный и сохранён
+Informe servidor e porta (1 a 65535) para salvar	Enter server and port (1 to 65535) to save	Escribe servidor y puerto (1 a 65535) para guardar	Saisissez serveur et port (1 à 65535) pour enregistrer	Server und Port (1 bis 65535) zum Speichern eingeben	Inserisci server e porta (da 1 a 65535) per salvare	Укажите сервер и порт (1–65535), чтобы сохранить
+Usuário e senha do proxy não são pedidos aqui, porque ainda não há cofre do sistema para guardá-los. O cliente usa este endereço quando conectar.	The proxy's user and password are not asked for here, because there is no system vault to keep them yet. The client uses this address when it connects.	No se piden usuario ni contraseña del proxy, porque aún no hay un almacén del sistema para guardarlos. El cliente usa esta dirección al conectarse.	L'identifiant et le mot de passe du proxy ne sont pas demandés, faute de coffre-fort système pour les garder. Le client utilise cette adresse à la connexion.	Benutzer und Passwort des Proxys werden nicht abgefragt, weil es noch keinen Systemtresor dafür gibt. Der Client nutzt diese Adresse beim Verbinden.	Utente e password del proxy non vengono chiesti, perché manca ancora un archivio sicuro di sistema. Il client usa questo indirizzo quando si connette.	Имя и пароль прокси здесь не запрашиваются: пока нет системного хранилища для них. Клиент использует этот адрес при подключении.
+Zazap no Linux	Zazap on Linux	Zazap en Linux	Zazap sous Linux	Zazap unter Linux	Zazap su Linux	Zazap на Linux
+Chrome no Windows	Chrome on Windows	Chrome en Windows	Chrome sous Windows	Chrome unter Windows	Chrome su Windows	Chrome на Windows
+Este dispositivo	This device	Este dispositivo	Cet appareil	Dieses Gerät	Questo dispositivo	Это устройство
+Ativo ontem, 18:02	Active yesterday, 18:02	Activo ayer, 18:02	Actif hier, 18:02	Gestern aktiv, 18:02	Attivo ieri, 18:02	Был активен вчера, 18:02
+Lista de exemplo: a demonstração não acessa nenhuma conta.	Example list: the demo does not access any account.	Lista de ejemplo: la demostración no accede a ninguna cuenta.	Liste d'exemple : la démonstration n'accède à aucun compte.	Beispielliste: Die Demo greift auf kein Konto zu.	Elenco di esempio: la dimostrazione non accede ad alcun account.	Пример списка: демонстрация не использует аккаунты.
+Lista de conversas	Chat list	Lista de chats	Liste des discussions	Chatliste	Elenco delle chat	Список чатов
+Conversa aberta	Open chat	Chat abierto	Discussion ouverte	Geöffneter Chat	Chat aperta	Открытый чат
+Configurações sobre a lista	Settings over the list	Ajustes sobre la lista	Paramètres sur la liste	Einstellungen über der Liste	Impostazioni sull'elenco	Настройки поверх списка
+Configurações sobre a conversa	Settings over the chat	Ajustes sobre el chat	Paramètres sur la discussion	Einstellungen über dem Chat	Impostazioni sulla chat	Настройки поверх чата
+# Names that stay the same everywhere
+=	Zazap
+=	pt-BR
+=	Português (Brasil)
+=	English
+=	Español
+=	Français
+=	Deutsch
+=	Italiano

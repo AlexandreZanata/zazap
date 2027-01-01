@@ -96,6 +96,19 @@ pub fn load_desktop_settings(path: str) -> wadesk.DesktopSettings needs { std.sy
     wadesk.settings_decode(text)
 }
 
+/// The proxy to use for a real connection. Unlike `load_desktop_settings`, it never falls back:
+/// `NotFound` when the file cannot be read, `InvalidInput` when what it says about the proxy is not
+/// whole, `InvalidState` when the proxy wants a password and `password` is not one.
+pub fn live_proxy(path: str, password: str) -> wadesk.ProxyConfig needs { std.sys.Fs } fails { ClientError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch { _ => fail client_error(ClientErrorKind.NotFound) }
+    let (proxy, secret) = wadesk.proxy_from_settings(text) ?? fail client_error(ClientErrorKind.InvalidInput)
+    if secret {
+        proxy.password = password.clone()
+        if password.is_empty() || !wadesk.valid_proxy(proxy) { fail client_error(ClientErrorKind.InvalidState) }
+    }
+    proxy
+}
+
 fn desk_valid_exec_path(path: str) -> bool {
     if path.len() == 0u64 || path.len() > 512u64 { return false }
     for b in std.bytes.of_str(path) {

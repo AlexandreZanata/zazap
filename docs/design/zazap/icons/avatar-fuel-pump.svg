@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 70" width="70" height="70" fill="none" stroke="currentColor" stroke-width="2.49" stroke-linecap="round" stroke-linejoin="round">
+  <title>Abastevo</title>
+  <path d="M24.8 18 H40.2 A3.8 3.8 0 0 1 44 21.8 V48 C44 50 44.9 50.6 44.9 52.9 H20.1 C20.1 50.6 21.1 50 21.1 48 V21.8 A3.8 3.8 0 0 1 24.8 18 Z" fill="currentColor" stroke="none"/>
+  <path d="M24.1 21.1 H40.2 V32.8 H24.1 Z" fill="var(--icon-knockout, #fff)" stroke="none"/>
+  <path d="M46.6 26.8 L51.4 31.4 V45.1 A2.4 2.4 0 0 1 46.6 45.1 V38.4 A2.6 2.6 0 0 0 44 35.8"/>
+  <circle cx="48.9" cy="30.2" r="2.2" fill="currentColor" stroke="none"/>
+</svg>

@@ -1,0 +1,147 @@
+/// WhatsApp's handshake profile against a simulated server with its own certificates.
+namespace wanoise
+
+priv fn key_of(n: u8) -> [u8; 32] {
+    let out = [0u8; 32]
+    for i in 0..32u64 { out[i] = n }
+    out
+}
+
+/// What a test server presents; every part can be made wrong on its own.
+priv struct Papers { root: u8, middle: u8, serial: Option<u32>, middle_issuer: Option<u32>, leaf_issuer: Option<u32>, leaf_serial: Option<u32>, leaf_key: [u8; 32], signed_by: u8, cut: bool }
+
+priv fn good_papers(server_static: [u8; 32]) -> Papers {
+    Papers { root: 0x51u8, middle: 0x52u8, serial: .Some(9u32), middle_issuer: .Some(0u32), leaf_issuer: .Some(9u32), leaf_serial: .Some(77u32), leaf_key: server_static, signed_by: 0x52u8, cut: false }
+}
+
+priv fn sign_with(key: u8, text: [u8]) -> Vec<u8> {
+    (wacrypto.xeddsa_sign(key_of(key), text, [7u8; 64]) ?? [0u8; 64]).to_vec()
+}
+
+priv fn bytes_of_key(k: [u8; 32]) -> Vec<u8> { let out: Vec<u8> = []; out.push_bytes(k); out }
+
+priv fn chain_of(p: Papers) -> Vec<u8> fails { waproto.WireError } {
+    let middle = waproto.encode_cert_details(waproto.CertDetails { serial: p.serial, issuer: p.middle_issuer, key: bytes_of_key(std.crypto.x25519_public(key_of(p.middle))) })?
+    let leaf = waproto.encode_cert_details(waproto.CertDetails { serial: p.leaf_serial, issuer: p.leaf_issuer, key: bytes_of_key(p.leaf_key) })?
+    let over_leaf = sign_with(p.signed_by, leaf)
+    let signature = over_leaf[0u64..if p.cut { 63u64 } else { 64u64 }].to_vec()
+    waproto.encode_cert_chain(waproto.CertChain {
+        leaf: waproto.NoiseCertificate { details: leaf.clone(), signature },
+        intermediate: waproto.NoiseCertificate { details: middle.clone(), signature: sign_with(p.root, middle) },
+    })?
+}
+
+priv fn test_root() -> [u8; 32] { std.crypto.x25519_public(key_of(0x51u8)) }
+
+test "the handshake ends with both sides able to talk, and the server knowing this device's key" {
+    let client = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    let server = Handshake.new(Role.Responder, key_of(3u8), key_of(4u8), WA_CONN_HEADER)?
+    server.read_hello(client.write_hello()?)?
+    let answer = server.write_message(chain_of(good_papers(std.crypto.x25519_public(key_of(3u8))))?)?
+    let hello = waproto.ServerHello { ephemeral: answer[0u64..32u64].to_vec(), sealed_static: answer[32u64..80u64].to_vec(), sealed_payload: answer[80u64..answer.len()].to_vec() }
+    client.read_server_hello(hello, test_root())?
+    let finish = client.write_finish(b"introduction")?
+    assert finish.sealed_static.len() == 48u64 && finish.sealed_payload.len() == 12u64 + 16u64
+    let joined = finish.sealed_static.clone()
+    joined.push_bytes(finish.sealed_payload)
+    assert server.read_message(joined)? == b"introduction".to_vec()
+    assert server.remote_static() == .Some(std.crypto.x25519_public(key_of(1u8)))
+    let (a, b) = (client.into_transport()?, server.into_transport()?)
+    assert b.decrypt(a.encrypt(b"oi")?)? == b"oi".to_vec() && a.decrypt(b.encrypt(b"tudo bem")?)? == b"tudo bem".to_vec()
+}
+
+test "an empty first payload hashed as the Noise text says is not what WhatsApp does" {
+    let plain = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    let other = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    assert plain.write_hello()? == other.write_message([])?
+    assert plain.handshake_hash() != other.handshake_hash()
+}
+
+test "a server is believed only when every link of the chain holds" {
+    let here = std.crypto.x25519_public(key_of(3u8))
+    assert server_is_proven(chain_of(good_papers(here))?, here, test_root())
+    // The root's number is zero, which may also be left out.
+    assert server_is_proven(chain_of(Papers { middle_issuer: .None, ..good_papers(here) })?, here, test_root())
+    // Someone else's root, including WhatsApp's own, did not sign this chain.
+    assert !server_is_proven(chain_of(good_papers(here))?, here, WA_ROOT_KEY)
+    // A valid chain shown by a server with another key.
+    assert !server_is_proven(chain_of(good_papers(here))?, key_of(9u8), test_root())
+    let wrong = [
+        Papers { root: 0x53u8, ..good_papers(here) },
+        Papers { middle_issuer: .Some(1u32), ..good_papers(here) },
+        Papers { serial: .None, ..good_papers(here) },
+        Papers { leaf_issuer: .Some(8u32), ..good_papers(here) },
+        Papers { leaf_issuer: .None, ..good_papers(here) },
+        Papers { leaf_serial: .None, ..good_papers(here) },
+        Papers { leaf_key: key_of(8u8), ..good_papers(here) },
+        Papers { signed_by: 0x53u8, ..good_papers(here) },
+        Papers { cut: true, ..good_papers(here) },
+    ]
+    for p in wrong { assert !server_is_proven(chain_of(p)?, here, test_root()) }
+    assert !server_is_proven([], here, test_root()) && !server_is_proven([0xFFu8, 0xFFu8], here, test_root())
+    // One changed bit anywhere in the chain is enough to refuse it.
+    let good = chain_of(good_papers(here))?
+    for i in 0..good.len() {
+        if i % 7u64 != 0u64 { continue }
+        let bent = good.clone()
+        bent[i] = bent[i] ^ 1u8
+        assert !server_is_proven(bent, here, test_root())
+    }
+}
+
+test "a doubtful server ends the handshake before this device says who it is" {
+    let client = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    let server = Handshake.new(Role.Responder, key_of(3u8), key_of(4u8), WA_CONN_HEADER)?
+    server.read_hello(client.write_hello()?)?
+    let answer = server.write_message(b"not a chain")?
+    let hello = waproto.ServerHello { ephemeral: answer[0u64..32u64].to_vec(), sealed_static: answer[32u64..80u64].to_vec(), sealed_payload: answer[80u64..answer.len()].to_vec() }
+    let kind = try { client.read_server_hello(hello, test_root())?; NoiseErrorKind.InvalidKey } catch { e => e.kind }
+    assert kind is NoiseErrorKind.BadCertificate && client.phase() is NoisePhase.Failed
+    assert (try client.write_finish(b"who I am")) is .Err(_)
+}
+
+test "the first message belongs to the first moment and to the right side" {
+    let server = Handshake.new(Role.Responder, key_of(3u8), key_of(4u8), WA_CONN_HEADER)?
+    assert (try server.write_hello()) is .Err(_) && server.phase() is NoisePhase.Failed
+    let client = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    assert (try client.read_hello(key_of(5u8))) is .Err(_)
+    let twice = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    let _ = twice.write_hello()?
+    assert (try twice.write_hello()) is .Err(_)
+    let short = Handshake.new(Role.Responder, key_of(3u8), key_of(4u8), WA_CONN_HEADER)?
+    assert (try short.read_hello([1u8, 2u8])) is .Err(_)
+    let early = Handshake.new(Role.Initiator, key_of(1u8), key_of(2u8), WA_CONN_HEADER)?
+    assert (try early.read_server_hello(waproto.ServerHello { ephemeral: [], sealed_static: [], sealed_payload: [] }, test_root())) is .Err(_)
+}
+
+test "frames come out whole however the network cuts them" {
+    let none: Vec<u8> = []
+    let frames: Vec<Vec<u8>> = [move none, b"a".to_vec(), b"um quadro maior".to_vec(), b"fim".to_vec()]
+    let all: Vec<u8> = []
+    for f in frames { all.push_bytes(frame_encode(f)?) }
+    for step in 1..all.len() + 1u64 {
+        let r = FrameReader.new()
+        let got: Vec<Vec<u8>> = []
+        let at = 0u64
+        while at < all.len() {
+            let end = std.num.min<u64>(all.len(), at + step)
+            r.feed(all[at..end])
+            at = end
+            while r.next() is .Some(f) { got.push(f) }
+        }
+        assert got.len() == frames.len() && r.waiting() == 0u64
+        for i in 0..frames.len() { assert got[i] == frames[i] }
+    }
+}
+
+test "many small frames in one message are read in order, and a length is known before its frame" {
+    let (all, count): (Vec<u8>, u64) = ([], 200_000u64)
+    for i in 0..count { all.push_bytes(frame_encode([(i & 255u64).to_u8(), (i >> 8u64 & 255u64).to_u8()])?) }
+    all.push_bytes([1u8, 0u8, 0u8])
+    let r = FrameReader.new()
+    assert r.announced() is .None
+    r.feed(all)
+    let n = 0u64
+    while r.next() is .Some(f) { assert f == [(n & 255u64).to_u8(), (n >> 8u64 & 255u64).to_u8()]; n += 1u64 }
+    assert n == count && r.waiting() == 3u64 && r.announced() == .Some(65_536u64)
+}

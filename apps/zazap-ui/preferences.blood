@@ -1,0 +1,276 @@
+/// Settings: six pages beside (or above, when narrow) their options.
+namespace zazap_ui_app
+
+priv fn page_icon(p: zazap_ui.SettingsPage) -> Icon {
+    match p {
+        zazap_ui.SettingsPage.Appearance => Icon.Palette,
+        zazap_ui.SettingsPage.General => Icon.Globe,
+        zazap_ui.SettingsPage.Notifications => Icon.Bell,
+        zazap_ui.SettingsPage.Privacy => Icon.Lock,
+        zazap_ui.SettingsPage.Network => Icon.Network,
+        zazap_ui.SettingsPage.Devices => Icon.Laptop,
+    }
+}
+
+fn draw_settings(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let w = if l.narrow { l.width } else { l.width - l.rail_w }
+    let pages = zazap_ui.all_settings_pages()
+    if l.narrow {
+        v.col("settings", ui.Box { w: fx(w), h: .Fill, gap: 0.0 }) { mut v =>
+            settings_head(mut v, s)
+            v.col("settings-nav", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: insets(10.0, 0.0, 10.0, 8.0) }) { mut v =>
+                for r in 0..2u64 {
+                    v.row("nav-row-${r}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                        for i in r * 3u64..r * 3u64 + 3u64 { page_tab(mut v, s, pages[i], fx((w - 28.0) / 3.0), false) }
+                    }
+                }
+            }
+            hairline(mut v, t, "nav-line", zazap_ui.ColorRole.Divider)
+            settings_page(mut v, s, w)
+        }
+    } else {
+        v.row("settings", ui.Box { w: fx(w), h: .Fill, gap: 0.0 }) { mut v =>
+            v.col("settings-nav", ui.Box { w: fx(l.sidebar_w - 0.5), h: .Fill, gap: 2.0, style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))) }) }) { mut v =>
+                settings_head(mut v, s)
+                v.col("nav-list", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: insets(6.0, 2.0, 6.0, 0.0) }) { mut v => for p in pages { page_tab(mut v, s, p, .Fill, true) } }
+            }
+            vline(mut v, t, "nav-line", .Fill)
+            settings_page(mut v, s, w - l.sidebar_w)
+        }
+    }
+    v.describe_pane_title(say(s, "Configurações"))
+}
+
+priv fn settings_head(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    v.row("settings-head", ui.Box { w: .Fill, h: fx(44.0), gap: 5.0, align: .Center, pad: insets(6.0, 0.0, 8.0, 0.0) }) { mut v =>
+        icon_button(mut v, t, "settings-back", Icon.ArrowLeft, say(s, "Voltar"), 30.0, 21.0, zazap_ui.ColorRole.Text, false, act(zazap_ui.AppEvent.CloseSettings))
+        label(mut v, "settings-title", say(s, "Configurações"), t, zazap_ui.ColorRole.Text, 14.0, ui.FACE_BOLD)
+        v.describe_heading()
+    }
+}
+
+priv fn page_tab(mut v: ui.View<Msg>, s: zazap_ui.AppState, p: zazap_ui.SettingsPage, w: ui.Sizing, tall: bool) {
+    let t = s.theme
+    let on = s.settings_page == p
+    let fill = col(hue(t, zazap_ui.ColorRole.Selected))
+    v.row("page-${zazap_ui.settings_page_key(p)}", ui.Box { w, h: fx(if tall { 34.0 } else { 28.0 }), gap: if tall { 10.0 } else { 5.0 }, align: .Center, justify: if tall { .Start } else { .Center }, pad: insets(if tall { 9.0 } else { 2.0 }, 0.0, 2.0, 0.0), style: v.style(ui.Style { bg: if on { .Some(fill) } else { .None }, radius: 6.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) }) }) { mut v =>
+        icon(mut v, "icon", page_icon(p), if tall { 19.0 } else { 14.0 }, hue(t, zazap_ui.ColorRole.Text))
+        label(mut v, "text", say(s, zazap_ui.settings_page_label(p)), t, zazap_ui.ColorRole.Text, if tall { 10.5 } else { 8.5 }, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    }
+    as_button(mut v, say(s, zazap_ui.settings_page_label(p)), act(zazap_ui.AppEvent.OpenSettingsPage(p)))
+    if on { v.describe(ui.SELECTED, "") }
+}
+
+priv fn settings_page(mut v: ui.View<Msg>, s: zazap_ui.AppState, w: f32) {
+    let t = s.theme
+    let side = if w < 420.0 { 12.0 } else { 24.0 }
+    let inner = std.num.min<f32>(w - 2.0 * side, 480.0)
+    v.scroll("settings-scroll-${zazap_ui.settings_page_key(s.settings_page)}", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("settings-column", ui.Box { w: fx(inner + 2.0 * side), h: .Hug, gap: 9.0, pad: insets(side, 16.0, side, 20.0) }) { mut v =>
+            label(mut v, "page-title", say(s, zazap_ui.settings_page_label(s.settings_page)), t, zazap_ui.ColorRole.Text, 14.0, ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            match s.settings_page {
+                zazap_ui.SettingsPage.Appearance => appearance_page(mut v, s, inner),
+                zazap_ui.SettingsPage.General => general_page(mut v, s),
+                zazap_ui.SettingsPage.Notifications => {
+                    switches(mut v, s, [zazap_ui.Switch.Notifications, zazap_ui.Switch.Previews, zazap_ui.Switch.Sounds, zazap_ui.Switch.Dnd, zazap_ui.Switch.Badge, zazap_ui.Switch.Tray])
+                    v.row("notice-actions", ui.Box { w: .Fill, h: .Hug, pad: insets(10.0, 2.0, 10.0, 0.0) }) { mut v =>
+                        text_button(mut v, t, "notice-test", Icon.Bell, say(s, "Enviar notificação de teste"), Tone.Plain, s.desktop.notices && s.settings.desktop_notifications, act(zazap_ui.AppEvent.TestNotice))
+                    }
+                    if !s.desktop.notices { settings_note(mut v, t, "no-notices", say(s, "Este ambiente não oferece notificações. As escolhas ficam salvas.")) }
+                    if !s.desktop.tray { settings_note(mut v, t, "no-tray", say(s, "Este ambiente não mostra ícones na bandeja, então fechar a janela encerra o Zazap.")) }
+                }
+                zazap_ui.SettingsPage.Privacy => {
+                    switches(mut v, s, [zazap_ui.Switch.PrivacyBlur])
+                    section_title(mut v, t, "lock-title", say(s, "Bloqueio de tela"))
+                    lock_settings(mut v, s)
+                    switches(mut v, s, [zazap_ui.Switch.LockOnHide])
+                    if s.lock.phase is wadesk.LockState.Unlocked {
+                        section_title(mut v, t, "idle-title", say(s, "Bloquear sem uso"))
+                        v.col("idle", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                            for x in zazap_ui.idle_choices() { radio_row(mut v, t, "idle-${x}", zazap_ui.idle_label(zazap_ui.locale_of(s), x), s.settings.lock_after_idle_seconds == x, act(zazap_ui.AppEvent.SetIdleLock(x))) }
+                        }
+                    }
+                    settings_note(mut v, t, "lock-note", say(s, "O bloqueio protege a tela deste computador. A senha não sai daqui e não pode ser recuperada."))
+                }
+                zazap_ui.SettingsPage.Network => network_page(mut v, s),
+                zazap_ui.SettingsPage.Devices => devices_page(mut v, s),
+            }
+        }
+    }
+}
+
+priv fn settings_note(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, text: str) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Start, pad: insets(10.0, 4.0, 10.0, 0.0) }) { mut v =>
+        icon(mut v, "icon", Icon.Info, 15.0, hue(t, zazap_ui.ColorRole.Muted))
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => paragraph(mut v, t, "text", text, zazap_ui.ColorRole.Muted, 9.0) }
+    }
+}
+
+priv fn switches(mut v: ui.View<Msg>, s: zazap_ui.AppState, keys: [zazap_ui.Switch]) {
+    v.col("switches-${zazap_ui.switch_key(keys[0u64])}", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        for k in keys { switch_row(mut v, s.theme, "switch-${zazap_ui.switch_key(k)}", say(s, zazap_ui.switch_title(k)), say(s, zazap_ui.switch_help(k)), SwitchState { on: zazap_ui.switch_value(s.settings, k), enabled: zazap_ui.switch_enabled(s.settings, k) && (!(k is zazap_ui.Switch.LockOnHide) || s.lock.phase is wadesk.LockState.Unlocked) }, act(zazap_ui.AppEvent.Toggle(k))) }
+    }
+}
+
+/// A radio row: ring, text and an optional trailing word.
+priv fn radio_row(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, text: str, on: bool, move msg: Msg) {
+    let hover = col(hue(t, zazap_ui.ColorRole.Field))
+    v.row(key, ui.Box { w: .Fill, h: fx(30.0), gap: 10.0, align: .Center, pad: insets(10.0, 0.0, 10.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(hover), pressed_bg: .Some(hover) }) }) { mut v =>
+        radio_mark(mut v, t, on)
+        label(mut v, "text", text, t, zazap_ui.ColorRole.Text, 10.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR })
+    }
+    v.on_click(move msg)
+    v.describe_label(text)
+    v.describe_radio(on)
+}
+
+priv fn radio_mark(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, on: bool) {
+    let edge = if on { zazap_ui.ColorRole.Accent } else { zazap_ui.ColorRole.ControlBorder }
+    v.col("ring", ui.Box { w: fx(16.0), h: fx(16.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 8.0, border_w: 1.5, border: .Some(col(hue(t, edge))) }) }) { mut v =>
+        if on { v.rect("dot", ui.Box { w: fx(8.0), h: fx(8.0), style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Accent))), radius: 4.0 }) }) }
+    }
+    v.decorative()
+}
+
+priv fn appearance_page(mut v: ui.View<Msg>, s: zazap_ui.AppState, w: f32) {
+    let t = s.theme
+    switches(mut v, s, [zazap_ui.Switch.FollowSystem, zazap_ui.Switch.MinimalSystem])
+    let following = s.settings.theme is wadesk.ThemeChoice.FollowSystem
+    paragraph(mut v, t, "theme-help", if following { say(s, "Seguindo o sistema. Escolher um tema abaixo desliga essa opção.") } else { say(s, "A troca é imediata e mantém conversa, rascunho e seleção.") }, zazap_ui.ColorRole.Muted, 9.5)
+    let all = zazap_ui.all_themes()
+    let card_w = if w >= 380.0 { (w - 8.0) * 0.5 } else { w }
+    let per_row = if w >= 380.0 { 2u64 } else { 1u64 }
+    v.col("theme-options", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        for r in 0..all.len() / per_row {
+            v.row("theme-row-${r}", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                for i in r * per_row..(r + 1u64) * per_row { theme_card(mut v, s, all[i], card_w) }
+            }
+        }
+    }
+}
+
+/// A theme with a small conversation painted in its own colours.
+priv fn theme_card(mut v: ui.View<Msg>, s: zazap_ui.AppState, x: zazap_ui.ThemeId, w: f32) {
+    let t = s.theme
+    let on = x == t
+    let hover = col(hue(t, zazap_ui.ColorRole.Field))
+    let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))), radius: 9.0, border_w: if on { 1.5 } else { 0.75 }, border: .Some(col(hue(t, if on { zazap_ui.ColorRole.Accent } else { zazap_ui.ColorRole.Divider }))), hover_bg: .Some(hover), pressed_bg: .Some(hover) })
+    v.col("theme-${zazap_ui.theme_key(x)}", ui.Box { w: fx(w), h: .Hug, gap: 7.0, pad: insets(8.0, 8.0, 8.0, 8.0), style: st }) { mut v =>
+        let inner = w - 16.0
+        v.row("sample", ui.Box { w: fx(inner), h: fx(58.0), gap: 0.0, style: v.style(ui.Style { bg: .Some(col(zazap_ui.canvas(x))), radius: 5.0, clip_children: true, border_w: 0.5, border: .Some(col(hue(t, zazap_ui.ColorRole.Divider))) }) }) { mut v =>
+            v.col("side", ui.Box { w: fx(inner * 0.32), h: .Fill, gap: 4.0, pad: insets(5.0, 6.0, 5.0, 0.0), style: v.style(ui.Style { bg: .Some(col(hue(x, zazap_ui.ColorRole.Panel))) }) }) { mut v =>
+                v.rect("row-1", ui.Box { w: .Fill, h: fx(9.0), style: v.style(ui.Style { bg: .Some(col(hue(x, zazap_ui.ColorRole.Active))), radius: 2.5 }) })
+                v.rect("row-2", ui.Box { w: .Fill, h: fx(9.0), style: v.style(ui.Style { bg: .Some(col(hue(x, zazap_ui.ColorRole.Hairline))), radius: 2.5 }) })
+                v.rect("row-3", ui.Box { w: .Fill, h: fx(9.0), style: v.style(ui.Style { bg: .Some(col(hue(x, zazap_ui.ColorRole.Hairline))), radius: 2.5 }) })
+            }
+            v.col("talk", ui.Box { w: .Fill, h: .Fill, gap: 5.0, justify: .Center, pad: insets(7.0, 0.0, 7.0, 0.0) }) { mut v =>
+                v.rect("in", ui.Box { w: fx(inner * 0.36), h: fx(13.0), style: v.style(ui.Style { bg: .Some(col(zazap_ui.received(x))), radius: 4.0 }) })
+                v.row("out-row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { mut v => v.rect("out", ui.Box { w: fx(inner * 0.4), h: fx(13.0), style: v.style(ui.Style { bg: .Some(col(zazap_ui.sent(x))), radius: 4.0 }) }) }
+            }
+        }
+        v.decorative()
+        v.row("name-row", ui.Box { w: .Fill, h: fx(17.0), gap: 7.0, align: .Center }) { mut v =>
+            radio_mark(mut v, t, on)
+            label(mut v, "name", say(s, zazap_ui.theme_label_pt(x)), t, zazap_ui.ColorRole.Text, 10.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        }
+    }
+    v.on_click(act(zazap_ui.AppEvent.SetTheme(x)))
+    v.describe_label(say_with(s, "Tema {0}", [say(s, zazap_ui.theme_label_pt(x))]))
+    v.describe_radio(on)
+}
+
+priv fn section_title(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, text: str) {
+    v.spacer("${key}-gap", fx(0.0), fx(4.0))
+    label(mut v, key, text, t, zazap_ui.ColorRole.Text, 11.0, ui.FACE_SEMIBOLD)
+    v.describe_heading()
+}
+
+priv fn general_page(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    section_title(mut v, t, "zoom-title", say(s, "Tamanho da interface"))
+    let z = s.settings.zoom_percent
+    v.row("zoom", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        text_button(mut v, t, "zoom-out", Icon.ZoomOut, say(s, "Diminuir"), Tone.Plain, wadesk.adjust_zoom(z, -10i32) != z, act(zazap_ui.AppEvent.Zoom(-10i32)))
+        v.row("zoom-value", ui.Box { w: fx(52.0), h: fx(28.0), align: .Center, justify: .Center }) { mut v =>
+            label(mut v, "text", "${z}%", t, zazap_ui.ColorRole.Text, 11.0, ui.FACE_SEMIBOLD)
+            v.describe_live_polite()
+        }
+        text_button(mut v, t, "zoom-in", Icon.ZoomIn, say(s, "Aumentar"), Tone.Plain, wadesk.adjust_zoom(z, 10i32) != z, act(zazap_ui.AppEvent.Zoom(10i32)))
+        if z != 100u32 { text_button(mut v, t, "zoom-reset", Icon.None, say(s, "Restaurar"), Tone.Plain, true, act(zazap_ui.AppEvent.ZoomReset)) }
+    }
+    paragraph(mut v, t, "zoom-help", say(s, "Também com Ctrl +, Ctrl − e Ctrl 0."), zazap_ui.ColorRole.Muted, 9.0)
+    section_title(mut v, t, "language-title", say(s, "Idioma"))
+    v.col("languages", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        for x in zazap_ui.all_locale_choices() { radio_row(mut v, t, "language-${wadesk.locale_choice_key(x)}", say(s, zazap_ui.locale_name(x)), s.settings.locale == x, act(zazap_ui.AppEvent.SetLocale(x))) }
+    }
+    paragraph(mut v, t, "language-help", say(s, "As mensagens ficam como foram escritas; só a interface muda."), zazap_ui.ColorRole.Muted, 9.0)
+    section_title(mut v, t, "keys-title", say(s, "Atalhos"))
+    let keys = [(say(s, "Ctrl K"), say(s, "Buscar conversas")), ("↑ ↓", say(s, "Mudar de conversa durante a busca")), (say(s, "Enter"), say(s, "Enviar mensagem")), (say(s, "Shift Enter"), say(s, "Nova linha")), (say(s, "PgUp PgDn"), say(s, "Rolar o histórico")), (say(s, "Ctrl ,"), say(s, "Abrir configurações")), (say(s, "Esc"), say(s, "Fechar a camada aberta"))]
+    // The caps share one column, as wide as the longest key name of the language.
+    let cap_w = 60.0
+    for k in keys { cap_w = std.num.max<f32>(cap_w, v.measure_text(k.0, face(9.0, ui.FACE_MEDIUM)) + 1.0) }
+    v.col("keys", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: insets(10.0, 0.0, 10.0, 0.0) }) { mut v =>
+        for i in 0..keys.len() {
+            v.row("key-${i}", ui.Box { w: .Fill, h: fx(18.0), gap: 12.0, align: .Center }) { mut v =>
+                v.row("cap-box", ui.Box { w: fx(cap_w + 12.0), h: fx(18.0), align: .Center }) { mut v =>
+                    v.row("cap", ui.Box { w: .Hug, h: fx(18.0), align: .Center, pad: insets(6.0, 0.0, 6.0, 0.0), style: v.style(ui.Style { radius: 4.0, border_w: 0.75, border: .Some(col(hue(t, zazap_ui.ColorRole.ControlBorder))) }) }) { mut v => label(mut v, "key", keys[i].0, t, zazap_ui.ColorRole.Text, 9.0, ui.FACE_MEDIUM) }
+                }
+                label(mut v, "what", keys[i].1, t, zazap_ui.ColorRole.Text, 10.0, ui.FACE_REGULAR)
+            }
+        }
+    }
+    switches(mut v, s, [zazap_ui.Switch.Spellcheck])
+    settings_note(mut v, t, "spelling-note", say(s, "A verificação ortográfica fica salva, mas ainda depende dos dicionários do sistema."))
+}
+
+priv fn network_page(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    let p = s.settings.proxy
+    v.col("proxy-modes", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+        for m in [(wadesk.ProxyMode.Direct, say(s, "Conexão direta")), (wadesk.ProxyMode.Http, say(s, "Proxy HTTP")), (wadesk.ProxyMode.Socks5, say(s, "Proxy SOCKS5"))] {
+            radio_row(mut v, t, "proxy-${wadesk.proxy_mode_label(m.0)}", m.1, p.mode == m.0, act(zazap_ui.AppEvent.SetProxyMode(m.0)))
+        }
+    }
+    if !(p.mode is wadesk.ProxyMode.Direct) {
+        let good = wadesk.valid_proxy(p)
+        v.row("proxy-address", ui.Box { w: .Fill, h: .Hug, gap: 8.0, pad: insets(10.0, 2.0, 10.0, 0.0) }) { mut v =>
+            v.col("host-box", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                label(mut v, "name", say(s, "Servidor"), t, zazap_ui.ColorRole.Text, 9.5, ui.FACE_MEDIUM)
+                form_field(mut v, t, "proxy-host", FieldWords { name: say(s, "Servidor do proxy"), hint: "proxy.exemplo.com" }, p.host, .Fill, !p.host.is_empty() && !wadesk.valid_proxy_host(p.host), { move text => act(zazap_ui.AppEvent.ProxyHost(move text)) })
+            }
+            v.col("port-box", ui.Box { w: fx(80.0), h: .Hug, gap: 4.0 }) { mut v =>
+                label(mut v, "name", say(s, "Porta"), t, zazap_ui.ColorRole.Text, 9.5, ui.FACE_MEDIUM)
+                form_field(mut v, t, "proxy-port", FieldWords { name: say(s, "Porta do proxy"), hint: "1080" }, if p.port == 0u16 { "" } else { "${p.port}" }, .Fill, p.port == 0u16, { move text => act(zazap_ui.AppEvent.ProxyPort(move text)) })
+            }
+        }
+        v.row("proxy-state", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: insets(10.0, 0.0, 10.0, 0.0) }) { mut v =>
+            icon(mut v, "icon", if good { Icon.Check } else { Icon.Info }, 15.0, hue(t, zazap_ui.ColorRole.Muted))
+            label(mut v, "text", if good { say(s, "Endereço válido e salvo") } else { say(s, "Informe servidor e porta (1 a 65535) para salvar") }, t, zazap_ui.ColorRole.Muted, 9.5, ui.FACE_REGULAR)
+            v.describe_live_polite()
+        }
+    }
+    settings_note(mut v, t, "proxy-note", say(s, "Usuário e senha do proxy não são pedidos aqui, porque ainda não há cofre do sistema para guardá-los. O cliente usa este endereço quando conectar."))
+}
+
+priv fn devices_page(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    let all = zazap_ui.demo_devices()
+    v.col("devices", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+        for i in 0..all.len() {
+            v.row("device-${i}", ui.Box { w: .Fill, h: fx(44.0), gap: 11.0, align: .Center, pad: insets(10.0, 0.0, 10.0, 0.0) }) { mut v =>
+                icon(mut v, "icon", if i == 0u64 { Icon.Laptop } else { Icon.Globe }, 22.0, hue(t, zazap_ui.ColorRole.Text))
+                v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    label(mut v, "name", say(s, all[i].0), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
+                    label(mut v, "when", say(s, all[i].1), t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR)
+                }
+            }
+        }
+    }
+    v.row("device-actions", ui.Box { w: .Fill, h: .Hug, pad: insets(10.0, 2.0, 10.0, 0.0) }) { mut v =>
+        text_button(mut v, t, "unlink", Icon.Logout, say(s, "Desvincular este dispositivo"), Tone.Danger, true, act(zazap_ui.AppEvent.OpenOverlay(zazap_ui.Overlay.ConfirmUnlink)))
+    }
+    settings_note(mut v, t, "devices-note", say(s, "Lista de exemplo: a demonstração não acessa nenhuma conta."))
+}

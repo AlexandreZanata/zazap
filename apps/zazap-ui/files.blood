@@ -1,0 +1,252 @@
+/// Filesystem side of attachments and previews. Reads are bounded and limited to the file the
+/// person named or the media cache; copies never overwrite an existing file.
+namespace zazap_ui_app
+
+/// The document behind the open preview: one decoded page at a time.
+pub struct OpenDoc {
+    /// `PreviewState.gen` this document answers, 0 when empty.
+    pub gen: u64,
+    pub page_ix: u64,
+    pub page: zazap_ui.DocPage,
+    /// Uploaded pictures, parallel to `page.rasters`.
+    pub images: Vec<ui.ImageId>,
+    pub pdf: Option<zazap_ui.PdfFile>,
+    pub lines: Vec<str>,
+    pub truncated: bool,
+}
+
+fn empty_doc() -> OpenDoc {
+    OpenDoc { gen: 0u64, page_ix: 0u64, page: zazap_ui.empty_page(595.0, 842.0), images: [], pdf: .None, lines: [], truncated: false }
+}
+
+@derive(Copy)
+pub struct Thumb { pub chat: u64, pub msg: u64, pub image: ui.ImageId }
+
+fn thumb_of(d: Demo, chat: u64, msg: u64) -> Option<ui.ImageId> {
+    for x in d.thumbs { if x.chat == chat && x.msg == msg && !x.image.is_none() { return .Some(x.image) } }
+    .None
+}
+
+pub enum Loaded { Bytes(Vec<u8>), Missing, TooLarge }
+
+/// `<cache>/<id>.bin`, refusing identifiers that could leave the folder.
+fn cache_path(dir: str, id: str) -> Option<str> {
+    if dir.is_empty() || !wamedia.valid_filename(id) || id.contains("/") { return .None }
+    .Some(std.path.join(dir, "${id}.bin"))
+}
+
+fn read_bounded(path: str, limit: u64) -> Loaded needs { std.sys.Fs } {
+    let size = 0u64
+    try { size = std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => return Loaded.Missing }
+    if size > limit { return Loaded.TooLarge }
+    let out: Vec<u8> = []
+    try {
+        let got = std.sys.Fs.read_regular_bounded(path, limit)?
+        out.push_bytes(got.view_of())
+    } catch { std.sys.IoError { .. } => return Loaded.Missing }
+    Loaded.Bytes(move out)
+}
+
+fn read_source(a: zazap_ui.Attachment, cache_dir: str) -> Loaded needs { std.sys.Fs } {
+    match a.source {
+        // Only the player has these.
+        zazap_ui.MediaSource.Recorded(_) => Loaded.Missing,
+        zazap_ui.MediaSource.Demo(id) => Loaded.Bytes(zazap_ui.demo_file(id)),
+        zazap_ui.MediaSource.Cache(id) => match cache_path(cache_dir, id) {
+            .Some(path) => read_bounded(path, zazap_ui.MAX_DOC_BYTES),
+            .None => Loaded.Missing,
+        },
+        zazap_ui.MediaSource.File(path) => read_bounded(path, zazap_ui.MAX_DOC_BYTES),
+    }
+}
+
+/// Largest side handed to the graphics host.
+priv const MAX_TEXTURE: u64 = 4_096u64
+
+priv fn decode_document(mut doc: OpenDoc, bytes: [u8], mime: str) -> (zazap_ui.DocFormat, u64) fails { zazap_ui.DocError } {
+    let format = zazap_ui.sniff_format(bytes, mime)
+    match format {
+        .Some(zazap_ui.DocFormat.Pdf) => {
+            let f = zazap_ui.pdf_open(bytes)?
+            let pages = f.page_count()
+            doc.page = zazap_ui.pdf_page(f, 0u64)?
+            doc.pdf = .Some(move f)
+            (zazap_ui.DocFormat.Pdf, pages)
+        }
+        .Some(zazap_ui.DocFormat.Image) => {
+            let r = try { zazap_ui.decode_raster(bytes)? } catch {
+                zazap_ui.RasterError { kind } => fail zazap_ui.DocError { kind: match kind {
+                    zazap_ui.RasterErrorKind.Unsupported => zazap_ui.DocErrorKind.Unsupported,
+                    zazap_ui.RasterErrorKind.Malformed => zazap_ui.DocErrorKind.Malformed,
+                    zazap_ui.RasterErrorKind.TooLarge => zazap_ui.DocErrorKind.TooLarge,
+                } },
+            }
+            doc.page = zazap_ui.image_page(zazap_ui.shrink_raster(r, MAX_TEXTURE))
+            (zazap_ui.DocFormat.Image, 1u64)
+        }
+        .Some(zazap_ui.DocFormat.Text) => {
+            let (lines, cut) = zazap_ui.text_lines(bytes)?
+            doc.lines = zazap_ui.wrap_text(lines)
+            doc.truncated = cut
+            doc.page = zazap_ui.text_page(doc.lines, 0u64)
+            (zazap_ui.DocFormat.Text, zazap_ui.text_page_count(doc.lines))
+        }
+        .None => fail zazap_ui.DocError { kind: zazap_ui.DocErrorKind.Unsupported },
+    }
+}
+
+/// Opens the file of the current preview and returns the events that report the outcome.
+fn open_document(mut d: Demo) -> Vec<zazap_ui.AppEvent> needs { std.sys.Fs } {
+    let gen = d.app.preview.gen
+    for id in d.doc.images { d.stale.push(id) }
+    d.doc = empty_doc()
+    d.doc.gen = gen
+    match read_source(d.app.preview.file, d.cache_dir) {
+        Loaded.Missing => [zazap_ui.AppEvent.PreviewMissing(gen)],
+        Loaded.TooLarge => [zazap_ui.AppEvent.PreviewRejected(gen, zazap_ui.DocErrorKind.TooLarge)],
+        Loaded.Bytes(bytes) => {
+            let doc = empty_doc()
+            doc.gen = gen
+            let out: Vec<zazap_ui.AppEvent> = []
+            try {
+                let (format, pages) = decode_document(mut doc, bytes, d.app.preview.file.mime)?
+                out.push(zazap_ui.AppEvent.PreviewLoaded(gen, format, pages))
+                out.push(zazap_ui.AppEvent.PreviewPartial(gen, doc.page.partial))
+                d.doc = move doc
+            } catch { zazap_ui.DocError { kind } => out.push(zazap_ui.AppEvent.PreviewRejected(gen, kind)) }
+            out
+        }
+    }
+}
+
+/// Decodes the page the person turned to.
+fn turn_document(mut d: Demo) -> zazap_ui.AppEvent {
+    let gen = d.doc.gen
+    let want = d.app.preview.page
+    d.doc.page_ix = want
+    for id in d.doc.images { d.stale.push(id) }
+    d.doc.images = []
+    if !d.doc.lines.is_empty() {
+        d.doc.page = zazap_ui.text_page(d.doc.lines, want)
+        return zazap_ui.AppEvent.PreviewPartial(gen, false)
+    }
+    let page = zazap_ui.empty_page(595.0, 842.0)
+    page.partial = true
+    if d.doc.pdf is .Some(f) {
+        try { page = zazap_ui.pdf_page(f, want)? } catch { zazap_ui.DocError { .. } => page.partial = true }
+    }
+    let partial = page.partial
+    d.doc.page = move page
+    zazap_ui.AppEvent.PreviewPartial(gen, partial)
+}
+
+/// A safe file name for a copy.
+fn copy_name(a: zazap_ui.Attachment) -> str {
+    if wamedia.valid_filename(a.name) && !a.name.contains("/") { return a.name.clone() }
+    if a.mime == "image/jpeg" { "imagem.jpg" } else if a.mime == "image/png" { "imagem.png" } else { "arquivo" }
+}
+
+/// Writes a copy where the system's dialog said; the dialog already asked about replacing a file.
+fn save_to(s: zazap_ui.AppState, file: zazap_ui.Attachment, cache_dir: str, path: str) -> str needs { std.sys.Fs } {
+    match read_source(file, cache_dir) {
+        Loaded.Bytes(bytes) => {
+            try { std.sys.Fs.write_atomic(path, bytes)? } catch { std.sys.IoError { .. } => return say_with(s, "Não consegui salvar em {0}.", [path.clone()]) }
+            say_with(s, "Salvo em {0}", [path.clone()])
+        }
+        _ => say(s, "O arquivo não está mais disponível."),
+    }
+}
+
+/// Writes a copy of `a` to `dir`; the text is what the header announces.
+fn save_copy(s: zazap_ui.AppState, a: zazap_ui.Attachment, cache_dir: str, dir: str) -> str needs { std.sys.Fs } {
+    if dir.is_empty() { return say(s, "Não encontrei a pasta de downloads.") }
+    let name = copy_name(a)
+    match read_source(a, cache_dir) {
+        Loaded.Bytes(bytes) => {
+            if !ensure_dir(dir) { return say_with(s, "Não consegui abrir {0}.", [dir.clone()]) }
+            let n = 1u64
+            while n < 1_000u64 {
+                let path = std.path.join(dir, zazap_ui.numbered_name(name, n))
+                if !(std.sys.Fs.exists(path) ?? true) {
+                    try { std.sys.Fs.write_atomic(path, bytes)? } catch { std.sys.IoError { .. } => return say_with(s, "Não consegui salvar em {0}.", [dir.clone()]) }
+                    return say_with(s, "Salvo em {0}", [path])
+                }
+                n += 1u64
+            }
+            say_with(s, "Já existem cópias demais deste arquivo em {0}.", [dir.clone()])
+        }
+        _ => say(s, "O arquivo não está mais disponível."),
+    }
+}
+
+/// Checks the file the person typed and describes it, or says why it cannot be attached.
+/// Length of a voice message; 0 when the file is not one, and the player then says why.
+priv fn voice_seconds(bytes: [u8]) -> u64 {
+    let f = waaudio.open_opus(bytes) ?? return 0u64
+    std.num.max<u64>(1u64, f.samples / 48_000u64)
+}
+
+fn attach_event(path: str, home: str) -> zazap_ui.AppEvent needs { std.sys.Fs } {
+    let full = if path.starts_with("~/") && !home.is_empty() { std.path.join(home, path[2u64..path.len()].clone()) } else { path.clone() }
+    let name = std.path.file_name(full) ?? ""
+    if !wamedia.valid_filename(name) { return zazap_ui.AppEvent.AttachFailed("Esse caminho não aponta para um arquivo.") }
+    let mime = zazap_ui.mime_for_name(name)
+    if mime.is_empty() { return zazap_ui.AppEvent.AttachFailed("Tipo de arquivo não aceito.") }
+    let kind = zazap_ui.kind_for_mime(mime)
+    if !wamedia.mime_allowed(kind, mime) { return zazap_ui.AppEvent.AttachFailed("Tipo de arquivo não aceito.") }
+    match read_bounded(full, std.num.min<u64>(wamedia.max_bytes_for(kind), zazap_ui.MAX_DOC_BYTES)) {
+        Loaded.Missing => zazap_ui.AppEvent.AttachFailed("Arquivo não encontrado ou sem permissão de leitura."),
+        Loaded.TooLarge => zazap_ui.AppEvent.AttachFailed("Arquivo grande demais para enviar."),
+        Loaded.Bytes(bytes) => {
+            if bytes.is_empty() { return zazap_ui.AppEvent.AttachFailed("O arquivo está vazio.") }
+            if !wamedia.magic_matches(kind, mime, bytes) { return zazap_ui.AppEvent.AttachFailed("O conteúdo não corresponde à extensão do arquivo.") }
+            let a = zazap_ui.attachment(kind, name, mime, bytes.len(), zazap_ui.MediaSource.File(full))
+            a.phase = wamedia.TransferPhase.Queued
+            a.upload = true
+            a.done = 0u64
+            if zazap_ui.plays_here(a) { a.seconds = voice_seconds(bytes) }
+            zazap_ui.AppEvent.AttachReady(move a)
+        }
+    }
+}
+
+/// The next picture of the open chat that still needs a thumbnail: (message, attachment).
+fn next_thumb(d: Demo) -> Option<(u64, zazap_ui.Attachment)> {
+    let ci = zazap_ui.chat_index(d.app, d.app.active_chat) ?? return .None
+    for m in d.app.chats[ci].messages {
+        if m.media is .Some(a) {
+            if a.kind is wamedia.MediaKind.Image && zazap_ui.can_preview(a) {
+                let known = false
+                for x in d.thumbs { if x.chat == d.app.active_chat && x.msg == m.id { known = true } }
+                if !known { return .Some((m.id, a.clone())) }
+            }
+        }
+    }
+    .None
+}
+
+/// Cropped and reduced to twice the size of the picture card.
+fn thumb_raster(a: zazap_ui.Attachment, cache_dir: str) -> Option<zazap_ui.Raster> needs { std.sys.Fs } {
+    match read_source(a, cache_dir) {
+        Loaded.Bytes(bytes) => {
+            try {
+                let r = zazap_ui.decode_raster(bytes)?
+                .Some(zazap_ui.shrink_raster(zazap_ui.crop_raster(r, MEDIA_W.to_u64(), zazap_ui.PICTURE_H.to_u64()), 2u64 * MEDIA_W.to_u64()))
+            } catch { zazap_ui.RasterError { .. } => .None }
+        }
+        _ => .None,
+    }
+}
+
+priv fn read_small(path: str) -> str needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? false) { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// Theme reported by the desktop, from the files COSMIC, GTK and KDE keep up to date.
+fn read_system_theme(config_dir: str) -> Option<wadesk.SystemTheme> needs { std.sys.Fs } {
+    if config_dir.is_empty() { return .None }
+    let cosmic = read_small(std.path.join(config_dir, "cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"))
+    let gtk = "${read_small(std.path.join(config_dir, "gtk-4.0/settings.ini"))}\n${read_small(std.path.join(config_dir, "gtk-3.0/settings.ini"))}"
+    zazap_ui.parse_system_theme(cosmic, gtk, read_small(std.path.join(config_dir, "kdeglobals")))
+}

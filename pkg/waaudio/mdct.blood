@@ -1,0 +1,97 @@
+/// Fourier and modified cosine transforms for the four CELT block sizes.
+namespace waaudio
+
+const PI: f32 = 3.1415927
+
+/// Rotations `cos` and `sin` of i/480 of a turn.
+pub struct Turns { pub cos: Vec<f32>, pub sin: Vec<f32>, pub window: Vec<f32> }
+
+pub fn new_turns() -> Turns {
+    let t = Turns { cos: [], sin: [], window: [] }
+    for i in 0..480u64 {
+        let a = 2.0f64 * 3.141592653589793 * i.to_f64() / 480.0
+        t.cos.push(std.f64.cos(a).to_f32())
+        t.sin.push(std.f64.sin(a).to_f32())
+    }
+    for i in 0..OVERLAP {
+        let s = std.f64.sin(1.5707963267948966 * (i.to_f64() + 0.5) / OVERLAP.to_f64())
+        t.window.push(std.f64.sin(1.5707963267948966 * s * s).to_f32())
+    }
+    t
+}
+
+pub const OVERLAP: u64 = 120u64
+
+/// Forward transform of `n` complex numbers (re, im alternating); `n` is 60, 120, 240 or 480.
+/// Autosort steps of radix 2, 3 and 5, so no reordering pass is needed.
+fn fft(t: Turns, mut data: Vec<f32>, n: u64) {
+    let work: Vec<f32> = Vec.filled(2u64 * n, 0.0f32)
+    let left = n
+    let done = 1u64
+    while left > 1u64 {
+        let p = if left % 5u64 == 0u64 { 5u64 } else if left % 3u64 == 0u64 { 3u64 } else { 2u64 }
+        let m = left / p
+        // Sub-transforms of length `done` become transforms of length `done * p`.
+        for k in 0..done {
+            for j in 0..m {
+                for q in 0..p {
+                    let (re, im) = (0.0f32, 0.0f32)
+                    for r in 0..p {
+                        let turn = (r * (k + q * done) * (480u64 / (done * p))) % 480u64
+                        let (c, s) = (t.cos[turn], t.sin[turn])
+                        let at = 2u64 * (k * left + r * m + j)
+                        re += data[at] * c + data[at + 1u64] * s
+                        im += data[at + 1u64] * c - data[at] * s
+                    }
+                    let to = 2u64 * ((k + q * done) * m + j)
+                    work[to] = re
+                    work[to + 1u64] = im
+                }
+            }
+        }
+        std.mem.swap(mut data, mut work)
+        left = m
+        done = done * p
+    }
+}
+
+/// Rotation used around the transform of a block of `n` samples, at step `i`.
+fn trig(i: u64, n: u64) -> f32 { std.f64.cos(2.0 * 3.141592653589793 * (i.to_f64() + 0.125) / n.to_f64()).to_f32() }
+
+pub fn trig_table(n: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..n / 2u64 { out.push(trig(i, n)) }
+    out
+}
+
+/// Turns `n / 2` spectral lines, `stride` apart from `from`, into samples added over the overlap
+/// at `to` in `out`.
+fn imdct(t: Turns, tr: [f32], spec: [f32], from: u64, stride: u64, mut out: Vec<f32>, to: u64) {
+    let n2 = tr.len()
+    let n4 = n2 / 2u64
+    let y: Vec<f32> = Vec.filled(n2, 0.0f32)
+    for i in 0..n4 {
+        let a = spec[from + 2u64 * i * stride]
+        let b = spec[from + stride * (n2 - 1u64 - 2u64 * i)]
+        y[2u64 * i + 1u64] = b * tr[i] + a * tr[n4 + i]
+        y[2u64 * i] = a * tr[i] - b * tr[n4 + i]
+    }
+    fft(t, mut y, n4)
+    for i in 0..(n4 + 1u64) / 2u64 {
+        let p0 = 2u64 * i
+        let p1 = n2 - 2u64 - 2u64 * i
+        let (re, im) = (y[p0 + 1u64], y[p0])
+        let (re1, im1) = (y[p1 + 1u64], y[p1])
+        y[p0] = re * tr[i] + im * tr[n4 + i]
+        y[p1 + 1u64] = re * tr[n4 + i] - im * tr[i]
+        y[p1] = re1 * tr[n4 - i - 1u64] + im1 * tr[n2 - i - 1u64]
+        y[p0 + 1u64] = re1 * tr[n2 - i - 1u64] - im1 * tr[n4 - i - 1u64]
+    }
+    for i in 0..n2 { out[to + OVERLAP / 2u64 + i] = y[i] }
+    for i in 0..OVERLAP / 2u64 {
+        let (x1, x2) = (out[to + OVERLAP - 1u64 - i], out[to + i])
+        let (w1, w2) = (t.window[i], t.window[OVERLAP - 1u64 - i])
+        out[to + i] = w2 * x2 - w1 * x1
+        out[to + OVERLAP - 1u64 - i] = w1 * x2 + w2 * x1
+    }
+}

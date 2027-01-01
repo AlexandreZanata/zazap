@@ -33,14 +33,18 @@
       "code": 12
     },
     "fontSize": {
-      "brand": 32,
-      "chatTitle": 26,
-      "contact": 20,
-      "preview": 17,
-      "message": 21,
+      "brand": 35,
+      "chatTitle": 27,
+      "contact": 20.6,
+      "preview": 17.3,
+      "message": 21.5,
+      "search": 19.8,
       "meta": 16,
-      "code": 19
-    }
+      "code": 19,
+      "subtitle": 19
+    },
+    "chatRow": 84,
+    "chatListTop": 217
   },
   "themes": {
     "classic-dark": {
@@ -76,7 +80,11 @@
         "type": "#FFE090",
         "focus": "#64F6B8",
         "codeBadge": "#0967CB",
-        "onCodeBadge": "#FFFFFF"
+        "onCodeBadge": "#FFFFFF",
+        "nav": "#084635",
+        "onNav": "#99FFCC",
+        "hairline": "#272C30",
+        "danger": "#FFA39B"
       },
       "groupAvatarMode": "color",
       "referenceSize": [
@@ -117,13 +125,24 @@
         "type": "#845000",
         "focus": "#006A38",
         "codeBadge": "#0967CB",
-        "onCodeBadge": "#FFFFFF"
+        "onCodeBadge": "#FFFFFF",
+        "nav": "#04AA65",
+        "onNav": "#FFFFFF",
+        "hairline": "#E5EAE9",
+        "danger": "#B3261E"
       },
       "groupAvatarMode": "color",
       "referenceSize": [
         1585,
         992
-      ]
+      ],
+      "surfaces": {
+        "receivedEdge": "#D2D9DB",
+        "sentEdge": "#C4F2D7",
+        "pill": "#E5ECEC",
+        "pillEdge": "#CBD4D5",
+        "composer": "#FFFFFF"
+      }
     },
     "minimal-light": {
       "reference": "references/03-minimal-light.png",
@@ -158,7 +177,11 @@
         "type": "#845000",
         "focus": "#000000",
         "codeBadge": "#0967CB",
-        "onCodeBadge": "#FFFFFF"
+        "onCodeBadge": "#FFFFFF",
+        "nav": "#000000",
+        "onNav": "#FFFFFF",
+        "hairline": "#DEDEDE",
+        "danger": "#101010"
       },
       "groupAvatarMode": "grayscale",
       "referenceSize": [
@@ -199,7 +222,11 @@
         "type": "#FFE090",
         "focus": "#FFFFFF",
         "codeBadge": "#0967CB",
-        "onCodeBadge": "#FFFFFF"
+        "onCodeBadge": "#FFFFFF",
+        "nav": "#FFFFFF",
+        "onNav": "#000000",
+        "hairline": "#262626",
+        "danger": "#F9F9F9"
       },
       "groupAvatarMode": "grayscale",
       "referenceSize": [
@@ -207,5 +234,10 @@
         992
       ]
     }
+  },
+  "icons": {
+    "strokeGainDarkInk": 1.18,
+    "strokeGainLightInk": 0.84,
+    "minimumStrokePt": 0.9
   }
 }

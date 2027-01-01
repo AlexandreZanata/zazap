@@ -60,23 +60,23 @@ Tests: 6 contract tests (workspace total: 17/17 with app + WABinary tests, 0 lin
 ## 3. Implemented contract: WABinary codec (`pkg/wabinary/codec.blood`)
 
 Contract module types:
-- `CodecErrorKind`: **13 variants** — `Truncated`, `InvalidListSize`, `InvalidStringTag`, `InvalidNode`, `InvalidNibble`, `InvalidJid`, `NestedJid`, `InvalidUtf8`, `DepthExceeded`, `TooLarge`, `TrailingBytes`, `UnsupportedCompression`, `InvalidFrame`.
+- `CodecErrorKind`: **14 variants** — `Truncated`, `InvalidListSize`, `InvalidStringTag`, `InvalidNode`, `InvalidNibble`, `InvalidJid`, `NestedJid`, `InvalidUtf8`, `DepthExceeded`, `TooLarge`, `TrailingBytes`, `BadCompression`, `InvalidFrame`, `TooManyParts` (more than 250,000 parts in one message).
 - `CodecError { kind: CodecErrorKind }` — the only failure type of the codec.
 
-Coverage matrix (`pkg/wabinary/wabinary_tests.blood`, 10 tests):
+Coverage matrix (`pkg/wabinary/wabinary_tests.blood`, 11 tests):
 
 | Contract area | Covered cases |
 |---|---|
 | Golden vectors | Simple node (token tag + nibble attr), iq with dictionary-token child, binary content + JID pair, UTF-8 content/attrs, empty children, `AD_JID`, `HEX_8`, minimal `ack`, frame prefix `0x00` |
 | Tag classes | Single-byte tokens (first `xmlstreamstart`, last `screen_height`), double-byte dictionaries (first `read-self` dict 0 idx 0, last `1961` dict 3 idx 255), `NIBBLE_8`, `HEX_8`, `JID_PAIR`, `AD_JID`, `FB_JID`, `INTEROP_JID` (explicit and omitted-server fallback), `BINARY_8`, `BINARY_20`, `BINARY_32`, `LIST_EMPTY`, `LIST_8`, `LIST_16` (256 children), `Text`, `Bytes`, `Children`, empty text/bytes |
-| Malformed/error coverage | **All 13 `CodecErrorKind` variants** produced by crafted input: empty/truncated, invalid list tag `0x05`, invalid string tags `240..244`, zero-size node, invalid nibble `13/14` (`0xD0`), invalid JID pair server, nested JID tags, invalid UTF-8, `BINARY_32` length `16,777,217` (`TooLarge`), 65-level nesting (`DepthExceeded` decode + encode), trailing byte, compressed frame flag `0x02`, invalid frame flag `0x01`, empty encode tag |
-| Encode constraints | Empty tag -> `InvalidNode`; depth > 64 -> `DepthExceeded`; binary/string > 16 MiB -> `TooLarge`; list > 65535 -> `TooLarge`; compressed frames rejected until transport |
-| Streams | `encode_many`/`decode_many` with 2 nodes and empty stream; `encode_frame`/`decode_frame` |
+| Malformed/error coverage | **All 14 `CodecErrorKind` variants** produced by crafted input: empty/truncated, invalid list tag `0x05`, invalid string tags `240..244`, zero-size node, invalid nibble `13/14` (`0xD0`), invalid JID pair server, nested JID tags, invalid UTF-8, `BINARY_32` length `16,777,217` (`TooLarge`), 65-level nesting (`DepthExceeded` decode + encode), trailing byte, compressed frame flag `0x02` with nothing, damaged, cut or oversized data behind it, invalid frame flag `0x01`, empty encode tag |
+| Encode constraints | Empty tag -> `InvalidNode`; depth > 64 -> `DepthExceeded`; binary/string > 16 MiB -> `TooLarge`; list > 65535 -> `TooLarge`; frames are never sent compressed |
+| Streams | `encode_many`/`decode_many` with 2 nodes and empty stream; `encode_frame`/`decode_frame`; a zlib frame opens to the same node, up to 32 MiB |
 | Semantics note | Raw non-token text content encodes as `BINARY_8` and decodes as `Bytes` (matches reference); attributes always decode as UTF-8 `Text`; empty text and empty bytes share `BINARY_8 len 0` |
 
 Contract invariants: total decode API (`Node` or `CodecError`), no panic on malformed input, bounds checked before allocation (`TooLarge` before slicing), recursion depth bounded (64), deterministic (no caps/IO/time/randomness).
 
-Tests: 10 WABinary tests.
+Tests: 11 WABinary tests.
 
 ## 4. Implemented contract: waproto wire/schema (`pkg/waproto/wire.blood`, `schema.blood`)
 
@@ -125,22 +125,63 @@ Invariants tested (`pkg/zazap_ui/zazap_ui_tests.blood`):
 - Accessibility labels exist for all six screen states (`screen_accessible_label`) and the adapter exposes click/field/action labels; focus order is exercised by the Scene keyboard tests.
 - Theme persistence: `prefs_encode(theme)` / `prefs_decode(text)` round-trips all four themes with unknown/empty values falling back to `classic-dark`; the adapter persists via `std.sys.Fs` (`config_dir/zazap/ui.prefs`) and restores on startup unless `--ephemeral` is passed.
 
+### Document preview state machine (`preview.blood::preview_step`)
+
+Universe: **6 phases** — `Closed`, `Loading`, `Ready`, `Unsupported`, `Failed`, `Missing`.
+Events: **7** — `Open`, `Loaded`, `Reject`, `Fail`, `Miss`, `Retry`, `Close`.
+Allowed transitions: **13** of **42** pairs; the remaining **29** return `.Err(InvalidTransition)`.
+
+| Phase \ Event | Open | Loaded | Reject | Fail | Miss | Retry | Close |
+|---|---|---|---|---|---|---|---|
+| `Closed` | Loading | Err | Err | Err | Err | Err | Err |
+| `Loading` | Err | Ready | Unsupported | Failed | Missing | Err | Closed |
+| `Ready` | Err | Err | Err | Err | Missing | Err | Closed |
+| `Unsupported` | Err | Err | Err | Err | Err | Err | Closed |
+| `Failed` | Err | Err | Err | Err | Err | Loading | Closed |
+| `Missing` | Err | Err | Err | Err | Err | Loading | Closed |
+
+Invariants tested (`pkg/zazap_ui/viewer_tests.blood`): both universes complete and distinct; all 42 pairs match an independent oracle; every phase is reachable from `Closed` and can be closed; `Ready` comes only from `Loading`; answers for a file that is no longer open are ignored; page and zoom stay in range (25% to 400%). The phase is never persisted.
+
+### Linking state machine (`link.blood::link_step`)
+
+This drives the linking screens of the local demonstration. It performs no pairing: the network contract is `waclient`'s (§8).
+
+Universe: **7 phases** — `ShowingQr`, `QrExpired`, `EnteringPhone`, `ShowingCode`, `Linking`, `Linked`, `Failed`.
+Events: **9** — `RefreshQr`, `Expire`, `UsePhone`, `UseQr`, `SubmitPhone`, `Confirmed`, `Complete`, `Fail`, `Unlink`.
+Allowed transitions: **17** of **63** pairs; the remaining **46** return `.Err(InvalidTransition)`.
+
+| Phase \ Event | RefreshQr | Expire | UsePhone | UseQr | SubmitPhone | Confirmed | Complete | Fail | Unlink |
+|---|---|---|---|---|---|---|---|---|---|
+| `ShowingQr` | Err | QrExpired | EnteringPhone | Err | Err | Linking | Err | Failed | Err |
+| `QrExpired` | ShowingQr | Err | EnteringPhone | Err | Err | Err | Err | Err | Err |
+| `EnteringPhone` | Err | Err | Err | ShowingQr | ShowingCode | Err | Err | Err | Err |
+| `ShowingCode` | Err | EnteringPhone | Err | ShowingQr | Err | Linking | Err | Failed | Err |
+| `Linking` | Err | Err | Err | Err | Err | Err | Linked | Failed | Err |
+| `Linked` | Err | Err | Err | Err | Err | Err | Err | Err | ShowingQr |
+| `Failed` | ShowingQr | Err | EnteringPhone | Err | Err | Err | Err | Err | Err |
+
+Invariants tested (`pkg/zazap_ui/viewer_tests.blood`): all 63 pairs match an independent oracle; every phase is reachable; `Linked` comes only from `Linking`, so a code on screen never counts as linked; `SubmitPhone` is refused while the number is not 10 to 15 digits; the demonstration QR lacks the timing pattern, so no phone can read it. The phase is never persisted.
+
 ### Pure UI contracts and coverage
 
 | Area | Module | Tested invariants |
 |---|---|---|
-| Themes/tokens | `theme.blood` | Four role-based palettes matching `docs/design/zazap/zazap-tokens.json`; default `classic-dark`; exact colors for canvas/accent/sent/author/keyword/focus; WCAG ≥4.5:1 for text pairs and ≥3:1 for focus/borders/receipts in all four themes; minimal themes neutral on every UI role, with exactly the three exceptions (person avatars natural, bubble author terracotta/peach, TS badge + code syntax colors); group/brand/landscape grayscale in minimal themes |
-| Layout | `layout.blood` | Reference geometry at 793×496 pt / 2× scale (rail 40, sidebar 206, header 44, row 42.5, avatar 32, composer 35 with 10/12 insets), narrow breakpoint 560 pt, responsive 1280×720 / 1920×1080 and 100/125/150% logical scales in adapter tests |
+| Themes/tokens | `theme.blood` | Four role-based palettes matching `docs/design/zazap/zazap-tokens.json` (including `nav`, `onNav`, `hairline` and `danger`); default `classic-dark`; exact colors for canvas/accent/sent/author/keyword/focus; WCAG ≥4.5:1 for text pairs and ≥3:1 for focus/borders/receipts in all four themes; minimal themes neutral on every UI role, with exactly the three exceptions (person avatars natural, bubble author terracotta/peach, TS badge + code syntax colors); group/brand/landscape grayscale in minimal themes |
+| Layout | `layout.blood` | Reference geometry at 793×496 pt / 2× scale (rail 40, sidebar 206, header 44, row 42, avatar 32, composer 35 with 10/12 insets), narrow breakpoint 560 pt, responsive 1280×720 / 1920×1080 and 100/125/150% logical scales in adapter tests |
 | Syntax | `syntax.blood` | Exact TypeScript snippet spans: keyword `function`/`return`, function `autonomia`, types `number`; contiguous coverage; unknown language degrades to plain monospace; `SyntaxCache` reuses spans across theme changes |
 | Data | `data.blood` | Nine deterministic contacts, five Abastevo Dev messages with authors/times/receipts/reaction and the exact code block; demo stays separate from protocol data |
 | Virtualization | `virtual.blood` | `VirtualIndex` binary-search visible window, overscan bound, anchor-preserving prepend/recalculation; 100k messages / 10k chats bounded to visible rows |
 | State behavior | `state.blood` | Filters (Todas/Não lidas/Favoritas/Grupos), search generation cancellation (`apply_search_results` drops stale results), per-conversation drafts, local send appends message + preview, Shift+Enter newline, code insertion, copy request contains only exact code (`CODE_SOURCE`) with no metadata, `CopyResult(false)` shows failure (never “Copiado”), copy success shows “Copiado”, bounded code scroll, virtual message scroll, keyboard selection movement; theme change preserves conversation, selection, draft, focus, reading position and history |
+| Sections and settings | `sections.blood`, `settings.blood`, `strings.blood` | Opening a section resets its selection; archive, star and mute are reversible; calls follow the `wacall` lifecycle and orders the `wabiz` rules; switches, zoom (50 to 200%), proxy and language keep `wadesk` settings valid; every interface string exists in the 7 supported languages |
+| Documents | `document.blood`, `pdf.blood`, `raster.blood`, `media.blood` | Format detection trusts bytes, not names; PDF text, lines, fonts and accents; damaged, truncated, encrypted and hostile PDF, PNG and JPEG input fails with a reason; transfer actions are offered only when the `wamedia` transfer contract accepts them; a file missing from the cache becomes `Missing` |
+| Icons | `scripts/gen_zazap_icons.py` | SVG sources compile to `icon_paths.blood`; unsupported SVG features are errors; `--check` fails when the table or the index is stale |
 | Synthetic scale | `synthetic.blood` | On-demand 10,000 chats / 100,000 messages; materialization test renders <800 scene nodes and ≤20 visible contacts/messages |
 | Native adapter | `apps/zazap-ui/app_tests.blood` | Real `pkg/ui` Scene headless tests: all four themes same geometry/a11y and minimal omits wallpaper node; click chat/filters/settings/theme/back; Ctrl+K search focus/query/filter/Esc clear; composer typing/Shift+Enter/Enter send/code button; copy request + failure/success labels; narrow resize transitions; arrow-key chat navigation with maintained search focus; wheel virtual history scroll; long-text wrapping within chat width; no-results state; theme change while typing preserving draft/chat; responsive resizes; prefs filesystem round-trip |
+| Native screens | `apps/zazap-ui/screen_tests.blood` | 50 states in each theme with no contrast or layout finding; names, roles, selection and delivery in the accessibility tree; Tab order and visible focus; every popup takes the keyboard and Escape returns it to the button that opened it; pointer accuracy at 50, 100 and 200% zoom; preview by keyboard; media cache by plain identifier only; saved copies never replace a file |
 
 Feature progress (local demo vs integrated protocol) is tracked in `README.md` and `docs/RECON.md`; this contract covers presentation/interaction only and does not alter protocol, authentication or network code.
 
-Tests: 21 UI tests (11 core UI + 10 native adapter), workspace total 49/49, 0 lint.
+Tests: see section 20 for the current totals.
 
 ## 6. Implemented contract: wacrypto + wanoise (M3)
 
@@ -219,7 +260,7 @@ Tests: 6 new M4 tests (4 wasignal including contract + 2 wastore); workspace tot
 - Pairing contract (`pairing_contract.blood`): **6 phases** `Unpaired`, `QrShown`, `AwaitingPairCode`, `Linking`, `Linked`, `LoggedOut`; **11 events** `RequestQr`, `QrRefresh`, `QrScanned`, `RequestPairCode`, `PairCodeReady`, `CompanionRegistered`, `LinkSucceeded`, `LinkFailed`, `PeerDisconnected`, `Logout`, `Reset`. All **66 pairs** match an independent oracle: **17 valid, 49 invalid**; `Reset` only from `LoggedOut`; logout wipes credentials/sessions.
 - `pairing.blood`: deterministic credential derivation from an injected 32-byte seed (identity/noise keys, adv secret, registration id, XEdDSA-signed prekey, one-time prekey); WhatsApp-compatible QR URL `https://wa.me/settings/linked_devices#ref,noise_b64,identity_b64,adv_b64,type`; deterministic `XXXX-XXXX` pair code; atomic store persistence via `wastore.Store.register_auth_atomic`; `link_status` reads status without secrets; `logout_account` atomically wipes auth/prekeys/sessions/outbox.
 - Mock QR pairing (`mock_pair_qr`): drives Noise_XX_25519_AESGCM_SHA256 handshake with WA header prologue, split transport cipher, 3-byte framing, WABinary `pair-device` -> QR refs -> ACK `iq` -> `pair-success`, then atomic persistence. Mock pair-code (`mock_pair_code`) covers pair-code state path and persistence.
-- CLI (`apps/zazap`): `version`, `login --mock [--pair-code]`, `status`, `logout`; `login --live` requires `ZA_LIVE=1` and refuses to fake a linked state without owner phone approval.
+- CLI (`apps/zazap`): `version`, `login --mock [--pair-code]`, `status`, `logout`. `login --live` is described in section 20.
 - Tests: 3 waclient pairing tests + 4 watransport tests (3 deterministic + 1 live smoke gated); workspace total **72/72**, 0 lint.
 
 Known live limitation: real companion QR/pair-code approval against the WhatsApp service needs the owner's phone/account; the live network transport smoke is validated, while the complete pairing exchange is validated against the deterministic mock transport and real filesystem/SQLite persistence.
@@ -282,7 +323,7 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
   - Permission lifecycle: **4 states** `NotRequested`, `Requested`, `Granted`, `Denied` × **4 events** `Request`, `Grant`, `Deny`, `Reset` = **16 pairs**, **6 valid / 10 invalid**.
 - CLI: `bench-call --dir PATH [--iterations N]` deterministic call lifecycle/media/favorite roundtrip benchmark.
 - M10 tests: 3 wacall tests (2 contracts + SDP/gating/key derivation), 2 waclient call manager tests, 1 wastore call store test. Workspace total **113/113**, 0 lint.
-- Live-network/platform boundary: live WebRTC/SRTP media transport, capture/playback and OS permission portal adapter (camera/mic/screen) are not implemented in pure core; permission contract/gating and signaling/media state are validated locally and live account calls stay gated by #9 / `ZA_LIVE=1`, with native portal wiring tracked in M12.
+- Live-network/platform boundary: the pure parts of the media transport are in `pkg/wartc` (section 20); DTLS, sockets, video and the camera and screen portals are not implemented; permission contract/gating and signaling/media state are validated locally and live account calls stay gated by #9 / `ZA_LIVE=1`, with native portal wiring tracked in M12.
 
 ## 14. Implemented contract: M11 business (`pkg/wabiz`, `pkg/wastore`, `pkg/waclient`, CLI)
 
@@ -301,11 +342,11 @@ Known live limitation: real companion QR/pair-code approval against the WhatsApp
 - `wadesk` pure core (`caps: []`): desktop settings model with validation and key=value prefs codec (theme/follow-system, 7 locales + auto, zoom 50..200, refresh rates, notifications/previews/sounds/DND, tray/badge/autostart/start-minimized/single-instance/profile, spellcheck languages, privacy blur, lock-on-hide/idle, memory budget 128..4096 MiB, proxy mode/host/port/auth with password never persisted), theme/locale resolution and translations (en/pt-BR/es/fr/de/it/ru), zoom/memory clamps, proxy host/port/auth validation + redacted URL, PBKDF2-HMAC-SHA256 passcode hash/verify (10k..1M iterations, constant-time compare), deep-link parsing (wa.me, whatsapp://send, chat.whatsapp.com, channel links), notification decision/preview policy.
 - `waclient/desktop.blood`: validated profile directory paths, linear `ProfileLock` over OS `Fs.try_lock_path` single-instance lock, settings atomic file persistence/fallback, `.desktop` autostart entry generation/write/remove, privacy-safe diagnostics JSON (version/platform/schema_version/linked flags only; no JIDs, paths, keys or message content) + save.
 - Contracts (`wadesk/contract.blood`, `wadesk/wadesk_tests.blood`):
-  - App lock: **4 states** `Unconfigured`, `Unlocked`, `Locked`, `LockedOut` × **6 events** `SetupPasscode`, `Lock`, `UnlockSuccess`, `UnlockFail`, `DisablePasscode`, `Reset` = **24 pairs**, **6 valid / 18 invalid** vs independent oracle.
+  - App lock: **4 states** `Unconfigured`, `Unlocked`, `Locked`, `LockedOut` × **7 events** `SetupPasscode`, `Lock`, `UnlockSuccess`, `UnlockFail`, `DisablePasscode`, `Reset`, `Erase` = **28 pairs**, **8 valid / 20 invalid** vs independent oracle. `Erase` is "I forgot the passcode": it leaves `Locked` or `LockedOut` for `Unconfigured`, and the caller must also end the session that the passcode protected.
   - Notification delivery: **7 states** `Idle`, `Pending`, `Delivered`, `Clicked`, `Dismissed`, `Suppressed`, `Failed` × **7 events** `Emit`, `DeliverOk`, `DeliverFail`, `Suppress`, `Click`, `Dismiss`, `Reset` = **49 pairs**, **10 valid / 39 invalid**.
 - CLI: `diagnose` prints privacy-safe JSON (no content/secrets); `--db` schema/linked awareness.
 - M12 tests: 3 wadesk tests (2 contracts + settings/prefs/lock/proxy/passcode + deep links/notifications), 2 waclient desktop seam tests (profile path/lock/settings/autostart; diagnostics). Workspace total **124/124**, 0 lint.
-- Platform boundary: native tray icon, OS notification daemon, permission portals, file dialogs, clipboard/drop UI hooks and full UI settings panels remain platform adapter work; core settings/contracts/locks/autostart entries/diagnostics are validated locally on Linux, Windows CI runs the same deterministic suite.
+- Platform boundary: the tray icon, notifications, file dialogs and screen lock signals are in `pkg/platform` on Linux (section 20); drag and drop and the camera and screen portals are not available; core settings/contracts/locks/autostart entries/diagnostics are validated locally on Linux, Windows CI runs the same deterministic suite.
 
 ## 16. Implemented hardening: M13 security, fuzz/bounds and release verification (cross-cutting)
 
@@ -359,10 +400,179 @@ Each module added in M1–M13 must add its contract module + exhaustive tests pe
 | ~~Notification delivery~~ | ~~M12~~ | **Implemented** — see §15 | | |
 | ~~Hardening/fuzz smoke~~ | ~~M13~~ | **Implemented** — see §16 | | |
 | ~~Client lifecycle~~ | ~~M1 (contract in `pkg/waclient`)~~ | 7 states above | 8 events above | **Implemented** — table above maintained; wired into `waclient` I/O in M5 |
-| Platform contract | M12 | platform ops: paths, atomic write, perms/ACL, single-instance lock, autostart, notification, tray, clipboard, URL handler, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
+| Platform contract (rest) | M12 | Linux bus, tray, notices, dialogs and sound are in section 20; still planned: ACL, clipboard files, URL handler registration, secure storage | success/unsupported/permission-denied/io-error per OS | identical logical contract on Linux and Windows; Linux validated first |
 
 ## 19. Windows parity rule for contracts
 
 - Contract modules are OS-independent (`caps: []`) and run identically in Linux and Windows CI jobs.
 - Platform-specific contracts (filesystem, ACL/perms, single-instance, notifications, tray, autostart, clipboard, URL handling) declare one shared logical contract; Linux implementation is validated first (primary baseline), then Windows implementation must pass the same contract suite before a feature is marked done on both platforms.
 - Exceptions (a feature shipped Linux-only) require explicit owner approval and a note in `docs/RECON.md` + this file.
+
+## 20. Implemented contracts: desktop, sound, live link and call transport
+
+Added after F1–F5. Every table below is the whole `state × event` product, checked against an oracle
+written apart from the code. A dash is a refused pair. Linux only was tested.
+
+### Linking with the real service (`pkg/waclient/linking_contract.blood`, `linking.blood`, `live.blood`)
+
+9 states x 12 events = **108 pairs, 27 valid, 81 invalid**
+
+| State \ Event | Start | ProvedToNew | ProvedToKnown | CodesArrived | NextCode | CodesEnded | Approved | RestartAsked | LetIn | Refused | Lost | Dropped |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Idle` | Greeting | - | - | - | - | - | - | - | - | - | - | - |
+| `Greeting` | - | Registering | Entering | - | - | - | - | - | - | Failed | Failed | Restarting |
+| `Registering` | - | - | - | Scanning | - | - | - | - | - | Failed | Failed | - |
+| `Scanning` | - | - | - | Scanning | Scanning | Failed | Confirming | - | - | Failed | Failed | - |
+| `Confirming` | - | - | - | - | - | - | - | Restarting | - | Failed | Failed | Restarting |
+| `Restarting` | Greeting | - | - | - | - | - | - | - | - | - | - | - |
+| `Entering` | - | - | - | - | - | - | - | Restarting | Linked | Failed | - | Restarting |
+| `Linked` | - | - | - | - | - | - | - | Restarting | - | Failed | - | Restarting |
+| `Failed` | - | - | - | - | - | - | - | - | - | - | - | - |
+
+- `Lost` means the connection ended and no keys are saved yet; `Dropped` means the saved keys can open
+  another. `Linked` is reached only through `LetIn`, which the server sends after a login with saved keys.
+- Keys are saved in one transaction **before** the approval is confirmed, so a failure in between never
+  leaves the phone with a device that this computer forgot.
+- The server is trusted only when its certificate chain leads to WhatsApp's own root key. Until then
+  nothing about this device is sent. Certificate dates are not checked, as in WhatsApp Web.
+- An approval counts only when its seal was made with the secret shown in the code on screen.
+- Each step has 30 seconds, and a linked server that stays silent for 65 seconds is taken as lost. Up to 8 tries are
+  made with growing pauses, and the count starts again only after a minute linked. Telling the account to forget this device has 60 seconds.
+- The end always says why: the server is not WhatsApp's, it answered nonsense, the approval was not signed, no phone
+  read the code, it refused (with its number), no connection, another program took this account, the proxy said no, or the keys could not be saved.
+- Success needs the server to take the one-time keys. When it refuses them, or says nothing for 20 seconds, the command says so
+  and ends with an error.
+- One program at a time uses an account file, and the file holds one account.
+- The code is shown only on a terminal: a file or a pipe is refused. It is never logged, and no option or environment variable of
+  the released program changes the server or what is trusted.
+- After the login the device stays passive and the command ends: messages remain on the server for the phone and for the
+  other devices, because receiving from the live account is not implemented yet.
+- `LinkSession` is pure and is tested against a simulated server and phone. `scripts/check_link.py`
+  repeats it over a real local TLS connection with a second implementation written in Python.
+- **Not validated:** the exchange with WhatsApp itself. It needs the owner's phone (issue 9).
+
+### Call path and sound (`pkg/wartc`, `caps: []`)
+
+6 states x 5 events = **30 pairs, 13 valid, 17 invalid**
+
+| State \ Event | Start | Answered | Silence | GaveUp | Close |
+|---|---|---|---|---|---|
+| `New` | Checking | - | - | - | Closed |
+| `Checking` | - | Connected | - | Failed | Closed |
+| `Connected` | - | Connected | Disconnected | - | Closed |
+| `Disconnected` | - | Connected | - | Failed | Closed |
+| `Failed` | Checking | - | - | - | Closed |
+| `Closed` | - | - | - | - | - |
+
+- RTP (RFC 3550), SRTP `AES_CM_128_HMAC_SHA1_80` (RFC 3711) and STUN checks (RFC 8489), all pure.
+  Checked against the values printed in RFC 3711 B.2 and B.3 and the three messages of RFC 5769, and
+  against packets sealed by the Python `cryptography` library.
+- A packet that is changed, repeated, foreign or older than 64 places is refused and changes nothing. The
+  same number is never sealed twice. A message without both seals is refused.
+- The jitter buffer starts with 60 ms, grows to 240 ms when packets come late and shrinks when the network calms down.
+  It never holds more than 12 pieces: after a long hole or a burst it catches up instead of staying behind.
+  With 5% lost, 10% out of order and 5% repeated, the sound never stops and every loss is counted.
+- **Not implemented:** DTLS, sockets, candidate gathering, TURN and video. WhatsApp does not publish how
+  its own calls carry media, so no real call was made and the call screen stays a demonstration.
+
+### Voice messages (`pkg/waaudio/contract.blood`, `caps: []`)
+
+Playing: 5 states x 6 events = **30 pairs, 14 valid, 16 invalid**
+
+| State \ Event | Play | Ready | Pause | Finish | Stop | Break |
+|---|---|---|---|---|---|---|
+| `Stopped` | Opening | - | - | - | - | - |
+| `Opening` | - | Playing | Paused | - | Stopped | Failed |
+| `Playing` | - | - | Paused | Stopped | Stopped | Failed |
+| `Paused` | Opening | - | - | - | Stopped | Failed |
+| `Failed` | Opening | - | - | - | Stopped | - |
+
+Recording: 5 states x 6 events = **30 pairs, 16 valid, 14 invalid**
+
+| State \ Event | Start | Ready | Pause | Send | Discard | Break |
+|---|---|---|---|---|---|---|
+| `Idle` | Opening | - | - | - | - | - |
+| `Opening` | - | Recording | Paused | - | Idle | Failed |
+| `Recording` | - | - | Paused | Idle | Idle | Failed |
+| `Paused` | Opening | - | - | Idle | Idle | Failed |
+| `Failed` | Opening | - | - | Idle | Idle | - |
+
+Opus and Ogg are written in Blood. Decoded sound equals libopus on 75 of 75 streams from
+`scripts/gen_opus_vectors.py`.
+
+### Desktop bus and sound server (`pkg/platform`)
+
+D-Bus connection: 4 states x 5 events = **20 pairs, 8 valid, 12 invalid**
+
+| State \ Event | Connect | Accepted | Named | Reject | Lost |
+|---|---|---|---|---|---|
+| `Closed` | Authenticating | - | - | - | - |
+| `Authenticating` | - | Naming | - | Closed | Closed |
+| `Naming` | - | - | Ready | Closed | Closed |
+| `Ready` | - | - | - | - | Closed |
+
+Sound server connection: 4 states x 5 events = **20 pairs, 8 valid, 12 invalid**
+
+| State \ Event | Connect | Accepted | Opened | Refused | Lost |
+|---|---|---|---|---|---|
+| `Closed` | Greeting | - | - | - | - |
+| `Greeting` | - | Opening | - | Closed | Closed |
+| `Opening` | - | - | Running | Closed | Closed |
+| `Running` | - | - | - | - | Closed |
+
+Only local sockets of the same user are opened. A sound server on another machine is refused and its
+login cookie is never read. A lost bus or sound server never ends the app: the feature says it is unavailable, and a lost
+bus is looked for again after 2 s, 4 s and so on up to 10 minutes. Signals and answers count only when their sender has the
+service's name at that moment. A message that cannot be understood is skipped without ending the connection.
+
+### Proxy (`pkg/watransport/proxy.blood`)
+
+6 states x 7 events = **42 pairs, 12 valid, 30 invalid**
+
+| State \ Event | StartSocks | StartHttp | NoPassword | AskPassword | Accepted | Refused | Malformed |
+|---|---|---|---|---|---|---|---|
+| `Idle` | Greeting | Requesting | - | - | - | - | - |
+| `Greeting` | - | - | Requesting | Password | - | Failed | Failed |
+| `Password` | - | - | - | - | Requesting | Failed | Failed |
+| `Requesting` | - | - | - | - | Open | Failed | Failed |
+| `Open` | - | - | - | - | - | - | - |
+| `Failed` | - | - | - | - | - | - | - |
+
+The proxy receives the server's name, so nothing is looked up on this computer. A refused proxy is never
+followed by a direct connection, and neither are settings that are missing, damaged or without the password they need.
+
+### Screen lock on the window (`pkg/zazap_ui/desktop.blood`)
+
+The wadesk lock contract above, with the form, the waiting time after wrong tries and the job in
+progress: 720 situations (state × form × field contents × event) match an independent oracle. While
+locked, no conversation, name or count is drawn, announced to the screen reader, notified or shown in the tray, the title
+or the taskbar. Locking takes back the notices on screen. Unlocking and removing the passcode share the count of wrong tries,
+also between windows, and the fifth one starts the wait. Erasing without the passcode unlinks, and the whole account leaves the window.
+
+### Totals
+
+| Suite | Tests |
+|---|---|
+| `wabinary` | 11 |
+| `waproto` | 19 |
+| `wacrypto` | 4 |
+| `wanoise` | 12 |
+| `wasignal` | 6 |
+| `wastore` | 7 |
+| `watransport` | 10 |
+| `waclient` | 55 |
+| `wamedia` | 5 |
+| `wacall` | 3 |
+| `wabiz` | 3 |
+| `wadesk` | 3 |
+| `wasecure` | 2 |
+| `waaudio` | 18 |
+| `waqr` | 4 |
+| `wartc` | 16 |
+| `platform` | 30 |
+| `zazap_ui` | 87 |
+| `apps/zazap-ui` | 49 |
+| `apps/zazap` | 5 |
+| **Workspace** | **349** |
+
+0 lint findings. Windows was not run.

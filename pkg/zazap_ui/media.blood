@@ -1,0 +1,262 @@
+/// Presentation model of message attachments. Transfer phases and size limits come from
+/// `wamedia`; this module adds labels, the offered action and the preview decision.
+namespace zazap_ui
+
+/// Where the decrypted bytes live. The adapter resolves it; this module never reads files.
+@derive(Eq, Show)
+pub enum MediaSource {
+    /// Built by `demo_document`, so the demonstration needs no files.
+    Demo(u64),
+    /// `<cache>/<media id>.bin`, the layout of `waclient`'s media cache.
+    Cache(str),
+    /// A file the person attached by path.
+    File(str),
+    /// A voice message recorded in this session. The adapter keeps it in memory, not on disk.
+    Recorded(u64),
+}
+
+@derive(Eq, Show)
+pub struct Attachment {
+    pub kind: wamedia.MediaKind,
+    pub name: str,
+    pub mime: str,
+    pub bytes: u64,
+    /// Pages for documents, 0 when unknown.
+    pub pages: u64,
+    /// Duration for audio and video.
+    pub seconds: u64,
+    pub width: u64,
+    pub height: u64,
+    pub phase: wamedia.TransferPhase,
+    pub done: u64,
+    pub upload: bool,
+    pub source: MediaSource,
+    /// Levels of a voice message from 0 to 100, empty until they are known.
+    pub wave: Vec<u8>,
+}
+
+pub fn attachment(kind: wamedia.MediaKind, name: str, mime: str, bytes: u64, source: MediaSource) -> Attachment {
+    Attachment {
+        kind, name: name.clone(), mime: mime.clone(), bytes, pages: 0u64, seconds: 0u64, width: 0u64, height: 0u64,
+        phase: wamedia.TransferPhase.Completed, done: bytes, upload: false, source: source.clone(), wave: [],
+    }
+}
+
+/// `1,4 MB`: one decimal above a kilobyte below ten.
+pub fn size_label(locale: str, bytes: u64) -> str {
+    if bytes < 1_024u64 { return tr_with(locale, "{0} B", ["${bytes}"]) }
+    let unit = "{0} KB"
+    let tenths = bytes * 10u64 / 1_024u64
+    if tenths >= 10_240u64 { tenths = tenths / 1_024u64; unit = "{0} MB" }
+    if tenths >= 10_240u64 { tenths = tenths / 1_024u64; unit = "{0} GB" }
+    tr_with(locale, unit, [decimal(locale, if tenths >= 100u64 { tenths / 10u64 * 10u64 } else { tenths })])
+}
+
+pub fn duration_label(seconds: u64) -> str {
+    let s = seconds % 60u64
+    let pad = if s < 10u64 { "0" } else { "" }
+    if seconds >= 3_600u64 {
+        let m = (seconds / 60u64) % 60u64
+        let mp = if m < 10u64 { "0" } else { "" }
+        return "${seconds / 3_600u64}:${mp}${m}:${pad}${s}"
+    }
+    "${seconds / 60u64}:${pad}${s}"
+}
+
+pub fn file_extension(name: str) -> str {
+    let at = name.len()
+    while at > 0u64 {
+        at = at - 1u64
+        if name.byte(at) == 46u8 {
+            if at == 0u64 || at + 1u64 >= name.len() || name.len() - at > 9u64 { return "" }
+            return ascii_lower(name[at + 1u64..name.len()].clone())
+        }
+    }
+    ""
+}
+
+/// MIME type for the extensions the attach field accepts; empty for anything else.
+pub fn mime_for_name(name: str) -> str {
+    match file_extension(name) {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "3gp" => "video/3gpp",
+        "ogg" | "opus" => "audio/ogg",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "txt" | "log" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "xml" => "application/xml",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "zip" => "application/zip",
+        _ => "",
+    }
+}
+
+pub fn kind_for_mime(mime: str) -> wamedia.MediaKind {
+    for kind in [wamedia.MediaKind.Image, wamedia.MediaKind.Video, wamedia.MediaKind.Audio] {
+        if wamedia.mime_allowed(kind, mime) { return kind }
+    }
+    wamedia.MediaKind.Document
+}
+
+pub fn kind_name(kind: wamedia.MediaKind) -> str {
+    match kind {
+        wamedia.MediaKind.Image => "Foto",
+        wamedia.MediaKind.Video => "Vídeo",
+        wamedia.MediaKind.Audio => "Áudio",
+        wamedia.MediaKind.Document => "Documento",
+    }
+}
+
+pub fn percent_done(a: Attachment) -> u64 {
+    if a.bytes == 0u64 { return 0u64 }
+    std.num.min<u64>(a.done, a.bytes) * 100u64 / a.bytes
+}
+
+/// Facts about the file: `PDF · 3 páginas · 248 KB`.
+pub fn attachment_facts(locale: str, a: Attachment) -> str {
+    let parts: Vec<str> = []
+    let ext = file_extension(a.name)
+    if a.kind is wamedia.MediaKind.Document && !ext.is_empty() { parts.push(ascii_upper(ext)) }
+    if a.pages > 0u64 { parts.push(tr_count(locale, a.pages, "{0} página", "{0} páginas")) }
+    if a.seconds > 0u64 { parts.push(duration_label(a.seconds)) }
+    if a.width > 0u64 && a.height > 0u64 { parts.push("${a.width} × ${a.height}") }
+    parts.push(size_label(locale, a.bytes))
+    std.text.join(parts, " · ")
+}
+
+/// What the transfer is doing, empty once the file is available.
+pub fn transfer_status(locale: str, a: Attachment) -> str {
+    let text = match a.phase {
+        wamedia.TransferPhase.Queued => if a.upload { "Aguardando envio" } else { "Aguardando download" },
+        wamedia.TransferPhase.Running => if a.upload { "Enviando {0}%" } else { "Baixando {0}%" },
+        wamedia.TransferPhase.Paused => "Pausado em {0}%",
+        wamedia.TransferPhase.Completed => "",
+        wamedia.TransferPhase.Failed => if a.upload { "Falha no envio" } else { "Falha no download" },
+        wamedia.TransferPhase.Cancelled => "Cancelado",
+        wamedia.TransferPhase.Evicted => "Removido do cache",
+    }
+    tr_with(locale, text, ["${percent_done(a)}"])
+}
+
+/// The one action a transfer control offers in each phase.
+pub fn transfer_action(phase: wamedia.TransferPhase) -> Option<wamedia.TransferEvent> {
+    match phase {
+        wamedia.TransferPhase.Queued => .Some(wamedia.TransferEvent.Start),
+        wamedia.TransferPhase.Running => .Some(wamedia.TransferEvent.Pause),
+        wamedia.TransferPhase.Paused => .Some(wamedia.TransferEvent.Resume),
+        wamedia.TransferPhase.Completed => .None,
+        wamedia.TransferPhase.Failed => .Some(wamedia.TransferEvent.Retry),
+        wamedia.TransferPhase.Cancelled | wamedia.TransferPhase.Evicted => .Some(wamedia.TransferEvent.Reset),
+    }
+}
+
+pub fn transfer_action_label(a: Attachment) -> str {
+    match a.phase {
+        wamedia.TransferPhase.Queued => if a.upload { "Enviar agora" } else { "Baixar agora" },
+        wamedia.TransferPhase.Running => "Pausar",
+        wamedia.TransferPhase.Paused => "Continuar",
+        wamedia.TransferPhase.Completed => "",
+        wamedia.TransferPhase.Failed => "Tentar novamente",
+        wamedia.TransferPhase.Cancelled | wamedia.TransferPhase.Evicted => "Baixar novamente",
+    }
+}
+
+/// Voice messages are Opus. Music files in other formats have no decoder here.
+pub fn plays_here(a: Attachment) -> bool { a.kind is wamedia.MediaKind.Audio && a.mime.starts_with("audio/ogg") }
+
+/// Only complete images and documents open in the preview; the preview itself reports formats
+/// it cannot draw. Audio without a decoder goes there too, where a copy can be saved.
+pub fn can_preview(a: Attachment) -> bool {
+    // An upload is readable from the start: its bytes are already on this computer.
+    (a.phase is wamedia.TransferPhase.Completed || a.upload) && (a.kind is wamedia.MediaKind.Image || a.kind is wamedia.MediaKind.Document || (a.kind is wamedia.MediaKind.Audio && !plays_here(a)))
+}
+
+/// Applies a transfer event; returns false when the contract rejects it.
+pub fn step_attachment(mut a: Attachment, ev: wamedia.TransferEvent) -> bool {
+    match wamedia.transfer_phase_step(a.phase, ev) {
+        .Ok(next) => {
+            a.phase = next
+            if next is wamedia.TransferPhase.Queued || next is wamedia.TransferPhase.Cancelled { a.done = 0u64 }
+            if next is wamedia.TransferPhase.Completed { a.done = a.bytes }
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+/// Text used by the chat list, search and screen readers for a message with media.
+pub fn attachment_summary(locale: str, a: Attachment) -> str {
+    match a.kind {
+        wamedia.MediaKind.Audio => tr_with(locale, "Áudio • {0}", [duration_label(a.seconds)]),
+        wamedia.MediaKind.Document => a.name.clone(),
+        other => tr(locale, kind_name(other)),
+    }
+}
+
+/// The file that one change put into the message field: a file copied in a file manager arrives
+/// there as its address. Typing the same letters one by one stays text, and so do several files.
+pub fn pasted_file(before: str, after: str) -> Option<str> {
+    if !after.starts_with(before) { return .None }
+    let added = trim_ws(after[before.len()..after.len()].clone())
+    if !added.starts_with("file:///") || added.len() < 9u64 { return .None }
+    let out: Vec<u8> = []
+    let at = 7u64
+    while at < added.len() {
+        let b = added.byte(at)
+        if b <= 32u8 { return .None }
+        if b == 37u8 {
+            if at + 2u64 >= added.len() { return .None }
+            let code = (hex_digit(added.byte(at + 1u64)) ?? return .None) * 16u8 + (hex_digit(added.byte(at + 2u64)) ?? return .None)
+            if code < 32u8 { return .None }
+            out.push_byte(code)
+            at += 3u64
+        } else { out.push_byte(b); at += 1u64 }
+    }
+    let path = std.text.from_utf8_slice(out) ?? return .None
+    .Some(path)
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    let low = fold(b)
+    if low >= 97u8 && low <= 102u8 { .Some(low - 87u8) } else { .None }
+}
+
+/// `nome (2).pdf`: keeps the extension while avoiding an existing file.
+pub fn numbered_name(name: str, n: u64) -> str {
+    if n < 2u64 { return name.clone() }
+    let ext = file_extension(name)
+    if ext.is_empty() { return "${name} (${n})" }
+    let stem = name[0u64..name.len() - ext.len() - 1u64]
+    let tail = name[name.len() - ext.len()..name.len()]
+    "${stem} (${n}).${tail}"
+}
+
+fn ascii_upper(s: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(s) { out.push_byte(if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }) }
+    std.text.from_utf8_slice(out) ?? s.clone()
+}
+
+/// The downloads folder named by `user-dirs.dirs`, or `<home>/Downloads`.
+pub fn downloads_dir(user_dirs: str, home: str) -> str {
+    for line in user_dirs.lines() {
+        let t = trim_ws(line)
+        if t.starts_with("XDG_DOWNLOAD_DIR=") {
+            let value = t["XDG_DOWNLOAD_DIR=".len()..t.len()].clone().replace("\"", "").clone()
+            if value.starts_with("$$HOME/") { return "${home}/${value[6u64..value.len()]}" }
+            if value.starts_with("/") { return value }
+        }
+    }
+    "${home}/Downloads"
+}

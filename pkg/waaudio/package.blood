@@ -1,0 +1,7 @@
+/// Pure voice-message audio: Ogg container, Opus decoder and a mono Opus encoder (RFC 6716, 7845).
+Package {
+    name: "waaudio"
+    version: "0.1.0"
+    caps: []
+    deps: []
+}

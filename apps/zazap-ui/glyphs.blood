@@ -1,0 +1,263 @@
+/// Fonts for other scripts and colour emoji. The window's own font covers Latin, Greek and
+/// Cyrillic; everything else gets a face of its own, and emoji are pictures taken from the
+/// system's emoji font, because the toolkit draws text in one colour.
+namespace zazap_ui_app
+
+/// A picture of one emoji at one size in pixels; an empty image means the font has none.
+pub struct EmojiPic { pub text: str, pub side: u64, pub image: ui.ImageId }
+
+pub struct Glyphs {
+    /// Face slot for a script and weight, at `script_index * 2 + bold`; zero while unknown or missing.
+    pub faces: [u8; 32],
+    pub asked: [bool; 32],
+    pub looked: bool,
+    pub path: str,
+    pub font: Option<zazap_ui.EmojiFont>,
+    pub pics: Vec<EmojiPic>,
+    /// Device pixels per point, for pictures that need no further scaling.
+    pub density: f32,
+}
+
+fn no_glyphs() -> Glyphs { Glyphs { faces: [0u8; 32], asked: [false; 32], looked: false, path: "", font: .None, pics: [], density: 2.0 } }
+
+const EMOJI_FONTS: [str; 5] = [
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+    "/usr/share/fonts/NotoColorEmoji.ttf",
+]
+const MAX_EMOJI_PICS: u64 = 400u64
+const EMOJI_PER_TURN: u64 = 24u64
+
+/// How an emoji sits beside text of `size` points.
+fn emoji_box(size: f32) -> f32 { std.f32.round(size * 2.5) / 2.0 }
+
+priv fn read_slice(fd: std.os.Fd, at: u64, len: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let all = std.bytes.Bytes.new()
+    while all.len() < len {
+        let got = std.sys.Fs.read_at(fd, at + all.len(), len - all.len(), mut all) ?? return .None
+        if got == 0u64 { return .None }
+    }
+    .Some(all.into_vec())
+}
+
+priv fn open_emoji(path: str) -> Option<zazap_ui.EmojiFont> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) ?? return .None
+    defer { let _ = std.sys.Fs.close(fd) ?? () }
+    let t = zazap_ui.emoji_tables(read_slice(fd, 0u64, zazap_ui.FONT_HEAD) ?? return .None) ?? return .None
+    zazap_ui.emoji_font(read_slice(fd, t.cmap.at, t.cmap.len) ?? return .None, if t.gsub.len == 0u64 { [] } else { read_slice(fd, t.gsub.at, t.gsub.len) ?? return .None }, read_slice(fd, t.cblc.at, t.cblc.len) ?? return .None, t.cbdt)
+}
+
+priv fn emoji_raster(path: str, f: zazap_ui.EmojiFont, text: str, side: u64) -> Option<zazap_ui.Raster> needs { std.sys.Fs } {
+    let place = zazap_ui.emoji_place(f, zazap_ui.emoji_glyph(f, text) ?? return .None) ?? return .None
+    let fd = std.sys.Fs.open(path, .Read) ?? return .None
+    defer { let _ = std.sys.Fs.close(fd) ?? () }
+    let png = zazap_ui.emoji_png(read_slice(fd, place.at, place.len) ?? return .None) ?? return .None
+    try { .Some(zazap_ui.shrink_raster(zazap_ui.decode_png(png)?, side)) } catch { zazap_ui.RasterError { .. } => .None }
+}
+
+/// User text that may be on screen now, with the sizes it is drawn at.
+priv fn texts_in_view(d: Demo, rows: [u64]) -> Vec<(str, f32)> {
+    let s = d.app
+    let l = zazap_ui.frame(s)
+    let out: Vec<(str, f32)> = []
+    for id in rows {
+        if zazap_ui.contact_index(s, id) is .Some(ci) {
+            out.push((s.contacts[ci].name.clone(), zazap_ui.FONT_CONTACT))
+            out.push((if zazap_ui.draft_of(s, id).is_empty() { zazap_ui.preview_line(s, s.contacts[ci]) } else { zazap_ui.draft_of(s, id) }, zazap_ui.FONT_PREVIEW))
+        }
+    }
+    if zazap_ui.contact_index(s, s.active_chat) is .Some(ci) {
+        out.push((s.contacts[ci].name.clone(), zazap_ui.FONT_CHAT_TITLE))
+        out.push((s.contacts[ci].subtitle.clone(), zazap_ui.FONT_SUBTITLE))
+    }
+    if zazap_ui.chat_index(s, s.active_chat) is .Some(ci) {
+        let seen = s.msg_index.visible(s.msg_scroll, zazap_ui.message_view_units(l, zazap_ui.composer_extra(s)), 6u64)
+        for i in seen.first..std.num.min<u64>(seen.end, s.chats[ci].messages.len()) {
+            let m = s.chats[ci].messages[i]
+            out.push((m.text.clone(), zazap_ui.FONT_MESSAGE))
+            out.push((m.author.clone(), zazap_ui.FONT_MESSAGE))
+            if m.reaction_count > 0u64 { out.push((m.reaction_emoji.clone(), REACTION_SIZE)) }
+        }
+    }
+    out.push((zazap_ui.current_draft(s), COMPOSER_SIZE))
+    if s.overlay is zazap_ui.Overlay.Emoji { for e in zazap_ui.emoji_choices() { out.push((e.clone(), PICKER_SIZE)) } }
+    if !zazap_ui.lists_chats(s.section) {
+        for x in zazap_ui.section_items(s) { out.push((x.title.clone(), zazap_ui.FONT_CONTACT)); out.push((x.subtitle.clone(), zazap_ui.FONT_PREVIEW)) }
+        for text in zazap_ui.panel_texts(s) { out.push((text.clone(), PANEL_SIZE)) }
+    }
+    out
+}
+
+pub const REACTION_SIZE: f32 = 9.0
+pub const PICKER_SIZE: f32 = 16.0
+pub const COMPOSER_SIZE: f32 = 10.0
+pub const PANEL_SIZE: f32 = 10.0
+
+/// Emoji on screen and their sizes in pixels. More than fits is left out, always the same ones, so
+/// loading them comes to an end.
+fn emoji_in_view(density: f32, texts: [(str, f32)]) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for x in texts {
+        if zazap_ui.is_plain(x.0) { continue }
+        let found: Vec<str> = []
+        zazap_ui.emoji_in(x.0, mut found)
+        let side = pixel_side(density, x.1)
+        for e in found { if out.len() < MAX_EMOJI_PICS && !out.contains((e.clone(), side)) { out.push((e.clone(), side)) } }
+    }
+    out
+}
+
+/// Makes room by letting go of the pictures nobody sees now.
+fn drop_hidden(mut d: Demo, shown: Vec<(str, u64)>) {
+    let kept: Vec<EmojiPic> = []
+    for p in std.mem.take(mut d.glyphs.pics) {
+        if shown.contains((p.text.clone(), p.side)) { kept.push(p.clone()) } else if !p.image.is_none() { d.stale.push(p.image) }
+    }
+    d.glyphs.pics = move kept
+}
+
+/// Finds faces and pictures for what is on screen. Returns true when something new can be drawn.
+fn load_glyphs(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, rows: [u64]) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let wide = 0u64
+    let _ = r.with_window(ui.app.MAIN, |sh| { wide = sh.pixel_size().w.to_u64() })
+    // Quarter steps, so a window being resized does not ask for a new size on every frame.
+    if wide > 0u64 && d.app.view_w > 0.0 { d.glyphs.density = std.num.max<f32>(std.f32.round(wide.to_f32() / d.app.view_w * 4.0) / 4.0, 0.5) }
+    let changed = false
+    let texts = texts_in_view(d, rows)
+    for x in texts {
+        if zazap_ui.is_plain(x.0) { continue }
+        let scripts: Vec<zazap_ui.Script> = []
+        zazap_ui.scripts_in(x.0, mut scripts)
+        for s in scripts { if find_faces(mut d.glyphs, mut r, s) { changed = true } }
+    }
+    let shown = emoji_in_view(d.glyphs.density, texts)
+    let want: Vec<(str, u64)> = []
+    for x in shown { if !has_pic(d.glyphs, x.0, x.1) { want.push(x.clone()) } }
+    if want.is_empty() { return changed }
+    if !d.glyphs.looked {
+        d.glyphs.looked = true
+        let places: Vec<str> = []
+        if !d.home.is_empty() { places.push("${d.home}/.local/share/fonts/NotoColorEmoji.ttf") }
+        for p in EMOJI_FONTS { places.push(p.clone()) }
+        for p in places { if open_emoji(p) is .Some(f) { d.glyphs.font = .Some(move f); d.glyphs.path = p.clone(); break } }
+    }
+    if d.glyphs.pics.len() + want.len() > MAX_EMOJI_PICS { drop_hidden(mut d, shown) }
+    let n = 0u64
+    for e in want {
+        if n == EMOJI_PER_TURN { return true }
+        let image = ui.ImageId.none()
+        if d.glyphs.font is .Some(f) { if emoji_raster(d.glyphs.path, f, e.0, e.1) is .Some(pic) { image = upload(mut r, pic) } }
+        d.glyphs.pics.push(EmojiPic { text: e.0.clone(), side: e.1, image })
+        n += 1u64
+    }
+    true
+}
+
+priv fn pixel_side(density: f32, size: f32) -> u64 { std.num.clamp<u64>(std.f32.ceil(emoji_box(size) * density).to_u64(), 8u64, 136u64) }
+
+priv fn has_pic(g: Glyphs, text: str, side: u64) -> bool {
+    for p in g.pics { if p.side == side && p.text == text { return true } }
+    false
+}
+
+/// The picture of `text` nearest to what `size` needs.
+fn emoji_pic(g: Glyphs, text: str, size: f32) -> Option<ui.ImageId> {
+    let want = pixel_side(g.density, size)
+    let best: Option<ui.ImageId> = .None
+    for p in g.pics {
+        if p.text == text && !p.image.is_none() { best = .Some(p.image); if p.side == want { break } }
+    }
+    best
+}
+
+/// Slots from the first user face on: two for each script, regular and bold.
+priv fn find_faces(mut g: Glyphs, mut r: ui.app.Runner<ui.app.Main, Msg>, s: zazap_ui.Script) -> bool needs { ui.WindowHost } {
+    let at = zazap_ui.script_index(s) * 2u64
+    if g.asked[at] { return false }
+    g.asked[at] = true
+    for bold in 0..2u64 {
+        let slot = ui.FACE_USER + (at + bold).to_u8()
+        for family in zazap_ui.script_families(s) {
+            let ok = false
+            let _ = r.with_window(ui.app.MAIN, |mut sh| { ok = sh.font(slot, family, if bold == 1u64 { 3u8 } else { 0u8 }) })
+            if ok { g.faces[at + bold] = slot; break }
+        }
+    }
+    g.faces[at] != 0u8
+}
+
+/// The font for a piece: the script's own face when there is one, the given face otherwise.
+fn script_font(g: Glyphs, s: zazap_ui.Script, font: ui.Font) -> ui.Font {
+    let heavy = font.face == ui.FACE_BOLD || font.face == ui.FACE_SEMIBOLD
+    let slot = g.faces[zazap_ui.script_index(s) * 2u64 + if heavy { 1u64 } else { 0u64 }]
+    if slot == 0u8 { font } else { ui.Font { face: slot, ..font } }
+}
+
+/// The face for a field that holds `text`: a field draws everything in one font.
+fn typed_slot(g: Glyphs, text: str) -> u8 {
+    if zazap_ui.is_plain(text) { return 0u8 }
+    let found: Vec<zazap_ui.Script> = []
+    zazap_ui.scripts_in(text, mut found)
+    if found.is_empty() { 0u8 } else { g.faces[zazap_ui.script_index(found[0u64]) * 2u64] }
+}
+
+/// How user text looks: colour, font, and the height of a line.
+@derive(Copy)
+pub struct RichLook { pub ink: u32, pub font: ui.Font, pub pitch: f32 }
+
+priv fn rich_measure(mut v: ui.View<Msg>, g: Glyphs, font: ui.Font, text: str, s: zazap_ui.Script, emoji: bool) -> f32 {
+    if emoji { emoji_box(font.size_pt) + 1.5 } else { v.measure_text(text, script_font(g, s, font)) }
+}
+
+/// Lays `text` out for drawing with `draw_rich`.
+fn rich_lines(mut v: ui.View<Msg>, g: Glyphs, font: ui.Font, text: str, width: f32) -> zazap_ui.RichText {
+    zazap_ui.rich_layout(text, width, |t, s, e| rich_measure(mut v, g, font, t, s, e))
+}
+
+/// Draws laid out text; screen readers get the text as it was written.
+fn draw_rich(mut v: ui.View<Msg>, g: Glyphs, key: str, text: str, r: zazap_ui.RichText, look: RichLook, width: f32) {
+    v.col(key, ui.Box { w: fx(width), h: .Hug, gap: 0.0 }) { mut v =>
+        for i in 0..r.lines.len() {
+            let line = r.lines[i]
+            let left = if r.rtl { std.num.max<f32>(0.0, width - line.w) } else { 0.0 }
+            v.stack("line-${i}", ui.Box { w: fx(width), h: fx(look.pitch) }) { mut v =>
+                for k in 0..line.pieces.len() { rich_piece(mut v, g, "p-${k}", line.pieces[k], look, left) }
+            }
+            v.decorative()
+        }
+    }
+    v.describe_label(text)
+}
+
+priv fn rich_piece(mut v: ui.View<Msg>, g: Glyphs, key: str, p: zazap_ui.Piece, look: RichLook, left: f32) {
+    v.col(key, ui.Box { w: .Hug, h: fx(look.pitch), justify: .Center, pad: insets(left + p.x, 0.0, 0.0, 0.0) }) { mut v =>
+        if p.emoji {
+            let side = emoji_box(look.font.size_pt)
+            if emoji_pic(g, p.text, look.font.size_pt) is .Some(image) { v.image("emoji", ui.Size { w: side, h: side }, image); return }
+        }
+        v.text("text", p.text, v.style(ui.Style { font: script_font(g, p.script, look.font), color: .Some(col(look.ink)) }))
+    }
+}
+
+fn user_look(t: zazap_ui.ThemeId, role: zazap_ui.ColorRole, size: f32, weight: u8) -> RichLook {
+    RichLook { ink: hue(t, role), font: face(size, weight), pitch: std.f32.ceil(size * 1.4) }
+}
+
+/// Wrapped user text inside `width` points.
+fn user_paragraph(mut v: ui.View<Msg>, g: Glyphs, key: str, text: str, look: RichLook, width: f32, centred: bool) {
+    let align: Option<ui.TextAlign> = if centred { .Some(ui.TextAlign.Center) } else { .None }
+    if zazap_ui.is_plain(text) { v.text(key, text, v.style(ui.Style { font: look.font, color: .Some(col(look.ink)), text_align: align })); return }
+    let r = rich_lines(mut v, g, look.font, text, width)
+    draw_rich(mut v, g, key, text, r, look, if centred { r.w } else { width })
+}
+
+/// One line of user text, shortened to `width` points. Plain text stays one ordinary label.
+fn user_label(mut v: ui.View<Msg>, g: Glyphs, key: str, text: str, look: RichLook, width: f32) {
+    if zazap_ui.is_plain(text) {
+        v.text(key, fit_text(mut v, text, look.font, width), v.style(ui.Style { font: look.font, color: .Some(col(look.ink)) }))
+        return
+    }
+    let font = look.font
+    let r = zazap_ui.rich_single(text, width, |t, s, e| rich_measure(mut v, g, font, t, s, e))
+    draw_rich(mut v, g, key, text, r, look, std.num.max<f32>(r.w, 1.0))
+}

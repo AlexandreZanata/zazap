@@ -1,0 +1,203 @@
+/// Areas outside the conversation list, with the demonstration data they show.
+/// They are orthogonal to `ScreenState`: the shell contract still decides which pane is visible.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum Section {
+    Chats,
+    Status,
+    Channels,
+    Communities,
+    Archived,
+    Starred,
+    Calls,
+    Business,
+}
+
+pub fn all_sections() -> Vec<Section> {
+    [
+        Section.Chats, Section.Status, Section.Channels, Section.Communities,
+        Section.Archived, Section.Starred, Section.Calls, Section.Business,
+    ]
+}
+
+pub fn section_key(s: Section) -> str {
+    match s {
+        Section.Chats => "chats",
+        Section.Status => "status",
+        Section.Channels => "channels",
+        Section.Communities => "communities",
+        Section.Archived => "archived",
+        Section.Starred => "starred",
+        Section.Calls => "calls",
+        Section.Business => "business",
+    }
+}
+
+pub fn section_from_key(key: str) -> Option<Section> {
+    for s in all_sections() { if section_key(s) == key { return .Some(s) } }
+    .None
+}
+
+/// The one floating layer that may be open; `.None` closes it.
+@derive(Copy, Eq, Show)
+pub enum Overlay {
+    None,
+    MainMenu,
+    ChatMenu,
+    CallMenu,
+    Attach,
+    Emoji,
+    /// Actions of one message of the open chat.
+    MessageMenu(u64),
+    ConfirmUnlink,
+}
+
+/// One row of any section list.
+@derive(Eq, Show)
+pub struct ListItem {
+    pub id: u64,
+    pub title: str,
+    pub subtitle: str,
+    pub time: str,
+    /// Name of the profile picture; empty when the row is not a contact.
+    pub photo: str,
+    pub avatar: AvatarSpec,
+    /// New content the person has not opened.
+    pub fresh: bool,
+    pub alert: bool,
+}
+
+@derive(Eq, Show)
+pub struct StatusItem {
+    pub id: u64,
+    pub name: str,
+    pub time: str,
+    pub pages: Vec<str>,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Eq, Show)
+pub struct Post { pub time: str, pub text: str }
+
+@derive(Eq, Show)
+pub struct ChannelItem {
+    pub id: u64,
+    pub name: str,
+    pub about: str,
+    pub followers: u64,
+    pub posts: Vec<Post>,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Eq, Show)
+pub struct CommunityItem {
+    pub id: u64,
+    pub name: str,
+    pub about: str,
+    pub notice: Post,
+    /// Chats of the demonstration that belong to the community.
+    pub groups: Vec<u64>,
+    pub avatar: AvatarSpec,
+}
+
+@derive(Eq, Show)
+pub struct CallItem {
+    pub id: u64,
+    pub contact: u64,
+    pub kind: wacall.CallKind,
+    pub outgoing: bool,
+    /// How the call ended: `Ended`, `Missed` or `Rejected`.
+    pub result: wacall.CallPhase,
+    pub time: str,
+    pub seconds: u64,
+}
+
+@derive(Eq, Show)
+pub struct ProductItem {
+    pub id: u64,
+    pub name: str,
+    pub about: str,
+    pub price_minor: u64,
+    pub phase: wabiz.ProductPhase,
+}
+
+/// Linked devices of the demonstration: name and last activity.
+pub fn demo_devices() -> Vec<(str, str)> {
+    [("Zazap no Linux", "Este dispositivo"), ("Chrome no Windows", "Ativo ontem, 18:02")]
+}
+
+/// `R$ 249,00`: Brazilian presentation of the minor units validated by `wabiz`.
+pub fn price_label(minor: u64) -> str {
+    let cents = minor % 100u64
+    let pad = if cents < 10u64 { "0" } else { "" }
+    let whole = "${minor / 100u64}"
+    let out = ""
+    for i in 0..whole.len() {
+        if i > 0u64 && (whole.len() - i) % 3u64 == 0u64 { std.text.push(mut out, ".") }
+        std.text.push(mut out, whole[i..i + 1u64])
+    }
+    "R$ ${out},${pad}${cents}"
+}
+
+pub fn product_status(p: ProductItem) -> str {
+    match p.phase {
+        wabiz.ProductPhase.Published => "Disponível",
+        wabiz.ProductPhase.OutOfStock => "Sem estoque",
+        wabiz.ProductPhase.Draft => "Rascunho",
+        wabiz.ProductPhase.Hidden => "Oculto",
+        wabiz.ProductPhase.Archived => "Arquivado",
+    }
+}
+
+pub fn order_status(p: wabiz.OrderPhase) -> str {
+    match p {
+        wabiz.OrderPhase.Empty => "Nenhum item",
+        wabiz.OrderPhase.Cart => "Em montagem",
+        wabiz.OrderPhase.Placed => "Pedido enviado",
+        wabiz.OrderPhase.Confirmed => "Pedido confirmado",
+        wabiz.OrderPhase.Completed => "Pedido concluído",
+        wabiz.OrderPhase.Cancelled => "Pedido cancelado",
+    }
+}
+
+pub fn call_result_label(locale: str, c: CallItem) -> str {
+    let what = tr(locale, if wacall.call_kind_has_video(c.kind) { "Vídeo" } else { "Voz" })
+    match c.result {
+        wacall.CallPhase.Missed => "${what} • ${tr(locale, "Perdida")}",
+        wacall.CallPhase.Rejected => "${what} • ${tr(locale, "Recusada")}",
+        _ => "${what} • ${duration_label(c.seconds)}",
+    }
+}
+
+pub fn call_phase_text(p: wacall.CallPhase) -> str {
+    match p {
+        wacall.CallPhase.Idle => "",
+        wacall.CallPhase.Dialing => "Chamando…",
+        wacall.CallPhase.Ringing => "Chamada recebida",
+        wacall.CallPhase.Connecting => "Conectando…",
+        wacall.CallPhase.Active => "Em chamada",
+        wacall.CallPhase.Ended => "Chamada encerrada",
+        wacall.CallPhase.Missed => "Sem resposta",
+        wacall.CallPhase.Rejected => "Chamada recusada",
+    }
+}
+
+pub fn emoji_choices() -> Vec<str> {
+    [
+        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "😉", "😊", "😍", "😘", "😎",
+        "😏", "😐", "😒", "😔", "😢", "😭", "😠", "😱", "😴", "😮", "❤️", "☕",
+    ]
+}
+
+/// Words people wrote that the open item of a section shows, for fonts and pictures to be ready.
+pub fn panel_texts(s: AppState) -> Vec<str> {
+    let out: Vec<str> = []
+    match s.section {
+        Section.Status => for x in demo_statuses() { if x.id == s.picked { for p in x.pages { out.push(p.clone()) } } },
+        Section.Channels => for x in demo_channels() { if x.id == s.picked { out.push(x.about.clone()); for p in x.posts { out.push(p.text.clone()) } } },
+        Section.Communities => for x in demo_communities() { if x.id == s.picked { out.push(x.about.clone()); out.push(x.notice.text.clone()) } },
+        _ => {}
+    }
+    out
+}

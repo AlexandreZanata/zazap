@@ -4,6 +4,11 @@ Package {
     entry: "zazap.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
+        // Already used through waclient; named here because `--live` is where the network powers are handed over.
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "watransport", source: .Path { path: "../../pkg/watransport" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "waqr", source: .Path { path: "../../pkg/waqr" } }
         Dep { name: "waclient", source: .Path { path: "../../pkg/waclient" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "wamedia", source: .Path { path: "../../pkg/wamedia" } }
         Dep { name: "waproto", source: .Path { path: "../../pkg/waproto" } }

@@ -1,0 +1,554 @@
+/// The window as Linux screen readers see it (AT-SPI over D-Bus). `atspi_answer` replies to one
+/// question about a tree and `atspi_changes` turns two trees into the events readers wait for.
+/// Both are pure; the adapter supplies the trees and `desk.blood` the connection.
+namespace platform
+
+@derive(Copy, Eq, Show)
+pub enum A11yRole { Group, Table, ScrollArea, List, ListItem, Heading, Label, Button, Entry, Switch, Dialog, Embedded, Radio, Image }
+
+pub const A11Y_CHECKED: u8 = 1u8
+pub const A11Y_EXPANDED: u8 = 2u8
+pub const A11Y_SELECTED: u8 = 4u8
+pub const A11Y_DISABLED: u8 = 8u8
+pub const A11Y_SELECTABLE: u8 = 16u8
+pub const A11Y_READ_ONLY: u8 = 32u8
+
+/// One control, in window points from the window's top left corner.
+@derive(Eq, Show)
+pub struct A11yNode {
+    pub id: u64,
+    /// 0 when the window itself is the parent.
+    pub parent: u64,
+    pub role: A11yRole,
+    pub name: str,
+    /// The text of an entry; for other roles a detail such as a transfer's progress.
+    pub value: str,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub flags: u8,
+    /// Place in a list, from 1; 0 outside lists.
+    pub pos: u32,
+    pub of: u32,
+}
+
+@derive(Eq, Show)
+pub struct A11yTree {
+    pub app: str,
+    pub title: str,
+    pub locale: str,
+    pub w: i32,
+    pub h: i32,
+    pub active: bool,
+    pub focus: u64,
+    /// Parents come before their children.
+    pub nodes: Vec<A11yNode>,
+}
+
+/// The tree without what only slows a listener down: groups with no name that exist for layout,
+/// and the words inside a control that already says them itself.
+pub fn tidy_tree(move t: A11yTree) -> A11yTree {
+    // Where the children of each node go, and whether their labels repeat it.
+    let kept: Map<u64, (u64, bool)> = Map.new<u64, (u64, bool)>()
+    let out: Vec<A11yNode> = []
+    for n in t.nodes {
+        let (parent, said) = kept.lookup(n.parent) ?? (0u64, false)
+        let layout = n.role is A11yRole.Group && n.name.is_empty() && n.id != t.focus
+        if layout || (said && n.role is A11yRole.Label) {
+            kept.insert(n.id, (parent, said))
+            continue
+        }
+        let speaks = !n.name.is_empty() && (n.role is A11yRole.Button || n.role is A11yRole.ListItem || n.role is A11yRole.Radio || n.role is A11yRole.Switch)
+        kept.insert(n.id, (n.id, speaks))
+        let m = n.clone()
+        m.parent = parent
+        out.push(move m)
+    }
+    t.nodes = move out
+    t
+}
+
+pub fn empty_tree() -> A11yTree {
+    A11yTree { app: "", title: "", locale: "", w: 0i32, h: 0i32, active: false, focus: 0u64, nodes: [] }
+}
+
+@derive(Copy, Eq, Show)
+pub enum A11yAction {
+    Press(u64),
+    Focus(u64),
+}
+
+pub struct A11yReply { pub say: Message, pub act: Option<A11yAction> }
+
+priv const ROOT: str = "/org/a11y/atspi/accessible/root"
+priv const FRAME: str = "/org/a11y/atspi/accessible/window"
+priv const NODE: str = "/org/a11y/atspi/accessible/n"
+priv const NOTHING: str = "/org/a11y/atspi/null"
+priv const ACCESSIBLE: str = "org.a11y.atspi.Accessible"
+priv const APPLICATION: str = "org.a11y.atspi.Application"
+priv const COMPONENT: str = "org.a11y.atspi.Component"
+priv const ACTION: str = "org.a11y.atspi.Action"
+priv const TEXT: str = "org.a11y.atspi.Text"
+priv const OBJECT_EVENT: str = "org.a11y.atspi.Event.Object"
+priv const WINDOW_EVENT: str = "org.a11y.atspi.Event.Window"
+
+@derive(Copy, Eq)
+enum Obj { App, Frame, Item(u64) }
+
+fn node_path(id: u64) -> str { "${NODE}${id}" }
+
+fn index_of(t: A11yTree, id: u64) -> Option<u64> {
+    for i in 0..t.nodes.len() { if t.nodes[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn obj_at(t: A11yTree, path: str) -> Option<Obj> {
+    if path == ROOT { return .Some(Obj.App) }
+    if path == FRAME { return .Some(Obj.Frame) }
+    let id = std.num.parse_u64(path.strip_prefix(NODE) ?? "") ?? return .None
+    match index_of(t, id) { .Some(i) => .Some(Obj.Item(i)), .None => .None }
+}
+
+fn obj_path(t: A11yTree, o: Obj) -> str {
+    match o { Obj.App => ROOT.clone(), Obj.Frame => FRAME.clone(), Obj.Item(i) => node_path(t.nodes[i].id) }
+}
+
+fn children(t: A11yTree, o: Obj) -> Vec<Obj> {
+    let parent = match o { Obj.App => return [Obj.Frame], Obj.Frame => 0u64, Obj.Item(i) => t.nodes[i].id }
+    let out: Vec<Obj> = []
+    for i in 0..t.nodes.len() { if t.nodes[i].parent == parent { out.push(Obj.Item(i)) } }
+    out
+}
+
+fn parent_of(t: A11yTree, o: Obj) -> Option<Obj> {
+    match o {
+        Obj.App => .None,
+        Obj.Frame => .Some(Obj.App),
+        Obj.Item(i) => match index_of(t, t.nodes[i].parent) { .Some(p) => .Some(Obj.Item(p)), .None => .Some(Obj.Frame) },
+    }
+}
+
+fn index_in_parent(t: A11yTree, o: Obj) -> i32 {
+    let .Some(p) = parent_of(t, o) else { return -1i32 }
+    let kids = children(t, p)
+    for i in 0..kids.len() { if kids[i] == o { return i.to_i32() } }
+    -1i32
+}
+
+// ---- Descriptions of one object ----
+
+fn role_number(r: A11yRole) -> u32 {
+    match r {
+        A11yRole.Group => 39u32, A11yRole.Table => 55u32, A11yRole.ScrollArea => 49u32, A11yRole.List => 31u32,
+        A11yRole.ListItem => 32u32, A11yRole.Heading => 83u32, A11yRole.Label => 29u32, A11yRole.Button => 43u32,
+        A11yRole.Entry => 79u32, A11yRole.Switch => 7u32, A11yRole.Dialog => 16u32, A11yRole.Embedded => 78u32,
+        A11yRole.Radio => 44u32, A11yRole.Image => 27u32,
+    }
+}
+
+fn role_name(r: A11yRole) -> str {
+    match r {
+        A11yRole.Group => "panel", A11yRole.Table => "table", A11yRole.ScrollArea => "scroll pane", A11yRole.List => "list",
+        A11yRole.ListItem => "list item", A11yRole.Heading => "heading", A11yRole.Label => "label", A11yRole.Button => "button",
+        A11yRole.Entry => "entry", A11yRole.Switch => "check box", A11yRole.Dialog => "dialog", A11yRole.Embedded => "embedded",
+        A11yRole.Radio => "radio button", A11yRole.Image => "image",
+    }
+}
+
+fn is_control(r: A11yRole) -> bool { r is A11yRole.Button | A11yRole.Entry | A11yRole.Switch | A11yRole.Radio }
+fn has_press(n: A11yNode) -> bool { is_control(n.role) && !(n.role is A11yRole.Entry) || n.role is A11yRole.ListItem }
+fn has_flag(n: A11yNode, flag: u8) -> bool { (n.flags & flag) != 0u8 }
+
+fn state_bits(t: A11yTree, o: Obj) -> u64 {
+    let bit = 1u64
+    // enabled, sensitive, showing, visible
+    let usable = (bit << 8u64) | (bit << 24u64)
+    let shown = (bit << 25u64) | (bit << 30u64)
+    match o {
+        Obj.App => usable | shown,
+        Obj.Frame => usable | shown | (bit << 21u64) | (if t.active { bit << 1u64 } else { 0u64 }),
+        Obj.Item(i) => {
+            let n = t.nodes[i]
+            let out = if n.w > 0i32 && n.h > 0i32 { shown } else { bit << 30u64 }
+            if !has_flag(n, A11Y_DISABLED) { out = out | usable }
+            if is_control(n.role) || n.id == t.focus { out = out | (bit << 11u64) }
+            if n.id == t.focus && t.active { out = out | (bit << 12u64) }
+            if n.role is A11yRole.Switch | A11yRole.Radio { out = out | (bit << 41u64) }
+            if has_flag(n, A11Y_CHECKED) { out = out | (bit << 4u64) }
+            if has_flag(n, A11Y_EXPANDED) { out = out | (bit << 9u64) | (bit << 10u64) }
+            if has_flag(n, A11Y_SELECTABLE) { out = out | (bit << 22u64) }
+            if has_flag(n, A11Y_SELECTED) { out = out | (bit << 23u64) }
+            if n.role is A11yRole.Dialog { out = out | (bit << 16u64) }
+            if n.role is A11yRole.Entry {
+                out = out | (if has_flag(n, A11Y_READ_ONLY) { bit << 43u64 } else { bit << 7u64 }) | (bit << 26u64)
+            }
+            out
+        }
+    }
+}
+
+fn state_words(bits: u64) -> Arg { Arg.List("u", [Arg.U32((bits & 4294967295u64).to_u32()), Arg.U32((bits >> 32u64).to_u32())]) }
+
+fn link(me: str, path: str) -> Arg { Arg.Tuple([text(me), Arg.Path(path.clone())]) }
+fn obj_link(t: A11yTree, me: str, o: Obj) -> Arg { link(me, obj_path(t, o)) }
+fn no_link() -> Arg { link("", NOTHING) }
+
+fn obj_name(t: A11yTree, o: Obj) -> str {
+    match o { Obj.App => t.app.clone(), Obj.Frame => t.title.clone(), Obj.Item(i) => t.nodes[i].name.clone() }
+}
+
+fn obj_description(t: A11yTree, o: Obj) -> str {
+    match o { Obj.Item(i) => if t.nodes[i].role is A11yRole.Entry { "" } else { t.nodes[i].value.clone() }, _ => "" }
+}
+
+fn interfaces(t: A11yTree, o: Obj) -> Vec<str> {
+    let out: Vec<str> = [ACCESSIBLE.clone()]
+    match o {
+        Obj.App => out.push(APPLICATION.clone()),
+        Obj.Frame => out.push(COMPONENT.clone()),
+        Obj.Item(i) => {
+            out.push(COMPONENT.clone())
+            if has_press(t.nodes[i]) { out.push(ACTION.clone()) }
+            if t.nodes[i].role is A11yRole.Entry { out.push(TEXT.clone()) }
+        }
+    }
+    out
+}
+
+fn attributes(t: A11yTree, o: Obj) -> Arg {
+    let xs: Vec<Arg> = [Arg.Pair([text("toolkit"), text(t.app)])]
+    if o is Obj.Item(i) {
+        let n = t.nodes[i]
+        if n.pos > 0u32 {
+            xs.push(Arg.Pair([text("posinset"), text("${n.pos}")]))
+            xs.push(Arg.Pair([text("setsize"), text("${n.of}")]))
+        }
+    }
+    Arg.List("{ss}", move xs)
+}
+
+// ---- Text of an entry, counted in characters ----
+
+fn scalars(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in s.chars() {
+        let one = ""
+        one.push_char(c)
+        out.push(move one)
+    }
+    out
+}
+
+fn join(xs: Vec<str>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in std.num.min<u64>(from, xs.len())..std.num.min<u64>(to, xs.len()) { out.push(xs[i]) }
+    out
+}
+
+/// The piece around `at`: one character, one word with the spaces after it, or one line.
+fn piece(xs: Vec<str>, at: u64, kind: u32) -> (str, u64, u64) {
+    let n = xs.len()
+    if n == 0u64 { return ("", 0u64, 0u64) }
+    if kind == 0u32 { return if at < n { (xs[at].clone(), at, at + 1u64) } else { ("", n, n) } }
+    let i = std.num.min<u64>(at, n)
+    let from = i
+    let to = i
+    if kind == 1u32 {
+        while from > 0u64 && !(xs[from - 1u64] == " " && (from >= n || xs[from] != " ")) { from -= 1u64 }
+        while to < n && xs[to] != " " { to += 1u64 }
+        while to < n && xs[to] == " " { to += 1u64 }
+    } else {
+        while from > 0u64 && xs[from - 1u64] != "\n" { from -= 1u64 }
+        while to < n && xs[to] != "\n" { to += 1u64 }
+        if to < n { to += 1u64 }
+    }
+    (join(xs, from, to), from, to)
+}
+
+// ---- Answers ----
+
+fn number(i: i64) -> Arg { Arg.I32(i.to_i32()) }
+fn position(body: Vec<Arg>, i: u64) -> u64 { arg_number(body, i) ?? 0u64 }
+
+fn property(t: A11yTree, me: str, o: Obj, interface: str, name: str) -> Option<Arg> {
+    if interface == ACCESSIBLE {
+        return match name {
+            "Name" => .Some(text(obj_name(t, o))),
+            "Description" => .Some(text(obj_description(t, o))),
+            "Parent" => .Some(match parent_of(t, o) { .Some(p) => obj_link(t, me, p), .None => no_link() }),
+            "ChildCount" => .Some(Arg.I32(children(t, o).len().to_i32())),
+            "Locale" => .Some(text(t.locale)),
+            "AccessibleId" => .Some(text(match o { Obj.Item(i) => "${t.nodes[i].id}", _ => "" })),
+            "HelpText" => .Some(text("")),
+            _ => .None,
+        }
+    }
+    if interface == APPLICATION && o is Obj.App {
+        return match name {
+            "ToolkitName" => .Some(text(t.app)),
+            "Version" | "ToolkitVersion" => .Some(text("0.1")),
+            "AtspiVersion" => .Some(text("2.1")),
+            "Id" => .Some(Arg.I32(0i32)),
+            _ => .None,
+        }
+    }
+    let Obj.Item(i) = o else { return .None }
+    let n = t.nodes[i]
+    if interface == ACTION && name == "NActions" { return .Some(Arg.I32(if has_press(n) { 1i32 } else { 0i32 })) }
+    if interface == TEXT && n.role is A11yRole.Entry {
+        if name == "CharacterCount" || name == "CaretOffset" { return .Some(Arg.I32(scalars(n.value).len().to_i32())) }
+    }
+    .None
+}
+
+priv fn known_properties(interface: str) -> Vec<str> {
+    match interface {
+        "org.a11y.atspi.Accessible" => ["Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText"],
+        "org.a11y.atspi.Application" => ["ToolkitName", "Version", "ToolkitVersion", "AtspiVersion", "Id"],
+        "org.a11y.atspi.Action" => ["NActions"],
+        "org.a11y.atspi.Text" => ["CharacterCount", "CaretOffset"],
+        _ => [],
+    }
+}
+
+fn accessible_call(t: A11yTree, me: str, o: Obj, m: Message) -> Option<Vec<Arg>> {
+    match m.member {
+        "GetChildAtIndex" => {
+            let kids = children(t, o)
+            let i = arg_number(m.body, 0u64) ?? kids.len()
+            .Some([if i < kids.len() { obj_link(t, me, kids[i]) } else { no_link() }])
+        }
+        "GetChildren" => {
+            let xs: Vec<Arg> = []
+            for k in children(t, o) { xs.push(obj_link(t, me, k)) }
+            .Some([Arg.List("(so)", move xs)])
+        }
+        "GetIndexInParent" => .Some([Arg.I32(index_in_parent(t, o))]),
+        "GetRelationSet" => .Some([Arg.List("(ua(so))", [])]),
+        "GetRole" => .Some([Arg.U32(match o { Obj.App => 75u32, Obj.Frame => 23u32, Obj.Item(i) => role_number(t.nodes[i].role) })]),
+        "GetRoleName" | "GetLocalizedRoleName" => .Some([text(match o { Obj.App => "application", Obj.Frame => "frame", Obj.Item(i) => role_name(t.nodes[i].role) })]),
+        "GetState" => .Some([state_words(state_bits(t, o))]),
+        "GetAttributes" => .Some([attributes(t, o)]),
+        "GetApplication" => .Some([link(me, ROOT)]),
+        "GetInterfaces" => {
+            let xs: Vec<Arg> = []
+            for name in interfaces(t, o) { xs.push(text(name)) }
+            .Some([Arg.List("s", move xs)])
+        }
+        _ => .None,
+    }
+}
+
+fn bounds(t: A11yTree, o: Obj) -> (i32, i32, i32, i32) {
+    match o { Obj.Item(i) => (t.nodes[i].x, t.nodes[i].y, t.nodes[i].w, t.nodes[i].h), _ => (0i32, 0i32, t.w, t.h) }
+}
+
+fn inside(b: (i32, i32, i32, i32), x: i64, y: i64) -> bool {
+    x >= b.0.to_i64() && y >= b.1.to_i64() && x < b.0.to_i64() + b.2.to_i64() && y < b.1.to_i64() + b.3.to_i64()
+}
+
+fn signed_arg(body: Vec<Arg>, i: u64) -> i64 {
+    if i < body.len() { if body[i] is Arg.I32(v) { return v.to_i64() } }
+    0i64
+}
+
+/// The desktop does not tell a Wayland client where its window is, so screen coordinates are
+/// answered in window coordinates, as other toolkits do.
+fn component_call(t: A11yTree, me: str, o: Obj, m: Message) -> Option<Vec<Arg>> {
+    let b = bounds(t, o)
+    match m.member {
+        "GetExtents" => .Some([Arg.Tuple([Arg.I32(b.0), Arg.I32(b.1), Arg.I32(b.2), Arg.I32(b.3)])]),
+        "GetPosition" => .Some([Arg.I32(b.0), Arg.I32(b.1)]),
+        "GetSize" => .Some([Arg.I32(b.2), Arg.I32(b.3)]),
+        "Contains" => .Some([Arg.Bool(inside(b, signed_arg(m.body, 0u64), signed_arg(m.body, 1u64)))]),
+        "GetAccessibleAtPoint" => {
+            // Later nodes are drawn on top.
+            let hit: Option<Obj> = .None
+            for i in 0..t.nodes.len() {
+                if inside(bounds(t, Obj.Item(i)), signed_arg(m.body, 0u64), signed_arg(m.body, 1u64)) { hit = .Some(Obj.Item(i)) }
+            }
+            .Some([match hit { .Some(x) => obj_link(t, me, x), .None => no_link() }])
+        }
+        "GetLayer" => .Some([Arg.U32(if o is Obj.Frame { 7u32 } else { 3u32 })]),
+        "GetMDIZOrder" => .Some([Arg.I16(0i16)]),
+        "GetAlpha" => .Some([Arg.F64(1.0)]),
+        "GrabFocus" => .Some([Arg.Bool(o is Obj.Item(_))]),
+        "ScrollTo" | "ScrollToPoint" => .Some([Arg.Bool(false)]),
+        _ => .None,
+    }
+}
+
+fn action_call(n: A11yNode, m: Message) -> Option<Vec<Arg>> {
+    let known = has_press(n) && (m.member == "GetActions" || arg_number(m.body, 0u64) is .Some(0u64))
+    let name = if known { "press" } else { "" }
+    match m.member {
+        "GetActions" => .Some([Arg.List("(sss)", if known { [Arg.Tuple([text("press"), text(""), text("")])] } else { [] })]),
+        "GetName" | "GetLocalizedName" => .Some([text(name)]),
+        "GetDescription" | "GetKeyBinding" => .Some([text("")]),
+        "DoAction" => .Some([Arg.Bool(known && !has_flag(n, A11Y_DISABLED))]),
+        _ => .None,
+    }
+}
+
+fn text_call(n: A11yNode, m: Message) -> Option<Vec<Arg>> {
+    let xs = scalars(n.value)
+    match m.member {
+        "GetText" => {
+            let end = signed_arg(m.body, 1u64)
+            .Some([text(join(xs, position(m.body, 0u64), if end < 0i64 { xs.len() } else { end.to_u64() }))])
+        }
+        "GetCharacterAtOffset" => {
+            let i = position(m.body, 0u64)
+            let code = 0i32
+            if i < xs.len() { for c in xs[i].chars() { code = c.to_i32() } }
+            .Some([Arg.I32(code)])
+        }
+        "GetStringAtOffset" | "GetTextAtOffset" => {
+            // The older call numbers its pieces differently: words are 1 and 2, lines 5 and 6.
+            let kind = position(m.body, 1u64).to_u32()
+            if m.member == "GetTextAtOffset" { kind = match kind { 0u32 => 0u32, 1u32 | 2u32 => 1u32, _ => 3u32 } }
+            let p = piece(xs, position(m.body, 0u64), kind)
+            .Some([text(p.0), Arg.I32(p.1.to_i32()), Arg.I32(p.2.to_i32())])
+        }
+        "GetNSelections" => .Some([Arg.I32(0i32)]),
+        "GetSelection" => .Some([Arg.I32(0i32), Arg.I32(0i32)]),
+        "AddSelection" | "RemoveSelection" | "SetSelection" | "SetCaretOffset" => .Some([Arg.Bool(false)]),
+        "GetAttributes" | "GetAttributeRun" => .Some([Arg.List("{ss}", []), Arg.I32(0i32), Arg.I32(xs.len().to_i32())]),
+        "GetDefaultAttributes" | "GetDefaultAttributeSet" => .Some([Arg.List("{ss}", [])]),
+        "GetCharacterExtents" | "GetRangeExtents" => .Some([Arg.I32(n.x), Arg.I32(n.y), Arg.I32(n.w), Arg.I32(n.h)]),
+        "GetOffsetAtPoint" => .Some([Arg.I32(-1i32)]),
+        _ => .None,
+    }
+}
+
+fn properties_call(t: A11yTree, me: str, o: Obj, m: Message) -> Option<Vec<Arg>> {
+    let interface = arg_text(m.body, 0u64)
+    match m.member {
+        "Get" => match property(t, me, o, interface, arg_text(m.body, 1u64)) { .Some(v) => .Some([any(move v)]), .None => .None },
+        "GetAll" => {
+            let xs: Vec<Arg> = []
+            for name in known_properties(interface) {
+                if property(t, me, o, interface, name) is .Some(v) { xs.push(pair(name, v.clone())) }
+            }
+            .Some([Arg.List("{sv}", move xs)])
+        }
+        // The registry numbers each application; nothing here depends on the number.
+        "Set" => .Some([]),
+        _ => .None,
+    }
+}
+
+/// Reply to a call about `t`, sent to this connection, whose name is `me`.
+pub fn atspi_answer(t: A11yTree, me: str, m: Message) -> A11yReply {
+    // Nothing is cached: a reader asks about each object, which takes microseconds here.
+    if m.interface == "org.a11y.atspi.Cache" && m.member == "GetItems" { return A11yReply { say: answer(m, [Arg.List("((so)(so)(so)iiassusau)", [])]), act: .None } }
+    if m.interface == "org.freedesktop.DBus.Peer" { return A11yReply { say: answer(m, []), act: .None } }
+    let .Some(o) = obj_at(t, m.path) else {
+        return A11yReply { say: refuse(m, "org.freedesktop.DBus.Error.UnknownObject", "no such object"), act: .None }
+    }
+    let body: Option<Vec<Arg>> = match m.interface {
+        "org.freedesktop.DBus.Properties" => properties_call(t, me, o, m),
+        "org.a11y.atspi.Accessible" => accessible_call(t, me, o, m),
+        "org.a11y.atspi.Component" => component_call(t, me, o, m),
+        "org.a11y.atspi.Application" => if m.member == "GetLocale" { Option<Vec<Arg>>.Some([text(t.locale)]) } else { .None },
+        "org.a11y.atspi.Action" => match o { Obj.Item(i) => action_call(t.nodes[i], m), _ => .None },
+        "org.a11y.atspi.Text" => match o { Obj.Item(i) => if t.nodes[i].role is A11yRole.Entry { text_call(t.nodes[i], m) } else { .None }, _ => .None },
+        _ => .None,
+    }
+    let .Some(out) = body else {
+        return A11yReply { say: refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "not supported"), act: .None }
+    }
+    let act: Option<A11yAction> = .None
+    if o is Obj.Item(i) {
+        let did = out.len() == 1u64 && arg_bool(out, 0u64) is .Some(true)
+        if did && m.member == "DoAction" { act = .Some(A11yAction.Press(t.nodes[i].id)) }
+        if did && m.member == "GrabFocus" { act = .Some(A11yAction.Focus(t.nodes[i].id)) }
+    }
+    A11yReply { say: answer(m, out.clone()), act }
+}
+
+// ---- Events ----
+
+fn event(path: str, member: str, detail: str, a: i32, b: i32, move value: Arg) -> Message {
+    signal(path, OBJECT_EVENT, member, [text(detail), Arg.I32(a), Arg.I32(b), any(move value), Arg.List("{sv}", [])])
+}
+
+fn state_event(path: str, name: str, on: bool) -> Message {
+    event(path, "StateChanged", name, if on { 1i32 } else { 0i32 }, 0i32, Arg.I32(0i32))
+}
+
+/// Something worth saying that is on no control, such as "Copied".
+pub fn atspi_announce(words: str) -> Message { event(FRAME, "Announcement", "", 1i32, 0i32, text(words)) }
+
+/// Asks the registry to list this application.
+pub fn atspi_embed(me: str) -> Message {
+    call(Target { destination: "org.a11y.atspi.Registry", path: ROOT, interface: "org.a11y.atspi.Socket" }, "Embed", [link(me, ROOT)])
+}
+
+fn text_events(path: str, before: str, after: str, mut out: Vec<Message>) {
+    let a = scalars(before)
+    let b = scalars(after)
+    let short = std.num.min<u64>(a.len(), b.len())
+    let head = 0u64
+    while head < short && a[head] == b[head] { head += 1u64 }
+    let tail = 0u64
+    while tail < short - head && a[a.len() - 1u64 - tail] == b[b.len() - 1u64 - tail] { tail += 1u64 }
+    let gone = a.len() - head - tail
+    let added = b.len() - head - tail
+    if gone > 0u64 { out.push(event(path, "TextChanged", "delete", head.to_i32(), gone.to_i32(), text(join(a, head, head + gone)))) }
+    if added > 0u64 { out.push(event(path, "TextChanged", "insert", head.to_i32(), added.to_i32(), text(join(b, head, head + added)))) }
+    out.push(event(path, "TextCaretMoved", "", (head + added).to_i32(), 0i32, text("")))
+}
+
+fn flag_events(path: str, a: A11yNode, b: A11yNode, mut out: Vec<Message>) {
+    if has_flag(a, A11Y_CHECKED) != has_flag(b, A11Y_CHECKED) { out.push(state_event(path, "checked", has_flag(b, A11Y_CHECKED))) }
+    if has_flag(a, A11Y_SELECTED) != has_flag(b, A11Y_SELECTED) { out.push(state_event(path, "selected", has_flag(b, A11Y_SELECTED))) }
+    if has_flag(a, A11Y_EXPANDED) != has_flag(b, A11Y_EXPANDED) { out.push(state_event(path, "expanded", has_flag(b, A11Y_EXPANDED))) }
+    if has_flag(a, A11Y_DISABLED) != has_flag(b, A11Y_DISABLED) {
+        out.push(state_event(path, "enabled", !has_flag(b, A11Y_DISABLED)))
+        out.push(state_event(path, "sensitive", !has_flag(b, A11Y_DISABLED)))
+    }
+}
+
+fn parent_path(t: A11yTree, n: A11yNode) -> str { if index_of(t, n.parent) is .Some(_) { node_path(n.parent) } else { FRAME.clone() } }
+
+/// What changed from `old` to `new`, in the order readers expect: structure, details, focus.
+pub fn atspi_changes(old: A11yTree, new: A11yTree, me: str) -> Vec<Message> {
+    let out: Vec<Message> = []
+    for i in 0..old.nodes.len() {
+        let n = old.nodes[i]
+        if index_of(new, n.id) is .Some(_) { continue }
+        // A parent that also left takes its children with it.
+        if n.parent != 0u64 && index_of(old, n.parent) is .Some(_) && index_of(new, n.parent) is .None { continue }
+        out.push(event(parent_path(old, n), "ChildrenChanged", "remove", index_in_parent(old, Obj.Item(i)), 0i32, link(me, node_path(n.id))))
+    }
+    for i in 0..new.nodes.len() {
+        let n = new.nodes[i]
+        let .Some(at) = index_of(old, n.id) else {
+            if n.parent != 0u64 && index_of(new, n.parent) is .Some(_) && index_of(old, n.parent) is .None { continue }
+            out.push(event(parent_path(new, n), "ChildrenChanged", "add", index_in_parent(new, Obj.Item(i)), 0i32, link(me, node_path(n.id))))
+            continue
+        }
+        let was = old.nodes[at]
+        let path = node_path(n.id)
+        if was.name != n.name { out.push(event(path, "PropertyChange", "accessible-name", 0i32, 0i32, text(n.name))) }
+        if was.value != n.value {
+            if n.role is A11yRole.Entry { text_events(path, was.value, n.value, mut out) }
+            else { out.push(event(path, "PropertyChange", "accessible-description", 0i32, 0i32, text(n.value))) }
+        }
+        flag_events(path, was, n, mut out)
+    }
+    if old.title != new.title { out.push(event(FRAME, "PropertyChange", "accessible-name", 0i32, 0i32, text(new.title))) }
+    if old.active != new.active {
+        out.push(signal(FRAME, WINDOW_EVENT, if new.active { "Activate" } else { "Deactivate" }, [text(""), Arg.I32(0i32), Arg.I32(0i32), any(text(new.title)), Arg.List("{sv}", [])]))
+        out.push(state_event(FRAME, "active", new.active))
+    }
+    let had = old.active && old.focus != 0u64
+    let has = new.active && new.focus != 0u64
+    if old.focus != new.focus || had != has {
+        if had && index_of(new, old.focus) is .Some(_) { out.push(state_event(node_path(old.focus), "focused", false)) }
+        if has && index_of(new, new.focus) is .Some(_) { out.push(state_event(node_path(new.focus), "focused", true)) }
+    }
+    out
+}

@@ -1,0 +1,440 @@
+/// The whole conversation that links this device to a phone and logs it in again, without touching
+/// any network: bytes come in through `hear`, bytes to send come out of `take_outgoing`.
+namespace waclient
+
+/// Version of WhatsApp Web this client says it is. The server refuses versions that got too old
+/// (code 405), so the command line can name another.
+pub const WEB_VERSION: waproto.WebVersion = waproto.WebVersion { primary: 2u32, secondary: 3000u32, tertiary: 1_060_740_457u32 }
+
+priv const SERVER: str = "s.whatsapp.net"
+/// Number of this kind of client in the code: a desktop app.
+priv const QR_CLIENT: str = "7"
+priv const RESTART_CODE: u32 = 515u32
+/// Prefixes that keep the three signatures of the proof apart.
+priv const PHONE_SIGNS: [u8; 2] = [6u8, 0u8]
+priv const DEVICE_SIGNS: [u8; 2] = [6u8, 1u8]
+priv const HOSTED_SIGNS: [u8; 2] = [6u8, 5u8]
+priv const HOSTED: u32 = 1u32
+
+pub const FIRST_CODE_SECONDS: u64 = 60u64
+pub const NEXT_CODE_SECONDS: u64 = 20u64
+
+@derive(Copy, Eq, Show)
+pub enum LinkFault {
+    /// The server could not prove that it is WhatsApp's.
+    Impostor,
+    /// What arrived could not be read.
+    Garbled,
+    /// The approval did not come from someone who saw the code, or was not signed by the phone.
+    BadProof,
+    /// No phone read any of the codes.
+    NotScanned,
+    /// The server's code: 401 unlinked, 403 blocked, 405 version too old…
+    Refused(u32),
+    Lost,
+    /// Another program logged in with the keys of this device.
+    Replaced,
+    /// The proxy answered, but not with a way through.
+    Proxy(watransport.ProxyFault),
+    /// The approved keys could not be saved, so the approval was not confirmed.
+    NotSaved,
+}
+
+@derive(Eq, Show)
+pub enum LinkNews {
+    /// Show this text as a QR code for so many seconds, then call `next_code`.
+    Code(str, u64),
+    /// The phone approved. Save the record, then call `confirm`.
+    Approved,
+    /// Close this connection, open another and call `begin`.
+    Again,
+    Linked,
+    /// The server stored the one-time keys.
+    KeysTaken,
+    /// The server did not want them: nobody can start a conversation with this device.
+    KeysRefused,
+    Ended(LinkFault),
+}
+
+pub struct LinkSession {
+    pub phase: LinkPhase,
+    priv creds: Credentials,
+    priv account: Option<(u64, u32)>,
+    priv version: waproto.WebVersion,
+    priv root: [u8; 32],
+    priv nonce: [u8; 64],
+    priv greeting: Option<wanoise.Handshake>,
+    priv wire: Option<wanoise.Transport>,
+    priv reader: wanoise.FrameReader,
+    priv out: Vec<Vec<u8>>,
+    priv news: Vec<LinkNews>,
+    priv codes: Vec<str>,
+    priv code: str,
+    priv secret: [u8; 32],
+    priv rotations: u32,
+    priv profile: Option<AccountProfile>,
+    priv identity: Vec<u8>,
+    priv answer: Option<wabinary.Node>,
+    priv asked: u32,
+    priv keys_id: str,
+}
+
+/// What a session needs besides the keys.
+pub struct LinkOptions {
+    /// Phone and device number when this device is already linked.
+    pub account: Option<(u64, u32)>,
+    pub version: waproto.WebVersion,
+    /// Key that must have signed the server's certificates.
+    pub root: [u8; 32],
+    /// Fresh random bytes for the one signature this device makes.
+    pub nonce: [u8; 64],
+}
+
+pub fn LinkSession.new(move creds: Credentials, options: LinkOptions) -> LinkSession {
+    let secret = creds.adv_secret
+    LinkSession {
+        phase: LinkPhase.Idle, creds: move creds, account: options.account, version: options.version, root: options.root, nonce: options.nonce,
+        greeting: .None, wire: .None, reader: wanoise.FrameReader.new(), out: [], news: [], codes: [], code: "", secret, rotations: 0u32,
+        profile: .None, identity: [], answer: .None, asked: 0u32, keys_id: "",
+    }
+}
+
+/// Bytes for the network, oldest first, one message each.
+pub fn LinkSession.take_outgoing(mut s: LinkSession) -> Vec<Vec<u8>> { std.mem.take(mut s.out) }
+
+pub fn LinkSession.take_news(mut s: LinkSession) -> Vec<LinkNews> { std.mem.take(mut s.news) }
+
+/// Moves on when the contract allows it. An event out of place ends the session instead of being
+/// guessed at.
+priv fn go(mut s: LinkSession, ev: LinkEvent) -> bool {
+    match link_step(s.phase, ev) {
+        .Some(next) => { s.phase = next; true }
+        .None => false,
+    }
+}
+
+priv fn stop(mut s: LinkSession, ev: LinkEvent, fault: LinkFault) {
+    if s.phase is LinkPhase.Failed { return }
+    if !go(mut s, ev) { s.phase = LinkPhase.Failed }
+    if s.phase is LinkPhase.Restarting { s.news.push(LinkNews.Again) } else { s.phase = LinkPhase.Failed; s.news.push(LinkNews.Ended(fault)) }
+    s.wire = .None
+    s.greeting = .None
+}
+
+/// Starts a connection that is already open. `ephemeral` must be fresh random bytes each time.
+pub fn LinkSession.begin(mut s: LinkSession, ephemeral: [u8; 32]) {
+    if !go(mut s, LinkEvent.Start) { return }
+    s.reader = wanoise.FrameReader.new()
+    s.out = []
+    s.codes = []
+    s.wire = .None
+    s.keys_id = ""
+    try {
+        let hs = wanoise.Handshake.new(wanoise.Role.Initiator, s.creds.noise_private, ephemeral, wanoise.WA_CONN_HEADER)?
+        let first: Vec<u8> = []
+        first.push_bytes(wanoise.WA_CONN_HEADER)
+        first.push_bytes(wanoise.frame_encode(waproto.encode_client_hello(hs.write_hello()?)?)?)
+        s.greeting = .Some(move hs)
+        s.out.push(move first)
+    } catch { wanoise.NoiseError { .. } => stop(mut s, LinkEvent.Refused, LinkFault.Garbled), waproto.WireError { .. } => stop(mut s, LinkEvent.Refused, LinkFault.Garbled) }
+}
+
+/// The network ended the connection.
+pub fn LinkSession.lost(mut s: LinkSession) {
+    if s.phase is LinkPhase.Idle | LinkPhase.Restarting | LinkPhase.Failed { return }
+    stop(mut s, loss(s), LinkFault.Lost)
+}
+
+/// The account is known only after its keys were saved.
+priv fn loss(s: LinkSession) -> LinkEvent { if s.account is .None { LinkEvent.Lost } else { LinkEvent.Dropped } }
+
+/// Largest first answer accepted. Whoever sends it has proved nothing yet.
+priv const MAX_HELLO: u64 = 16_384u64
+
+/// Bytes from the network, cut anywhere.
+pub fn LinkSession.hear(mut s: LinkSession, data: [u8]) {
+    s.reader.feed(data)
+    while !(s.phase is LinkPhase.Failed | LinkPhase.Restarting | LinkPhase.Idle) {
+        if s.phase is LinkPhase.Greeting && (s.reader.announced() ?? 0u64) > MAX_HELLO { stop(mut s, LinkEvent.Refused, LinkFault.Garbled); return }
+        let frame = s.reader.next() ?? return
+        if s.phase is LinkPhase.Greeting { hear_hello(mut s, frame) } else { hear_node(mut s, frame) }
+    }
+}
+
+priv fn hear_hello(mut s: LinkSession, frame: [u8]) {
+    let hs = std.mem.replace(mut s.greeting, .None) ?? return
+    try {
+        hs.read_server_hello(waproto.decode_server_hello(frame)?, s.root)?
+        let finish = hs.write_finish(waproto.encode_introduction(introduction(s)?)?)?
+        s.out.push(wanoise.frame_encode(waproto.encode_client_finish(finish)?)?)
+        s.wire = .Some(hs.into_transport()?)
+        let _ = go(mut s, if s.account is .None { LinkEvent.ProvedToNew } else { LinkEvent.ProvedToKnown })
+    } catch {
+        wanoise.NoiseError { kind } => stop(mut s, LinkEvent.Refused, if kind is wanoise.NoiseErrorKind.BadCertificate { LinkFault.Impostor } else { LinkFault.Garbled }),
+        waproto.WireError { .. } => stop(mut s, LinkEvent.Refused, LinkFault.Garbled),
+    }
+}
+
+priv fn vec_of(b: [u8]) -> Vec<u8> { let out: Vec<u8> = []; out.push_bytes(b); out }
+
+priv fn introduction(s: LinkSession) -> waproto.Introduction fails { waproto.WireError } {
+    if s.account is .Some(a) {
+        return waproto.Introduction { account: .Some(a), passive: true, version: .Some(s.version), keys: .None, build_hash: [], device_props: [] }
+    }
+    let c = s.creds
+    waproto.Introduction {
+        account: .None, passive: false, version: .Some(s.version),
+        keys: .Some(waproto.DeviceKeys { registration_id: c.registration_id, identity: vec_of(c.identity_public), signed_id: c.signed_pre_key_id, signed_key: vec_of(c.signed_pre_key_public), signature: vec_of(c.signed_pre_key_signature) }),
+        // The protocol asks for this digest of the version; nothing secret depends on it.
+        build_hash: vec_of(std.crypto.md5(s.version.text())),
+        device_props: waproto.encode_device_props("Zazap", waproto.WebVersion { primary: 0u32, secondary: 1u32, tertiary: 0u32 })?,
+    }
+}
+
+// ---- Nodes ----
+
+priv fn part(key: str, value: str) -> wabinary.Attr { wabinary.Attr { key: key.clone(), value: value.clone() } }
+
+priv fn leaf_node(tag: str, move content: wabinary.NodeContent) -> wabinary.Node { wabinary.Node { tag: tag.clone(), attrs: [], content: move content } }
+
+fn child_of(n: wabinary.Node, tag: str) -> Option<wabinary.Node> {
+    if n.content is wabinary.NodeContent.Children(list) { for c in list { if c.tag == tag { return .Some(c.clone()) } } }
+    .None
+}
+
+fn bytes_in(n: wabinary.Node) -> Vec<u8> {
+    match n.content {
+        wabinary.NodeContent.Bytes(b) => b.clone(),
+        wabinary.NodeContent.Text(t) => vec_of(t),
+        _ => [],
+    }
+}
+
+priv fn send_node(mut s: LinkSession, n: wabinary.Node) {
+    let wire = std.mem.replace(mut s.wire, .None) ?? return
+    try {
+        s.out.push(wanoise.frame_seal(mut wire, wabinary.encode_frame(n)?)?)
+        s.wire = .Some(move wire)
+    } catch {
+        wabinary.CodecError { .. } => stop(mut s, LinkEvent.Refused, LinkFault.Garbled),
+        wanoise.NoiseError { .. } => stop(mut s, LinkEvent.Refused, LinkFault.Garbled),
+    }
+}
+
+/// An answer that only says "received".
+priv fn result_for(id: str) -> wabinary.Node {
+    wabinary.Node { tag: "iq", attrs: [part("to", SERVER), part("type", "result"), part("id", id)], content: wabinary.NodeContent.Empty }
+}
+
+priv fn next_id(mut s: LinkSession) -> str { s.asked += 1u32; "zazap-${s.asked}" }
+
+priv fn hear_node(mut s: LinkSession, frame: [u8]) {
+    let wire = std.mem.replace(mut s.wire, .None) ?? return
+    let n = try { wabinary.decode_frame(wire.decrypt(frame)?)? } catch {
+        wanoise.NoiseError { .. } => { stop(mut s, LinkEvent.Refused, LinkFault.Garbled); return }
+        wabinary.CodecError { .. } => { stop(mut s, LinkEvent.Refused, LinkFault.Garbled); return }
+    }
+    s.wire = .Some(move wire)
+    if n.tag == "iq" { hear_iq(mut s, n) }
+    else if n.tag == "success" { if go(mut s, LinkEvent.LetIn) { s.news.push(LinkNews.Linked) } }
+    else if n.tag == "failure" { stop(mut s, LinkEvent.Refused, LinkFault.Refused(code_in(attr_of(n, "reason"), 500u32))) }
+    else if n.tag == "stream:error" { hear_stream_error(mut s, n) }
+    else if n.tag == "notification" { hear_notification(mut s, n) }
+    // Anything else belongs to messages and sync, which this session leaves on the server.
+}
+
+priv fn code_in(text: str, otherwise: u32) -> u32 {
+    try { std.num.parse_u32(text)? } catch { std.Malformed { .. } => otherwise, std.Overflow { .. } => otherwise }
+}
+
+priv fn hear_stream_error(mut s: LinkSession, n: wabinary.Node) {
+    let code = code_in(attr_of(n, "code"), 0u32)
+    if code == RESTART_CODE {
+        if go(mut s, LinkEvent.RestartAsked) { s.news.push(LinkNews.Again); s.wire = .None } else { stop(mut s, LinkEvent.Refused, LinkFault.Refused(code)) }
+    }
+    // The same keys in use somewhere else. They are still good, so nobody is told to erase them.
+    else if (match child_of(n, "conflict") { .Some(c) => attr_of(c, "type"), .None => "" }) == "replaced" { stop(mut s, LinkEvent.Refused, LinkFault.Replaced) }
+    // Unlinked from the phone.
+    else if code == 401u32 || !(child_of(n, "conflict") is .None) { stop(mut s, LinkEvent.Refused, LinkFault.Refused(if code == 0u32 { 401u32 } else { code })) }
+    else { stop(mut s, loss(s), LinkFault.Lost) }
+}
+
+/// The server retires the secret of a code nobody read: the same code is shown with a new one.
+priv fn hear_notification(mut s: LinkSession, n: wabinary.Node) {
+    if attr_of(n, "type") != "companion_reg_refresh" || !(s.phase is LinkPhase.Scanning | LinkPhase.Registering) { return }
+    send_node(mut s, wabinary.Node { tag: "ack", attrs: [part("class", "notification"), part("id", attr_of(n, "id")), part("to", attr_of(n, "from")), part("type", attr_of(n, "type"))], content: wabinary.NodeContent.Empty })
+    s.rotations += 1u32
+    s.secret = std.crypto.hmac_sha256(s.creds.noise_private, "zazap-code-secret-${s.rotations}")
+    if !s.code.is_empty() { s.news.push(LinkNews.Code(code_text(s, s.code), NEXT_CODE_SECONDS)) }
+}
+
+priv fn b64(b: [u8]) -> str { std.enc.base64_str(b, std.enc.Base64.Standard) }
+
+priv fn code_text(s: LinkSession, ref_id: str) -> str {
+    "https://wa.me/settings/linked_devices#${ref_id},${b64(s.creds.noise_public)},${b64(s.creds.identity_public)},${b64(s.secret)},${QR_CLIENT}"
+}
+
+priv fn hear_iq(mut s: LinkSession, n: wabinary.Node) {
+    let (id, kind) = (attr_of(n, "id"), attr_of(n, "type"))
+    if kind == "set" && child_of(n, "pair-device") is .Some(pair) {
+        send_node(mut s, result_for(id))
+        let codes: Vec<str> = []
+        if pair.content is wabinary.NodeContent.Children(list) {
+            for c in list { if c.tag == "ref" { codes.push(std.text.from_utf8_slice(bytes_in(c)) ?? continue) } }
+        }
+        if codes.is_empty() || !go(mut s, LinkEvent.CodesArrived) { stop(mut s, LinkEvent.Refused, LinkFault.Garbled); return }
+        s.codes = move codes
+        show_next(mut s, FIRST_CODE_SECONDS)
+    } else if child_of(n, "pair-success") is .Some(done) {
+        hear_approval(mut s, id, done)
+    } else if kind == "get" && attr_of(n, "xmlns") == "urn:xmpp:ping" {
+        send_node(mut s, result_for(id))
+    } else if !s.keys_id.is_empty() && id == s.keys_id {
+        s.keys_id = ""
+        s.news.push(if kind == "result" { LinkNews.KeysTaken } else { LinkNews.KeysRefused })
+    }
+}
+
+priv fn show_next(mut s: LinkSession, seconds: u64) {
+    s.code = s.codes.remove(0u64) ?? return
+    s.news.push(LinkNews.Code(code_text(s, s.code), seconds))
+}
+
+/// The time of the code on screen ran out.
+pub fn LinkSession.next_code(mut s: LinkSession) {
+    if !(s.phase is LinkPhase.Scanning) { return }
+    if s.codes.is_empty() { stop(mut s, LinkEvent.CodesEnded, LinkFault.NotScanned); return }
+    let _ = go(mut s, LinkEvent.NextCode)
+    show_next(mut s, NEXT_CODE_SECONDS)
+}
+
+// ---- Approval ----
+
+priv fn joined(a: [u8], b: [u8], c: [u8], d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out.push_bytes(c)
+    out.push_bytes(d)
+    out
+}
+
+/// Checks that the approval came from someone who saw the code (the seal) and that the phone's
+/// account signed this very device (the signature), then signs back. Nothing is sent yet: the
+/// keys are saved first, so the phone never shows a device that cannot come back.
+priv fn hear_approval(mut s: LinkSession, id: str, done: wabinary.Node) {
+    if !(s.phase is LinkPhase.Scanning) { stop(mut s, LinkEvent.Refused, LinkFault.Garbled); return }
+    let (profile, signed, key_index) = match approval_of(s, done) { .Some(a) => a, .None => { stop(mut s, LinkEvent.Refused, LinkFault.BadProof); return } }
+    let (identity, short) = try {
+        (waproto.encode_signed_identity(signed)?, waproto.encode_signed_identity(waproto.SignedIdentity { account_key: [], ..signed })?)
+    } catch { waproto.WireError { .. } => { stop(mut s, LinkEvent.Refused, LinkFault.Garbled); return } }
+    let proof = wabinary.Node { tag: "device-identity", attrs: [part("key-index", "${key_index}")], content: wabinary.NodeContent.Bytes(move short) }
+    let sign = leaf_node("pair-device-sign", wabinary.NodeContent.Children([move proof]))
+    let answer = result_for(id)
+    answer.content = wabinary.NodeContent.Children([move sign])
+    s.answer = .Some(move answer)
+    s.identity = move identity
+    s.profile = .Some(move profile)
+    let _ = go(mut s, LinkEvent.Approved)
+    s.news.push(LinkNews.Approved)
+}
+
+priv fn approval_of(s: LinkSession, done: wabinary.Node) -> Option<(AccountProfile, waproto.SignedIdentity, u32)> {
+    let sealed_node = child_of(done, "device-identity") ?? return .None
+    let device = child_of(done, "device") ?? return .None
+    let jid = attr_of(device, "jid")
+    if account_number(jid) is .None { return .None }
+    let none: Vec<u8> = []
+    try {
+        let sealed = waproto.decode_sealed_identity(bytes_in(sealed_node))?
+        let hosted = if sealed.account_type == HOSTED { vec_of(HOSTED_SIGNS) } else { [] }
+        let expected = std.crypto.hmac_sha256(s.secret, joined(hosted, sealed.details, none, none))
+        if !std.crypto.ct_eq(sealed.hmac, expected) { return .None }
+        let signed = waproto.decode_signed_identity(sealed.details)?
+        let who = waproto.decode_device_identity(signed.details)?
+        if signed.account_key.len() != 32u64 || signed.account_signature.len() != 64u64 { return .None }
+        let prefix = if who.device_type == HOSTED { HOSTED_SIGNS } else { PHONE_SIGNS }
+        if !wacrypto.xeddsa_verify(signed.account_key, joined(prefix, signed.details, s.creds.identity_public, none), signed.account_signature) { return .None }
+        signed.device_signature = vec_of(wacrypto.xeddsa_sign(s.creds.identity_private, joined(DEVICE_SIGNS, signed.details, s.creds.identity_public, signed.account_key), s.nonce)?)
+        let platform = match child_of(done, "platform") { .Some(p) => attr_of(p, "name"), .None => "" }
+        let name = match child_of(done, "biz") { .Some(b) => attr_of(b, "name"), .None => "" }
+        .Some((AccountProfile { jid, lid: attr_of(device, "lid"), platform, push_name: name }, signed, who.key_index))
+    } catch { waproto.WireError { .. } => .None, wacrypto.CryptoError { .. } => .None }
+}
+
+/// Phone and device number of `5511999999999:12@s.whatsapp.net`.
+pub fn account_number(jid: str) -> Option<(u64, u32)> {
+    if !jid.ends_with("@${SERVER}") { return .None }
+    let local = jid[0u64..jid.len() - SERVER.len() - 1u64].clone()
+    let parts = local.split(":")
+    if parts.len() > 2u64 { return .None }
+    try {
+        let user = parts[0].parse_u64()?
+        let device = if parts.len() == 2u64 { parts[1].parse_u64()? } else { 0u64 }
+        if user == 0u64 || device > 99u64 { return .None }
+        .Some((user, device.to_u32()))
+    } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// Everything to save once the phone approved. `.None` before that.
+pub fn LinkSession.record(s: LinkSession) -> Option<wastore.AuthRecord> {
+    if !(s.phase is LinkPhase.Confirming) { return .None }
+    if s.profile is .Some(p) {
+        let auth = build_auth_record(s.creds, p)
+        auth.identity_proof = s.identity.clone()
+        return .Some(auth)
+    }
+    .None
+}
+
+/// Called after the record is safely stored: confirms the approval to the server.
+pub fn LinkSession.confirm(mut s: LinkSession) {
+    if !(s.phase is LinkPhase.Confirming) { return }
+    let answer = std.mem.replace(mut s.answer, .None) ?? return
+    if s.profile is .Some(p) { s.account = account_number(p.jid) }
+    send_node(mut s, answer)
+}
+
+/// The record could not be stored: the phone must not believe this device is linked.
+pub fn LinkSession.give_up(mut s: LinkSession) { stop(mut s, LinkEvent.Refused, LinkFault.NotSaved) }
+
+// ---- After logging in ----
+
+priv fn number_bytes(v: u32, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..count { out.push_byte(((v.to_u64() >> ((count - 1u64 - i) * 8u64)) & 255u64).to_u8()) }
+    out
+}
+
+priv fn value_node(tag: str, move bytes: Vec<u8>) -> wabinary.Node { leaf_node(tag, wabinary.NodeContent.Bytes(move bytes)) }
+
+/// Gives the server one-time keys, so other people can start conversations with this device.
+pub fn LinkSession.offer_keys(mut s: LinkSession, keys: [wastore.StoredPreKey]) {
+    if !(s.phase is LinkPhase.Linked) || keys.is_empty() { return }
+    let list: Vec<wabinary.Node> = []
+    for k in keys { list.push(leaf_node("key", wabinary.NodeContent.Children([value_node("id", number_bytes(k.id, 3u64)), value_node("value", k.public_key.clone())]))) }
+    let c = s.creds
+    let signed = leaf_node("skey", wabinary.NodeContent.Children([value_node("id", number_bytes(c.signed_pre_key_id, 3u64)), value_node("value", vec_of(c.signed_pre_key_public)), value_node("signature", vec_of(c.signed_pre_key_signature))]))
+    let parts = [value_node("registration", number_bytes(c.registration_id, 4u64)), value_node("type", [5u8]), value_node("identity", vec_of(c.identity_public)), leaf_node("list", wabinary.NodeContent.Children(move list)), move signed]
+    let id = next_id(mut s)
+    s.keys_id = id.clone()
+    send_node(mut s, wabinary.Node { tag: "iq", attrs: [part("id", id), part("xmlns", "encrypt"), part("type", "set"), part("to", SERVER)], content: wabinary.NodeContent.Children(parts.to_vec()) })
+}
+
+/// True while the server has not said whether it took the keys.
+pub fn LinkSession.keys_pending(s: LinkSession) -> bool { !s.keys_id.is_empty() }
+
+/// Tells the phone's account to forget this device.
+pub fn LinkSession.unlink(mut s: LinkSession, jid: str) {
+    if !(s.phase is LinkPhase.Linked) { return }
+    let gone = wabinary.Node { tag: "remove-companion-device", attrs: [part("jid", jid), part("reason", "user_initiated")], content: wabinary.NodeContent.Empty }
+    let id = next_id(mut s)
+    send_node(mut s, wabinary.Node { tag: "iq", attrs: [part("to", SERVER), part("type", "set"), part("id", id), part("xmlns", "md")], content: wabinary.NodeContent.Children([move gone]) })
+}
+
+/// Keeps an idle connection open.
+pub fn LinkSession.ping(mut s: LinkSession) {
+    if !(s.phase is LinkPhase.Linked | LinkPhase.Scanning | LinkPhase.Registering) { return }
+    let id = next_id(mut s)
+    send_node(mut s, wabinary.Node { tag: "iq", attrs: [part("id", id), part("to", SERVER), part("type", "get"), part("xmlns", "w:p")], content: wabinary.NodeContent.Children([leaf_node("ping", wabinary.NodeContent.Empty)]) })
+}

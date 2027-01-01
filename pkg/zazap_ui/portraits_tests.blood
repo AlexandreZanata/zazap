@@ -1,0 +1,62 @@
+/// Profile pictures: which ones are asked for, and the round cut.
+namespace zazap_ui
+
+test "the pictures asked for are the ones on screen, each once" {
+    let s = new_state(ThemeId.ClassicDark)
+    let rows = rows_in_view(s)
+    assert !rows.is_empty() && rows.len() <= s.contacts.len()
+    let names = photos_in_view(s, rows)
+    assert names[0] == MY_PHOTO && names.contains(photo_name(s.active_chat))
+    for id in rows { assert names.contains(photo_name(id)) }
+    for i in 0..names.len() { for j in i + 1u64..names.len() { assert names[i] != names[j] } }
+    for n in names { assert n.starts_with("avatar-") && !n.contains("/") }
+}
+
+test "hidden names and a locked screen ask for no picture" {
+    let s = new_state(ThemeId.ClassicDark)
+    s.settings.privacy_blur = true
+    assert photos_in_view(s, rows_in_view(s)).is_empty()
+    s.settings.privacy_blur = false
+    assert !photos_in_view(s, rows_in_view(s)).is_empty()
+    assert notice_for(s, 3u64, "oi") is .None || (notice_for(s, 3u64, "oi") ?? Notice { chat: .None, title: "", body: "", photo: "", silent: true }).photo == photo_name(3u64)
+    s.settings.privacy_blur = true
+    if notice_for(s, 3u64, "oi") is .Some(n) { assert n.photo.is_empty() && n.title == "Zazap" }
+}
+
+test "an author without a conversation keeps the drawn portrait" {
+    let s = new_state(ThemeId.ClassicDark)
+    assert author_photo(s, "Lucas Martins") == photo_name(1u64)
+    assert author_photo(s, "Ninguém").is_empty() && author_photo(s, "").is_empty()
+    // A group is not a person, even when an author has its name.
+    for c in s.contacts { if c.is_group { assert author_photo(s, c.name).is_empty() } }
+}
+
+test "calls and starred messages name the picture of their contact, products and channels none" {
+    let s = new_state(ThemeId.ClassicDark)
+    for sec in [Section.Calls, Section.Starred, Section.Channels, Section.Communities, Section.Business] {
+        s.section = sec
+        for x in section_items(s) {
+            let person = sec is Section.Calls | Section.Starred
+            assert x.photo.is_empty() != person
+        }
+        assert rows_in_view(s).is_empty()
+    }
+}
+
+priv fn solid_at(r: Raster, x: u64, y: u64) -> u8 { r.rgba[(y * r.w + x) * 4u64 + 3u64] }
+
+test "the round cut keeps the middle, clears the corners and softens the edge" {
+    let side = 32u64
+    let rgba: Vec<u8> = []
+    for _ in 0..side * side { rgba.push_bytes([10u8, 20u8, 30u8, 255u8]) }
+    let r = round_raster(Raster { w: side, h: side, rgba })
+    assert solid_at(r, 0u64, 0u64) == 0u8 && solid_at(r, 31u64, 31u64) == 0u8 && solid_at(r, 16u64, 16u64) == 255u8 && solid_at(r, 16u64, 1u64) == 255u8
+    let soft = 0u64
+    for y in 0..side { for x in 0..side {
+        let a = solid_at(r, x, y)
+        assert a == solid_at(r, side - 1u64 - x, y) && a == solid_at(r, x, side - 1u64 - y)
+        if a > 0u8 && a < 255u8 { soft += 1u64 }
+    } }
+    assert soft > 20u64 && soft < 200u64
+    assert round_raster(Raster { w: 0u64, h: 0u64, rgba: [] }).rgba.is_empty()
+}

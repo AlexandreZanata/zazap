@@ -1,0 +1,127 @@
+/// Contract of the device-linking screen. The pairing protocol itself lives in the client
+/// packages; the screen only follows the events they report.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum LinkPhase {
+    ShowingQr,
+    QrExpired,
+    EnteringPhone,
+    ShowingCode,
+    Linking,
+    Linked,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkEvent {
+    RefreshQr,
+    Expire,
+    UsePhone,
+    UseQr,
+    SubmitPhone,
+    Confirmed,
+    Complete,
+    Fail,
+    Unlink,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkError { InvalidTransition }
+
+pub fn all_link_phases() -> Vec<LinkPhase> {
+    [LinkPhase.ShowingQr, LinkPhase.QrExpired, LinkPhase.EnteringPhone, LinkPhase.ShowingCode, LinkPhase.Linking, LinkPhase.Linked, LinkPhase.Failed]
+}
+
+pub fn all_link_events() -> Vec<LinkEvent> {
+    [
+        LinkEvent.RefreshQr, LinkEvent.Expire, LinkEvent.UsePhone, LinkEvent.UseQr, LinkEvent.SubmitPhone,
+        LinkEvent.Confirmed, LinkEvent.Complete, LinkEvent.Fail, LinkEvent.Unlink,
+    ]
+}
+
+/// Total transition function: 7 phases x 9 events = 63 pairs, 17 valid.
+pub fn link_step(phase: LinkPhase, ev: LinkEvent) -> Result<LinkPhase, LinkError> {
+    match phase {
+        LinkPhase.ShowingQr => match ev {
+            LinkEvent.Expire => .Ok(LinkPhase.QrExpired),
+            LinkEvent.UsePhone => .Ok(LinkPhase.EnteringPhone),
+            LinkEvent.Confirmed => .Ok(LinkPhase.Linking),
+            LinkEvent.Fail => .Ok(LinkPhase.Failed),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+        LinkPhase.QrExpired => match ev {
+            LinkEvent.RefreshQr => .Ok(LinkPhase.ShowingQr),
+            LinkEvent.UsePhone => .Ok(LinkPhase.EnteringPhone),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+        LinkPhase.EnteringPhone => match ev {
+            LinkEvent.UseQr => .Ok(LinkPhase.ShowingQr),
+            LinkEvent.SubmitPhone => .Ok(LinkPhase.ShowingCode),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+        LinkPhase.ShowingCode => match ev {
+            LinkEvent.UseQr => .Ok(LinkPhase.ShowingQr),
+            LinkEvent.Expire => .Ok(LinkPhase.EnteringPhone),
+            LinkEvent.Confirmed => .Ok(LinkPhase.Linking),
+            LinkEvent.Fail => .Ok(LinkPhase.Failed),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+        LinkPhase.Linking => match ev {
+            LinkEvent.Complete => .Ok(LinkPhase.Linked),
+            LinkEvent.Fail => .Ok(LinkPhase.Failed),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+        LinkPhase.Linked => match ev {
+            LinkEvent.Unlink => .Ok(LinkPhase.ShowingQr),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+        LinkPhase.Failed => match ev {
+            LinkEvent.RefreshQr => .Ok(LinkPhase.ShowingQr),
+            LinkEvent.UsePhone => .Ok(LinkPhase.EnteringPhone),
+            _ => .Err(LinkError.InvalidTransition),
+        },
+    }
+}
+
+/// Keeps digits only, up to the E.164 limit.
+pub fn phone_digits(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) { if b >= 48u8 && b <= 57u8 && out.len() < 15u64 { out.push_byte(b) } }
+    std.text.from_utf8_slice(out) ?? ""
+}
+
+/// Country code plus number, as WhatsApp asks for it.
+pub fn valid_phone(digits: str) -> bool { digits.len() >= 10u64 && digits.len() <= 15u64 && digits.byte(0u64) != 48u8 }
+
+/// `+55 11 98765-4321`-like grouping for display; other countries show `+` and the digits.
+pub fn phone_label(digits: str) -> str {
+    if digits.is_empty() { return "" }
+    if digits.starts_with("55") && digits.len() >= 12u64 {
+        let split = digits.len() - 4u64
+        return "+55 ${digits[2..4]} ${digits[4u64..split]}-${digits[split..digits.len()]}"
+    }
+    "+${digits}"
+}
+
+/// Shape only: this pattern is not a QR code and encodes nothing, so it can never be scanned.
+/// Real pairing payloads are secrets and never reach the demonstration.
+pub fn mock_qr_cell(x: u64, y: u64) -> bool {
+    let last = MOCK_QR_SIZE - 1u64
+    let fx = if x > last / 2u64 { last - x } else { x }
+    let fy = if y > last / 2u64 { last - y } else { y }
+    let corner = fx < 8u64 && fy < 8u64 && !(x > last / 2u64 && y > last / 2u64)
+    if corner {
+        if fx == 7u64 || fy == 7u64 { return false }
+        let ring = fx == 0u64 || fy == 0u64 || fx == 6u64 || fy == 6u64
+        let core = fx >= 2u64 && fx <= 4u64 && fy >= 2u64 && fy <= 4u64
+        return ring || core
+    }
+    let mid = MOCK_QR_SIZE / 2u64
+    if x + 4u64 >= mid && x <= mid + 4u64 && y + 4u64 >= mid && y <= mid + 4u64 { return false }
+    ((x * 7u64 + y * 13u64 + x * y) % 5u64) < 2u64
+}
+
+pub const MOCK_QR_SIZE: u64 = 29u64
+/// Placeholder shown by the demonstration; a real code comes from the pairing module.
+pub const DEMO_PAIR_CODE: str = "DEMO-0000"

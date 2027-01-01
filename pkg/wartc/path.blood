@@ -1,0 +1,115 @@
+/// A network path between two computers: how it is proved, kept and given up (the part of ICE,
+/// RFC 8445 and 7675, that a single pair of addresses needs).
+namespace wartc
+
+@derive(Copy, Eq, Show)
+pub enum PathPhase { New, Checking, Connected, Disconnected, Failed, Closed }
+
+@derive(Copy, Eq, Show)
+pub enum PathEvent {
+    Start,
+    /// The other side answered a check sealed with the right password.
+    Answered,
+    /// No answer for a while.
+    Silence,
+    GaveUp,
+    Close,
+}
+
+pub fn all_path_phases() -> Vec<PathPhase> { [PathPhase.New, PathPhase.Checking, PathPhase.Connected, PathPhase.Disconnected, PathPhase.Failed, PathPhase.Closed] }
+pub fn all_path_events() -> Vec<PathEvent> { [PathEvent.Start, PathEvent.Answered, PathEvent.Silence, PathEvent.GaveUp, PathEvent.Close] }
+
+/// `.None` when the event does not belong to the phase.
+pub fn path_step(phase: PathPhase, event: PathEvent) -> Option<PathPhase> {
+    match phase {
+        PathPhase.New | PathPhase.Failed => match event { PathEvent.Start => .Some(PathPhase.Checking), PathEvent.Close => .Some(PathPhase.Closed), _ => .None },
+        PathPhase.Checking | PathPhase.Disconnected => match event {
+            PathEvent.Answered => .Some(PathPhase.Connected),
+            PathEvent.GaveUp => .Some(PathPhase.Failed),
+            PathEvent.Close => .Some(PathPhase.Closed),
+            _ => .None,
+        },
+        PathPhase.Connected => match event {
+            PathEvent.Answered => .Some(PathPhase.Connected),
+            PathEvent.Silence => .Some(PathPhase.Disconnected),
+            PathEvent.Close => .Some(PathPhase.Closed),
+            _ => .None,
+        },
+        PathPhase.Closed => .None,
+    }
+}
+
+/// Between checks while the path is not proved.
+pub const CHECK_MS: u64 = 250u64
+/// Between checks of a path in use.
+pub const KEEP_MS: u64 = 5_000u64
+/// Without an answer for this long, sound stops being sent.
+pub const SILENCE_MS: u64 = 12_000u64
+pub const GIVE_UP_MS: u64 = 30_000u64
+
+/// One side of a path. Names and passwords are random words exchanged inside the encrypted call
+/// message, so only the other phone can answer.
+pub struct PathCheck {
+    pub phase: PathPhase,
+    /// Address the other side sees for us.
+    pub seen_as: Option<(Vec<u8>, u16)>,
+    priv ours: (str, str),
+    priv theirs: (str, str),
+    priv controlling: bool,
+    priv tie_breaker: [u8; 8],
+    priv asked: Vec<Vec<u8>>,
+    priv next_at: u64,
+    priv answered_at: u64,
+}
+
+/// `ours` and `theirs` are each a name and a password.
+pub fn PathCheck.new(ours: (str, str), theirs: (str, str), controlling: bool, tie_breaker: [u8; 8]) -> PathCheck {
+    PathCheck { phase: PathPhase.New, seen_as: .None, ours: ours.clone(), theirs: theirs.clone(), controlling, tie_breaker, asked: [], next_at: 0u64, answered_at: 0u64 }
+}
+
+priv fn move_path(mut p: PathCheck, ev: PathEvent) { if path_step(p.phase, ev) is .Some(next) { p.phase = next } }
+
+pub fn PathCheck.start(mut p: PathCheck, now: u64) {
+    move_path(mut p, PathEvent.Start)
+    p.answered_at = now
+    p.next_at = now
+}
+
+pub fn PathCheck.close(mut p: PathCheck) { move_path(mut p, PathEvent.Close) }
+
+/// True when sound may be sent: the other side answered lately, so nobody is flooded.
+pub fn PathCheck.may_send(p: PathCheck) -> bool { p.phase is PathPhase.Connected }
+
+/// The next question to send, when its time came. `id` is 12 fresh random bytes.
+pub fn PathCheck.ask(mut p: PathCheck, now: u64, id: [u8; 12]) -> Option<Vec<u8>> {
+    if p.phase is PathPhase.New | PathPhase.Failed | PathPhase.Closed { return .None }
+    let quiet = now - p.answered_at
+    if quiet >= GIVE_UP_MS { if p.phase is PathPhase.Connected { move_path(mut p, PathEvent.Silence) }; move_path(mut p, PathEvent.GaveUp); return .None }
+    if quiet >= SILENCE_MS && p.phase is PathPhase.Connected { move_path(mut p, PathEvent.Silence); p.next_at = now }
+    if now < p.next_at { return .None }
+    p.next_at = now + (if p.phase is PathPhase.Connected { KEEP_MS } else { CHECK_MS })
+    p.asked.push(id.to_vec())
+    if p.asked.len() > 32u64 { let _ = p.asked.remove(0u64) ?? [] }
+    let m = StunMessage { kind: StunKind.Request, id: id.to_vec(), username: "${p.theirs.0}:${p.ours.0}", mapped: .None, priority: .Some(1_845_501_695u32), controlling: .Some(p.controlling), nominated: p.controlling, reason: .None }
+    .Some(encode_stun(m, p.theirs.1, p.tie_breaker))
+}
+
+/// Reads a STUN packet that came from `from`; gives the answer to send back there, if any.
+pub fn PathCheck.hear(mut p: PathCheck, data: [u8], from: (Vec<u8>, u16), now: u64) -> Option<Vec<u8>> fails { RtcFault } {
+    if p.phase is PathPhase.New | PathPhase.Failed | PathPhase.Closed { return .None }
+    if !is_stun(data) { fail RtcFault.Malformed }
+    if data[0] == 0u8 {
+        let m = decode_stun(data, p.ours.1)?
+        if m.username != "${p.ours.0}:${p.theirs.0}" { fail RtcFault.Forged }
+        return .Some(encode_stun(StunMessage { kind: StunKind.Response, id: m.id.clone(), username: "", mapped: .Some(from.clone()), priority: .None, controlling: .None, nominated: false, reason: .None }, p.ours.1, p.tie_breaker))
+    }
+    let m = decode_stun(data, p.theirs.1)?
+    let at = for i in 0..p.asked.len() { if p.asked[i] == m.id { break i } } else { return .None }
+    let _ = p.asked.remove(at) ?? []
+    if !(m.kind is StunKind.Response) { return .None }
+    p.seen_as = m.mapped.clone()
+    p.answered_at = now
+    if !(p.phase is PathPhase.Connected) { p.next_at = now + KEEP_MS }
+    move_path(mut p, PathEvent.Answered)
+    .None
+}

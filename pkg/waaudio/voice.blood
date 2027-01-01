@@ -1,0 +1,276 @@
+/// Playing and recording voice messages: reading at any place and speed, levels for the drawing,
+/// and the recorder. Sound is 48 kHz, ±32768 for full scale.
+namespace waaudio
+
+/// Levels in the drawing of a voice message, each from 0 to 100.
+pub const WAVE_BARS: u64 = 64u64
+/// Longest recording: one hour.
+pub const RECORD_MAX: u64 = 172800000u64
+
+/// Reads an open file from any place on. Interleaved when it has two channels.
+pub struct VoiceReader {
+    pub file: OpusFile,
+    priv decoder: OpusDecoder,
+    priv next: u64,
+    priv ready: Vec<f32>,
+    priv taken: u64,
+    /// Next sample to come, for each channel.
+    pub at: u64,
+    priv loud: f32,
+}
+
+pub fn read_voice_from(move file: OpusFile, at: u64) -> VoiceReader {
+    let d = new_opus_decoder(file.channels)
+    let loud = std.f32.pow(10.0, file.gain.to_f32() / 5120.0)
+    let r = VoiceReader { file: move file, decoder: move d, next: 0u64, ready: [], taken: 0u64, at: 0u64, loud: loud }
+    r.seek(at)
+    r
+}
+
+/// Moves to sample `to`. Decoding restarts 80 ms before it, so that the decoder has settled.
+pub fn VoiceReader.seek(mut r: VoiceReader, to: u64) {
+    let target = std.num.min<u64>(to, r.file.samples)
+    let raw = target + r.file.skip
+    let from = if raw > 3840u64 { raw - 3840u64 } else { 0u64 }
+    let (i, pos) = (0u64, 0u64)
+    while i < r.file.packets.len() {
+        let n = packet_samples(r.file.packets[i])
+        if pos + n > from { break }
+        pos += n
+        i += 1u64
+    }
+    r.decoder = new_opus_decoder(r.file.channels)
+    r.ready = []
+    r.next = i
+    r.taken = (raw - pos) * r.file.channels
+    r.at = target
+}
+
+/// The next `count` samples of each channel, fewer at the end.
+pub fn VoiceReader.read(mut r: VoiceReader, count: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let want = std.num.min<u64>(count, r.file.samples - r.at) * r.file.channels
+    while out.len() < want {
+        let n = std.num.min<u64>(r.ready.len() - std.num.min<u64>(r.taken, r.ready.len()), want - out.len())
+        for i in 0..n { out.push(r.ready[r.taken + i] * r.loud) }
+        r.taken += n
+        if out.len() >= want { break }
+        r.taken = r.taken - r.ready.len()
+        r.ready = []
+        if r.next >= r.file.packets.len() { for _i in out.len()..want { out.push(0.0) }; break }
+        let _ = r.decoder.decode(r.file.packets[r.next], mut r.ready)
+        r.next += 1u64
+    }
+    r.at += want / r.file.channels
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Speed { Normal, Faster, Double }
+
+/// The speed after this one, going round.
+pub fn next_speed(s: Speed) -> Speed { match s { .Normal => .Faster, .Faster => .Double, .Double => .Normal } }
+
+/// Seconds of the message heard in one second.
+pub fn speed_factor(s: Speed) -> f32 { match s { .Normal => 1.0, .Faster => 1.5, .Double => 2.0 } }
+
+const HOP: u64 = 480u64
+
+/// A voice message being heard, at a speed that keeps the pitch.
+pub struct VoicePlay {
+    pub reader: VoiceReader,
+    pub speed: Speed,
+    /// Sound read but not used, and what would naturally follow the last piece handed over.
+    priv held: Vec<f32>,
+    priv tail: Vec<f32>,
+    /// Place in the message of the next sample handed over. Whole: a fraction kept in few digits would
+    /// never reach the end of a long message.
+    pub at: u64,
+}
+
+pub fn play_voice(move file: OpusFile, at: u64) -> VoicePlay {
+    let r = read_voice_from(move file, at)
+    let start = r.at
+    VoicePlay { reader: move r, speed: .Normal, held: [], tail: [], at: start }
+}
+
+pub fn VoicePlay.seek(mut p: VoicePlay, to: u64) {
+    p.reader.seek(to)
+    p.held = []
+    p.tail = []
+    p.at = p.reader.at
+}
+
+pub fn VoicePlay.set_speed(mut p: VoicePlay, speed: Speed) {
+    let here = p.at
+    p.speed = speed
+    p.seek(here)
+}
+
+pub fn VoicePlay.ended(p: VoicePlay) -> bool { p.at >= p.reader.file.samples }
+
+/// The next 10 ms to hear; empty at the end.
+pub fn VoicePlay.next(mut p: VoicePlay) -> Vec<f32> {
+    let c = p.reader.file.channels
+    if p.ended() { return [] }
+    if p.speed == .Normal {
+        let out = p.reader.read(HOP)
+        p.at = p.reader.at
+        return out
+    }
+    let need = 3u64 * HOP * c
+    if p.held.len() < need {
+        for v in p.reader.read(need / c - p.held.len() / c) { p.held.push(v) }
+        for _i in p.held.len()..need { p.held.push(0.0) }
+    }
+    let at = best_match(p.held, p.tail, c)
+    let out: Vec<f32> = []
+    for i in 0..HOP {
+        let w = if p.tail.len() == 0u64 { 1.0f32 } else { (i.to_f32() + 0.5) / HOP.to_f32() }
+        for ch in 0..c { out.push(w * p.held[(at + i) * c + ch] + if w < 1.0 { (1.0 - w) * p.tail[i * c + ch] } else { 0.0 }) }
+    }
+    p.tail = []
+    for i in 0..HOP * c { p.tail.push(p.held[(at + HOP) * c + i]) }
+    let step = if p.speed == .Double { HOP * 2u64 } else { HOP * 3u64 / 2u64 }
+    let used = step * c
+    let rest: Vec<f32> = []
+    for i in used..p.held.len() { rest.push(p.held[i]) }
+    p.held = rest
+    p.at = std.num.min<u64>(p.at + step, p.reader.file.samples)
+    out
+}
+
+/// Where in the first 10 ms of `x` the sound continues `tail` best.
+priv fn best_match(x: [f32], tail: [f32], channels: u64) -> u64 {
+    if tail.len() == 0u64 { return 0u64 }
+    let (best, at) = (-1.0f32, HOP / 2u64)
+    for k in 0..HOP / 4u64 {
+        let (xy, yy) = (0.0f32, 1.0f32)
+        for i in 0..HOP / 4u64 {
+            let (a, b) = (x[(4u64 * k + 4u64 * i) * channels], tail[4u64 * i * channels])
+            xy += a * b
+            yy += a * a
+        }
+        let score = if xy > 0.0 { xy * xy / yy } else { 0.0 }
+        if score > best { best = score; at = 4u64 * k }
+    }
+    at
+}
+
+/// 16-bit little-endian bytes of `sound`.
+pub fn to_pcm(sound: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in sound {
+        let n = limit(std.f32.round(v).to_i64(), -32768i64, 32767i64)
+        let u = if n < 0i64 { (n + 65536i64).to_u64() } else { n.to_u64() }
+        out.push((u & 255u64).to_u8())
+        out.push((u >> 8u64).to_u8())
+    }
+    out
+}
+
+pub fn from_pcm(data: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..data.len() / 2u64 { out.push(wrap16(data[2u64 * i].to_i64() | (data[2u64 * i + 1u64].to_i64() << 8i64)).to_f32()) }
+    out
+}
+
+/// Measures the levels of a whole message a little at a time.
+pub struct WaveScan { priv reader: VoiceReader, priv tops: Vec<f32>, pub done: bool }
+
+pub fn scan_wave(move file: OpusFile) -> WaveScan { WaveScan { reader: read_voice_from(move file, 0u64), tops: Vec.filled(WAVE_BARS, 0.0f32), done: false } }
+
+/// Listens to `packets` more pieces of 20 ms.
+pub fn WaveScan.step(mut w: WaveScan, packets: u64) {
+    let total = std.num.max<u64>(w.reader.file.samples, 1u64)
+    for _i in 0..packets {
+        let at = w.reader.at
+        let sound = w.reader.read(FRAME)
+        if sound.len() == 0u64 { w.done = true; return }
+        let bar = std.num.min<u64>(at * WAVE_BARS / total, WAVE_BARS - 1u64)
+        w.tops[bar] = std.num.max<f32>(w.tops[bar], loudness(sound))
+    }
+}
+
+priv fn loudness(sound: [f32]) -> f32 {
+    let e = 0.0f32
+    for v in sound { e += v * v }
+    std.f32.sqrt(e / std.num.max<u64>(sound.len(), 1u64).to_f32())
+}
+
+pub fn WaveScan.bars(w: WaveScan) -> Vec<u8> { to_bars(w.tops) }
+
+/// Levels from 0 to 100, with the loudest at 100. A quiet message stays low.
+priv fn to_bars(tops: [f32]) -> Vec<u8> {
+    let top = 1000.0f32
+    for v in tops { top = std.num.max<f32>(top, v) }
+    let out: Vec<u8> = []
+    let before = 0.0f32
+    for v in tops {
+        // A message shorter than the drawing leaves bars without sound of their own.
+        let here = if v > 0.0 { v } else { before }
+        before = here
+        out.push(std.f32.round(100.0 * std.f32.sqrt(here / top)).to_u8())
+    }
+    out
+}
+
+/// A voice message being recorded. Sound is compressed as it comes, so memory stays small.
+pub struct VoiceRecord {
+    priv encoder: OpusEncoder,
+    priv rest: Vec<f32>,
+    priv packets: Vec<Vec<u8>>,
+    priv levels: Vec<f32>,
+    pub samples: u64,
+}
+
+pub struct VoiceFile { pub bytes: Vec<u8>, pub samples: u64, pub bars: Vec<u8> }
+
+pub fn record_voice() -> VoiceRecord { VoiceRecord { encoder: new_opus_encoder(), rest: [], packets: [], levels: [], samples: 0u64 } }
+
+/// Adds sound from the microphone: one channel. Past the limit nothing more is kept.
+pub fn VoiceRecord.add(mut r: VoiceRecord, sound: [f32]) {
+    for v in sound {
+        if r.samples >= RECORD_MAX { return }
+        r.rest.push(v)
+        r.samples += 1u64
+        if r.rest.len() == FRAME {
+            r.levels.push(loudness(r.rest))
+            r.packets.push(r.encoder.encode(r.rest))
+            r.rest = []
+        }
+    }
+}
+
+/// Level of the last 20 ms, from 0 to 100.
+pub fn VoiceRecord.level(r: VoiceRecord) -> u8 {
+    if r.levels.len() == 0u64 { return 0u8 }
+    let v = std.f32.sqrt(r.levels[r.levels.len() - 1u64] / 12000.0)
+    std.f32.round(100.0 * std.num.min<f32>(1.0, v)).to_u8()
+}
+
+/// The last `count` levels, oldest first, for the moving drawing while recording.
+pub fn VoiceRecord.recent(r: VoiceRecord, count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    // One bar for every 100 ms.
+    let bars = r.levels.len() / 5u64
+    for b in (if bars > count { bars - count } else { 0u64 })..bars {
+        let top = 0.0f32
+        for i in 0..5u64 { top = std.num.max<f32>(top, r.levels[5u64 * b + i]) }
+        out.push(std.f32.round(100.0 * std.num.min<f32>(1.0, std.f32.sqrt(top / 12000.0))).to_u8())
+    }
+    out
+}
+
+/// Ends the recording as an Ogg Opus file. `serial` only needs to differ between files.
+pub fn VoiceRecord.finish(mut r: VoiceRecord, serial: u64) -> VoiceFile {
+    let tops: Vec<f32> = Vec.filled(WAVE_BARS, 0.0f32)
+    let n = std.num.max<u64>(r.levels.len(), 1u64)
+    for i in 0..r.levels.len() {
+        let b = i * WAVE_BARS / n
+        tops[b] = std.num.max<f32>(tops[b], r.levels[i])
+    }
+    // The last sound comes out of the decoder one overlap later.
+    while r.packets.len() * FRAME < r.samples + ENCODER_DELAY { r.packets.push(r.encoder.encode(r.rest)); r.rest = [] }
+    VoiceFile { bytes: write_opus(r.packets, r.samples, ENCODER_DELAY, serial & 0xFFFFFFFFu64), samples: r.samples, bars: to_bars(tops) }
+}

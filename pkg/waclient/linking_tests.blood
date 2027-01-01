@@ -1,0 +1,355 @@
+/// Linking contract against an independent table, and the whole conversation against a simulated
+/// server and phone. Nothing here touches a network.
+namespace waclient
+
+/// The same rules written another way: for each phase, what each event leads to. Letters are
+/// phases in the order of `all_link_phases` (i g r s c a e l f); a dot is a forbidden pair.
+priv fn link_table(row: u64) -> str {
+    // Start New Known Codes Next Ended Approved Restart LetIn Refused Lost Dropped
+    ["g...........", ".re......ffa", "...s.....ff.", "...ssfc..ff.", ".......a.ffa", "g...........", ".......alf.a", ".......a.f.a", "............"][row].clone()
+}
+
+test "every pair of linking phase and event follows the table" {
+    let (phases, events) = (all_link_phases(), all_link_events())
+    assert phases.len() == 9u64 && events.len() == 12u64
+    let letters = "igrscaelf"
+    let valid = 0u64
+    for p in 0..phases.len() {
+        for e in 0..events.len() {
+            let want = link_table(p).byte(e)
+            match link_step(phases[p], events[e]) {
+                .Some(next) => {
+                    valid += 1u64
+                    let at = for i in 0..phases.len() { if phases[i] == next { break i } } else { 99u64 }
+                    assert at < 9u64 && letters.byte(at) == want
+                }
+                .None => assert want == 46u8,
+            }
+        }
+    }
+    assert valid == 27u64
+}
+
+test "every linking phase can be reached, and a failed session stays failed" {
+    let seen: Vec<LinkPhase> = [LinkPhase.Idle]
+    let at = 0u64
+    while at < seen.len() {
+        for e in all_link_events() {
+            if link_step(seen[at], e) is .Some(next) { if !seen.contains(next) { seen.push(next) } }
+        }
+        at += 1u64
+    }
+    assert seen.len() == all_link_phases().len()
+    for e in all_link_events() { assert link_step(LinkPhase.Failed, e) is .None }
+    // Only an approval leads to saved keys, and only the server lets a device in.
+    for p in all_link_phases() {
+        for e in all_link_events() {
+            let next = link_step(p, e)
+            if next == .Some(LinkPhase.Confirming) { assert p == LinkPhase.Scanning && e == LinkEvent.Approved }
+            if next == .Some(LinkPhase.Linked) { assert p == LinkPhase.Entering && e == LinkEvent.LetIn }
+        }
+    }
+}
+
+// ---- A simulated server and phone ----
+
+priv fn same32(v: u8) -> [u8; 32] { let out = [0u8; 32]; for i in 0..32u64 { out[i] = v }; out }
+
+priv fn signed_by(key: [u8; 32], text: [u8]) -> Vec<u8> { vec_of(wacrypto.xeddsa_sign(key, text, [9u8; 64]) ?? [0u8; 64]) }
+
+priv struct FakeServer { greeting: Option<wanoise.Handshake>, wire: Option<wanoise.Transport>, reader: wanoise.FrameReader, heard: Vec<wabinary.Node>, intro: Option<waproto.Introduction>, skip: u64 }
+
+priv fn fake_server() -> FakeServer fails { wanoise.NoiseError } {
+    let hs = wanoise.Handshake.new(wanoise.Role.Responder, same32(0x31u8), same32(0x32u8), wanoise.WA_CONN_HEADER)?
+    FakeServer { greeting: .Some(move hs), wire: .None, reader: wanoise.FrameReader.new(), heard: [], intro: .None, skip: wanoise.WA_CONN_HEADER.len() }
+}
+
+priv fn fake_root() -> [u8; 32] { std.crypto.x25519_public(same32(0x41u8)) }
+
+priv fn fake_chain() -> Vec<u8> fails { waproto.WireError } {
+    let middle = waproto.encode_cert_details(waproto.CertDetails { serial: .Some(5u32), issuer: .Some(0u32), key: vec_of(std.crypto.x25519_public(same32(0x42u8))) })?
+    let leaf = waproto.encode_cert_details(waproto.CertDetails { serial: .Some(6u32), issuer: .Some(5u32), key: vec_of(std.crypto.x25519_public(same32(0x31u8))) })?
+    waproto.encode_cert_chain(waproto.CertChain {
+        leaf: waproto.NoiseCertificate { details: leaf.clone(), signature: signed_by(same32(0x42u8), leaf) },
+        intermediate: waproto.NoiseCertificate { details: middle.clone(), signature: signed_by(same32(0x41u8), middle) },
+    })?
+}
+
+/// Lets the server hear everything the client wrote, and the client hear the server's greeting.
+priv fn carry(mut s: LinkSession, mut v: FakeServer) fails { wanoise.NoiseError, waproto.WireError, wabinary.CodecError } {
+    for m in s.take_outgoing() {
+        v.reader.feed(m[v.skip..m.len()])
+        v.skip = 0u64
+    }
+    while v.reader.next() is .Some(frame) {
+        if std.mem.replace(mut v.greeting, .None) is .Some(hs) {
+            if hs.phase() is wanoise.NoisePhase.Init {
+                hs.read_hello(waproto.decode_client_hello(frame)?)?
+                let a = hs.write_message(fake_chain()?)?
+                let hello = waproto.ServerHello { ephemeral: a[0u64..32u64].to_vec(), sealed_static: a[32u64..80u64].to_vec(), sealed_payload: a[80u64..a.len()].to_vec() }
+                v.greeting = .Some(move hs)
+                s.hear(wanoise.frame_encode(waproto.encode_server_hello(hello)?)?)
+                for m in s.take_outgoing() { v.reader.feed(m) }
+            } else {
+                let fin = waproto.decode_client_finish(frame)?
+                v.intro = .Some(waproto.decode_introduction(hs.read_message(joined(fin.sealed_static, fin.sealed_payload, [], []))?)?)
+                v.wire = .Some(hs.into_transport()?)
+            }
+        } else if std.mem.replace(mut v.wire, .None) is .Some(wire) {
+            v.heard.push(wabinary.decode_frame(wire.decrypt(frame)?)?)
+            v.wire = .Some(move wire)
+        }
+    }
+}
+
+priv fn tell(mut s: LinkSession, mut v: FakeServer, n: wabinary.Node) fails { wanoise.NoiseError, waproto.WireError, wabinary.CodecError } {
+    if std.mem.replace(mut v.wire, .None) is .Some(wire) {
+        let bytes = wanoise.frame_seal(mut wire, wabinary.encode_frame(n)?)?
+        v.wire = .Some(move wire)
+        s.hear(bytes)
+    }
+    carry(mut s, mut v)?
+}
+
+priv fn nest(tag: str, attrs: [(str, str)], children: [wabinary.Node]) -> wabinary.Node {
+    let list: Vec<wabinary.Attr> = []
+    for a in attrs { list.push(part(a.0, a.1)) }
+    wabinary.Node { tag: tag.clone(), attrs: move list, content: if children.is_empty() { wabinary.NodeContent.Empty } else { wabinary.NodeContent.Children(children.to_vec()) } }
+}
+
+priv fn codes_node(codes: [str]) -> wabinary.Node {
+    let refs: Vec<wabinary.Node> = []
+    for c in codes { refs.push(value_node("ref", vec_of(c))) }
+    nest("iq", [("from", SERVER), ("type", "set"), ("id", "7"), ("xmlns", "md")], [nest("pair-device", [], refs)])
+}
+
+/// What the phone sends after reading `code`; each part can be made wrong.
+priv struct PhoneAnswer { code: str, account: u8, signs: u8, jid: str, bend: bool, hosted: bool }
+
+priv fn good_answer(code: str) -> PhoneAnswer { PhoneAnswer { code: code.clone(), account: 0x61u8, signs: 0x61u8, jid: "5511912345678:12@s.whatsapp.net", bend: false, hosted: false } }
+
+priv fn approval_node(a: PhoneAnswer) -> wabinary.Node fails { waproto.WireError, std.Malformed } {
+    let fields = a.code.split(",")
+    let identity = std.enc.base64_decode_vec(fields[2], std.enc.Base64.Standard)?
+    let secret = std.enc.base64_decode_vec(fields[3], std.enc.Base64.Standard)?
+    let details = waproto.encode_device_identity(waproto.DeviceIdentity { raw_id: 99u32, timestamp: 1_798_761_600u64, key_index: 4u32, account_type: 0u32, device_type: if a.hosted { 1u32 } else { 0u32 } })?
+    let account = same32(a.account)
+    let signature = signed_by(same32(a.signs), joined(if a.hosted { [6u8, 5u8] } else { [6u8, 0u8] }, details, identity, []))
+    let signed = waproto.encode_signed_identity(waproto.SignedIdentity { details, account_key: vec_of(std.crypto.x25519_public(account)), account_signature: signature, device_signature: [] })?
+    let hmac = std.crypto.hmac_sha256(secret, if a.hosted { joined([6u8, 5u8], signed, [], []) } else { signed.clone() })
+    if a.bend { hmac[0] = hmac[0] ^ 1u8 }
+    let sealed = waproto.encode_sealed_identity(waproto.SealedIdentity { details: signed, hmac: vec_of(hmac), account_type: if a.hosted { 1u32 } else { 0u32 } })?
+    nest("iq", [("from", SERVER), ("type", "set"), ("id", "8")], [nest("pair-success", [], [
+        value_node("device-identity", sealed), nest("device", [("jid", a.jid.clone()), ("lid", "4455:12@lid")], []), nest("platform", [("name", "android")], []), nest("biz", [("name", "Loja")], []),
+    ])])
+}
+
+priv fn client_for(account: Option<(u64, u32)>) -> LinkSession fails { ClientError } {
+    LinkSession.new(generate_credentials(same32(0x21u8), 1_798_761_600i64)?, LinkOptions { account, version: WEB_VERSION, root: fake_root(), nonce: [3u8; 64] })
+}
+
+priv fn shown(news: [LinkNews]) -> str {
+    for n in news { if n is LinkNews.Code(text, _) { return text.clone() } }
+    ""
+}
+
+test "a phone that reads the code links this device, and the next connection logs in" {
+    let (s, v) = (client_for(.None)?, fake_server()?)
+    s.begin(same32(0x22u8))
+    carry(mut s, mut v)?
+    assert s.phase is LinkPhase.Registering
+    let intro = v.intro ?? { assert false; return }
+    let keys = intro.keys ?? { assert false; return }
+    let creds = generate_credentials(same32(0x21u8), 1_798_761_600i64)?
+    assert intro.account is .None && !intro.passive && keys.registration_id == creds.registration_id && keys.identity == vec_of(creds.identity_public)
+    tell(mut s, mut v, codes_node(["ref-1", "ref-2"]))?
+    assert v.heard.len() == 1u64 && v.heard[0].tag == "iq" && attr_of(v.heard[0], "type") == "result" && attr_of(v.heard[0], "id") == "7"
+    let news = s.take_news()
+    assert news == [LinkNews.Code(qr_url("ref-1", creds, QR_CLIENT), FIRST_CODE_SECONDS)]
+    s.next_code()
+    let second = s.take_news()
+    assert second == [LinkNews.Code(qr_url("ref-2", creds, QR_CLIENT), NEXT_CODE_SECONDS)]
+    assert s.record() is .None
+    tell(mut s, mut v, approval_node(good_answer(shown(second)))?)?
+    // Saved first, confirmed later: nothing was sent yet.
+    assert s.phase is LinkPhase.Confirming && s.take_news() == [LinkNews.Approved] && v.heard.len() == 1u64
+    let record = s.record() ?? { assert false; return }
+    assert record.jid == "5511912345678:12@s.whatsapp.net" && record.lid == "4455:12@lid" && record.platform == "android" && record.push_name == "Loja"
+    let proof = waproto.decode_signed_identity(record.identity_proof)?
+    assert wacrypto.xeddsa_verify(creds.identity_public, joined([6u8, 1u8], proof.details, creds.identity_public, proof.account_key), proof.device_signature)
+    s.confirm()
+    carry(mut s, mut v)?
+    assert v.heard.len() == 2u64 && attr_of(v.heard[1], "id") == "8"
+    let sign = child_of(v.heard[1], "pair-device-sign") ?? { assert false; return }
+    let sent = child_of(sign, "device-identity") ?? { assert false; return }
+    let public = waproto.decode_signed_identity(bytes_in(sent))?
+    // The account's key stays out of the answer, as the protocol asks.
+    assert attr_of(sent, "key-index") == "4" && public.account_key.is_empty() && public.device_signature == proof.device_signature
+    tell(mut s, mut v, nest("stream:error", [("code", "515")], []))?
+    assert s.phase is LinkPhase.Restarting && s.take_news() == [LinkNews.Again]
+    // A new connection of the same session now says who it is.
+    let again = fake_server()?
+    s.begin(same32(0x23u8))
+    carry(mut s, mut again)?
+    let login = again.intro ?? { assert false; return }
+    assert login.account == .Some((5_511_912_345_678u64, 12u32)) && login.passive && login.keys is .None && s.phase is LinkPhase.Entering
+    tell(mut s, mut again, nest("success", [("t", "1")], []))?
+    assert s.phase is LinkPhase.Linked && s.take_news() == [LinkNews.Linked]
+    // One-time keys, a ping from the server, and unlinking.
+    s.offer_keys(build_prekeys(creds))
+    carry(mut s, mut again)?
+    let offer = again.heard[0].clone()
+    let list = child_of(offer, "list") ?? { assert false; return }
+    let key = child_of(list, "key") ?? { assert false; return }
+    assert attr_of(offer, "xmlns") == "encrypt" && bytes_in(child_of(key, "value") ?? { assert false; return }) == vec_of(creds.prekey_public)
+    assert bytes_in(child_of(offer, "registration") ?? { assert false; return }) == number_bytes(creds.registration_id, 4u64)
+    tell(mut s, mut again, nest("iq", [("type", "result"), ("id", attr_of(offer, "id"))], []))?
+    assert s.take_news() == [LinkNews.KeysTaken]
+    tell(mut s, mut again, nest("iq", [("type", "get"), ("id", "p1"), ("xmlns", "urn:xmpp:ping")], []))?
+    assert attr_of(again.heard[1], "id") == "p1" && attr_of(again.heard[1], "type") == "result"
+    s.unlink(record.jid)
+    s.ping()
+    carry(mut s, mut again)?
+    assert attr_of(child_of(again.heard[2], "remove-companion-device") ?? { assert false; return }, "jid") == record.jid && !(child_of(again.heard[3], "ping") is .None)
+}
+
+/// Brings a session to the first code on screen.
+priv fn scanning(mut v: FakeServer) -> (LinkSession, str) fails { ClientError, wanoise.NoiseError, waproto.WireError, wabinary.CodecError } {
+    let s = client_for(.None)?
+    s.begin(same32(0x22u8))
+    carry(mut s, mut v)?
+    tell(mut s, mut v, codes_node(["ref-1", "ref-2"]))?
+    let code = shown(s.take_news())
+    (move s, code)
+}
+
+test "an approval that was not made by someone who saw the code is refused" {
+    let seen = { let v = fake_server()?; scanning(mut v)?.1 }
+    let other = "https://wa.me/settings/linked_devices#ref-1,${b64(same32(1u8))},${b64(same32(2u8))},${b64(same32(3u8))},7"
+    let wrong = [
+        PhoneAnswer { bend: true, ..good_answer(seen) },
+        // Signed by an account other than the one it names.
+        PhoneAnswer { signs: 0x62u8, ..good_answer(seen) },
+        // For another device: its secret and identity are not ours.
+        good_answer(other),
+        PhoneAnswer { jid: "", ..good_answer(seen) },
+        PhoneAnswer { jid: "someone@g.us", ..good_answer(seen) },
+    ]
+    for a in wrong {
+        let v = fake_server()?
+        let (s, _) = scanning(mut v)?
+        let before = v.heard.len()
+        tell(mut s, mut v, approval_node(a)?)?
+        assert s.phase is LinkPhase.Failed && s.take_news() == [LinkNews.Ended(LinkFault.BadProof)] && s.record() is .None
+        // No signature of this device left for a stranger.
+        assert v.heard.len() == before
+        s.confirm()
+        assert s.take_outgoing().is_empty()
+    }
+    // A hosted account signs with its own prefix.
+    let v = fake_server()?
+    let (s, code) = scanning(mut v)?
+    tell(mut s, mut v, approval_node(PhoneAnswer { hosted: true, ..good_answer(code) })?)?
+    assert s.phase is LinkPhase.Confirming
+}
+
+test "keys that could not be saved are never confirmed" {
+    let v = fake_server()?
+    let (s, code) = scanning(mut v)?
+    tell(mut s, mut v, approval_node(good_answer(code))?)?
+    let _ = s.take_news()
+    s.give_up()
+    s.confirm()
+    assert s.take_outgoing().is_empty() && s.take_news() == [LinkNews.Ended(LinkFault.NotSaved)] && s.phase is LinkPhase.Failed
+}
+
+test "a retired secret changes the code on screen, and only the new code counts" {
+    let v = fake_server()?
+    let (s, old) = scanning(mut v)?
+    tell(mut s, mut v, nest("notification", [("type", "companion_reg_refresh"), ("id", "n1"), ("from", SERVER)], [nest("pair-device-rotate-qr", [], [])]))?
+    let ack = v.heard[v.heard.len() - 1u64].clone()
+    assert ack.tag == "ack" && attr_of(ack, "id") == "n1" && attr_of(ack, "class") == "notification"
+    let fresh = shown(s.take_news())
+    assert fresh != old && fresh.starts_with("https://wa.me/settings/linked_devices#ref-1,")
+    tell(mut s, mut v, approval_node(good_answer(fresh))?)?
+    assert s.phase is LinkPhase.Confirming
+    let w = fake_server()?
+    let (t, stale) = scanning(mut w)?
+    tell(mut t, mut w, nest("notification", [("type", "companion_reg_refresh"), ("id", "n1"), ("from", SERVER)], []))?
+    let _ = t.take_news()
+    tell(mut t, mut w, approval_node(good_answer(stale))?)?
+    assert t.take_news() == [LinkNews.Ended(LinkFault.BadProof)]
+}
+
+test "codes nobody reads, refusals, an impostor and a lost connection each say what happened" {
+    let v = fake_server()?
+    let (s, _) = scanning(mut v)?
+    s.next_code()
+    s.next_code()
+    let news = s.take_news()
+    assert news.len() == 2u64 && news[1] == LinkNews.Ended(LinkFault.NotScanned)
+    // Too old a version, when logging in.
+    let (k, kv) = (client_for(.Some((5_511_912_345_678u64, 12u32)))?, fake_server()?)
+    k.begin(same32(0x22u8))
+    carry(mut k, mut kv)?
+    tell(mut k, mut kv, nest("failure", [("reason", "405")], []))?
+    assert k.take_news() == [LinkNews.Ended(LinkFault.Refused(405u32))]
+    // A server with somebody else's papers hears nothing about this device.
+    let fussy = LinkSession.new(generate_credentials(same32(0x21u8), 0i64)?, LinkOptions { account: .None, version: WEB_VERSION, root: wanoise.WA_ROOT_KEY, nonce: [3u8; 64] })
+    let fv = fake_server()?
+    fussy.begin(same32(0x22u8))
+    carry(mut fussy, mut fv)?
+    assert fussy.take_news() == [LinkNews.Ended(LinkFault.Impostor)] && fv.intro is .None
+    // A known device that is cut off while entering tries again.
+    let (e, ev) = (client_for(.Some((5_511_912_345_678u64, 12u32)))?, fake_server()?)
+    e.begin(same32(0x22u8))
+    e.lost()
+    assert e.take_news() == [LinkNews.Again] && e.phase is LinkPhase.Restarting
+    e.begin(same32(0x24u8))
+    carry(mut e, mut ev)?
+    e.lost()
+    assert e.take_news() == [LinkNews.Again]
+    // Lost while waiting for the phone; then noise instead of a frame.
+    let lv = fake_server()?
+    let (l, _) = scanning(mut lv)?
+    l.lost()
+    l.lost()
+    assert l.take_news() == [LinkNews.Ended(LinkFault.Lost)]
+    let nv = fake_server()?
+    let (n, _) = scanning(mut nv)?
+    n.hear([0u8, 0u8, 3u8, 1u8, 2u8, 3u8])
+    assert n.take_news() == [LinkNews.Ended(LinkFault.Garbled)]
+    // A first answer that says it is huge is not waited for: nobody has proved who is talking.
+    let h = client_for(.None)?
+    h.begin(same32(0x22u8))
+    h.hear([0u8, 64u8, 0u8])
+    assert h.phase is LinkPhase.Greeting
+    let big = client_for(.None)?
+    big.begin(same32(0x22u8))
+    big.hear([0u8, 64u8, 1u8])
+    assert big.take_news() == [LinkNews.Ended(LinkFault.Garbled)]
+}
+
+test "a linked device that loses the connection comes back, one that was unlinked does not" {
+    for (node, news) in [
+        (nest("stream:error", [("code", "515")], []), LinkNews.Again), (nest("stream:error", [("code", "503")], []), LinkNews.Again),
+        (nest("stream:error", [("code", "401")], []), LinkNews.Ended(LinkFault.Refused(401u32))), (nest("stream:error", [], [nest("conflict", [("type", "replaced")], [])]), LinkNews.Ended(LinkFault.Replaced)),
+        (nest("stream:error", [], [nest("conflict", [("type", "device_removed")], [])]), LinkNews.Ended(LinkFault.Refused(401u32))),
+    ] {
+        let (s, v) = (client_for(.Some((5_511_912_345_678u64, 12u32)))?, fake_server()?)
+        s.begin(same32(0x22u8))
+        carry(mut s, mut v)?
+        tell(mut s, mut v, nest("success", [], []))?
+        assert s.take_news() == [LinkNews.Linked]
+        tell(mut s, mut v, node)?
+        assert s.take_news() == [news.clone()]
+    }
+}
+
+test "account numbers are read strictly" {
+    assert account_number("5511912345678:12@s.whatsapp.net") == .Some((5_511_912_345_678u64, 12u32))
+    assert account_number("5511912345678@s.whatsapp.net") == .Some((5_511_912_345_678u64, 0u32))
+    for bad in ["", "@s.whatsapp.net", "0:1@s.whatsapp.net", "55:100@s.whatsapp.net", "55:1:2@s.whatsapp.net", "55a@s.whatsapp.net", "55@g.us", "55@s.whatsapp.net.example", "99999999999999999999999@s.whatsapp.net"] {
+        assert account_number(bad) is .None
+    }
+}

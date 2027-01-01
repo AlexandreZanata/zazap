@@ -1,0 +1,190 @@
+/// The shape of the voice tract in SILK: line frequencies and prediction filters (RFC 6716, 4.2.7.5).
+namespace waaudio
+
+/// Tables for 8 and 12 kHz voices, or for 16 kHz ones.
+priv fn order_of(wide: bool) -> u64 { if wide { 16u64 } else { 10u64 } }
+
+priv fn floor_of(wide: bool, i: u64) -> i64 { if wide { WB_DELTA_MIN[i].to_i64() } else { NB_DELTA_MIN[i].to_i64() } }
+
+/// Where the probabilities of each residual start, and how much it follows its neighbour.
+priv fn residual_rules(wide: bool, shape: u64) -> (Vec<u64>, Vec<i64>) {
+    let order = order_of(wide)
+    let starts: Vec<u64> = []
+    let follow: Vec<i64> = []
+    for i in 0..order / 2u64 {
+        let at = shape * order / 2u64 + i
+        let e = if wide { WB_CB2_SELECT[at] } else { NB_CB2_SELECT[at] }.to_u64()
+        for half in 0..2u64 {
+            let bits = e >> (4u64 * half)
+            starts.push((bits >> 1u64 & 7u64) * 9u64)
+            let p = 2u64 * i + half + (bits & 1u64) * (order - 1u64)
+            follow.push(if wide { WB_PRED[p] } else { NB_PRED[p] }.to_i64())
+        }
+    }
+    (move starts, move follow)
+}
+
+/// Reads the line frequencies of a frame, in 1/32768 of half the sample rate.
+priv fn read_lines(mut rc: RangeCoder, wide: bool, voiced: bool) -> Vec<i64> {
+    let order = order_of(wide)
+    let from = if voiced { 32u64 } else { 0u64 }
+    let shape = if wide { rc.icdf(0u64, WB_CB1_ICDF, from, 8u64) } else { rc.icdf(0u64, NB_CB1_ICDF, from, 8u64) }
+    let (starts, follow) = residual_rules(wide, shape)
+    let steps: Vec<i64> = []
+    for i in 0..order {
+        let s = if wide { rc.icdf(0u64, WB_CB2_ICDF, starts[i], 8u64) } else { rc.icdf(0u64, NB_CB2_ICDF, starts[i], 8u64) }.to_i64()
+        if s == 0i64 { s = s - rc.icdf(0u64, NLSF_EXT_ICDF, 0u64, 8u64).to_i64() } else if s == 8i64 { s += rc.icdf(0u64, NLSF_EXT_ICDF, 0u64, 8u64).to_i64() }
+        steps.push(s - 4i64)
+    }
+    let out: Vec<i64> = Vec.filled(order, 0i64)
+    let r = 0i64
+    for back in 0..order {
+        let i = order - 1u64 - back
+        let guess = r * follow[i] >> 8i64
+        r = steps[i] << 10i64
+        if r > 0i64 { r = r - 102i64 } else if r < 0i64 { r += 102i64 }
+        r = guess + mul_wb(r, if wide { 9830i64 } else { 11796i64 })
+        let weight = if wide { WB_WEIGHT[shape * order + i] } else { NB_WEIGHT[shape * order + i] }.to_i64()
+        let centre = if wide { WB_CB1[shape * order + i] } else { NB_CB1[shape * order + i] }.to_i64()
+        out[i] = limit((r << 14i64) / weight + (centre << 7i64), 0i64, 32767i64)
+    }
+    keep_apart(mut out, wide)
+    out
+}
+
+/// Moves lines that are too close until the filter is stable.
+fn keep_apart(mut x: Vec<i64>, wide: bool) {
+    let n = x.len()
+    for _round in 0..20u64 {
+        let worst = x[0] - floor_of(wide, 0u64)
+        let at = 0u64
+        for i in 1..n + 1u64 {
+            let here = if i == n { 32768i64 } else { x[i] }
+            let d = here - (x[i - 1u64] + floor_of(wide, i))
+            if d < worst { worst = d; at = i }
+        }
+        if worst >= 0i64 { return }
+        if at == 0u64 { x[0] = floor_of(wide, 0u64) } else if at == n { x[n - 1u64] = 32768i64 - floor_of(wide, n) } else {
+            let gap = floor_of(wide, at)
+            let low = gap >> 1i64
+            for k in 0..at { low += floor_of(wide, k) }
+            let high = 32768i64 - (gap >> 1i64)
+            for k in at + 1u64..n + 1u64 { high = high - floor_of(wide, k) }
+            let middle = limit(round_shift(x[at - 1u64] + x[at], 1i64), low, high)
+            x[at - 1u64] = middle - (gap >> 1i64)
+            x[at] = x[at - 1u64] + gap
+        }
+    }
+    for i in 1..n {
+        let j = i
+        while j > 0u64 && x[j - 1u64] > x[j] { let t = x[j]; x[j] = x[j - 1u64]; x[j - 1u64] = t; j = j - 1u64 }
+    }
+    x[0] = std.num.max<i64>(x[0], floor_of(wide, 0u64))
+    for i in 1..n { x[i] = std.num.max<i64>(x[i], sat16(x[i - 1u64] + floor_of(wide, i))) }
+    x[n - 1u64] = std.num.min<i64>(x[n - 1u64], 32768i64 - floor_of(wide, n))
+    for back in 1..n { let i = n - 1u64 - back; x[i] = std.num.min<i64>(x[i], x[i + 1u64] - floor_of(wide, i + 1u64)) }
+}
+
+const ORDER_16: [u64; 16] = [0u64, 15u64, 8u64, 7u64, 4u64, 11u64, 12u64, 3u64, 2u64, 13u64, 10u64, 5u64, 6u64, 9u64, 14u64, 1u64]
+const ORDER_10: [u64; 10] = [0u64, 9u64, 6u64, 3u64, 4u64, 5u64, 8u64, 1u64, 2u64, 7u64]
+
+priv fn grow_poly(cosines: [i64], from: u64, half: u64) -> Vec<i64> {
+    let out: Vec<i64> = Vec.filled(half + 1u64, 0i64)
+    out[0] = 65536i64
+    out[1] = 0i64 - cosines[from]
+    for k in 1..half {
+        let f = cosines[from + 2u64 * k]
+        out[k + 1u64] = wrap32((out[k - 1u64] << 1i64) - round_shift(f * out[k], 16i64))
+        for back in 0..k - 1u64 {
+            let n = k - back
+            out[n] = wrap32(out[n] + out[n - 2u64] - round_shift(f * out[n - 1u64], 16i64))
+        }
+        out[1] = wrap32(out[1] - f)
+    }
+    out
+}
+
+/// Pulls every pole of the filter towards zero.
+priv fn soften(mut a: Vec<i64>, chirp: i64) {
+    let c = chirp
+    let step = chirp - 65536i64
+    for i in 0..a.len() {
+        a[i] = mul_ww(c, a[i])
+        c += round_shift(c * step, 16i64)
+    }
+}
+
+/// True when the filter does not ring for ever.
+priv fn is_stable(filter: [i64]) -> bool {
+    let n = filter.len()
+    let sum = 0i64
+    let a: Vec<i64> = []
+    for v in filter { sum += v; a.push(v << 12i64) }
+    if sum >= 4096i64 { return false }
+    let gain = 1073741824i64
+    for back in 0..n {
+        let k = n - 1u64 - back
+        if a[k] > 16773022i64 || a[k] < -16773022i64 { return false }
+        let rc = 0i64 - (a[k] << 7i64)
+        let keep = 1073741824i64 - (rc * rc >> 32i64)
+        gain = (gain * keep >> 32i64) << 2i64
+        if gain < 107374i64 { return false }
+        if k == 0u64 { break }
+        let q = ilog(size_of(keep).to_u64()).to_i64()
+        let up = invert(keep, q + 30i64)
+        for i in 0..(k + 1u64) >> 1u64 {
+            let (x, y) = (a[i], a[k - i - 1u64])
+            let p = round_shift(sat32(x - round_shift(y * rc, 31i64)) * up, q)
+            let r = round_shift(sat32(y - round_shift(x * rc, 31i64)) * up, q)
+            if p != sat32(p) || r != sat32(r) { return false }
+            a[i] = p
+            a[k - i - 1u64] = r
+        }
+    }
+    true
+}
+
+/// The prediction filter that has these line frequencies, with 12 fraction bits.
+fn lines_to_filter(lines: [i64]) -> Vec<i64> {
+    let n = lines.len()
+    let half = n / 2u64
+    let cosines: Vec<i64> = Vec.filled(n, 0i64)
+    for k in 0..n {
+        let i = (lines[k] >> 8i64).to_u64()
+        let c = LSF_COS[i].to_i64()
+        cosines[if n == 16u64 { ORDER_16[k] } else { ORDER_10[k] }] = round_shift((c << 8i64) + (LSF_COS[i + 1u64].to_i64() - c) * (lines[k] & 255i64), 4i64)
+    }
+    let p = grow_poly(cosines, 0u64, half)
+    let q = grow_poly(cosines, 1u64, half)
+    let a: Vec<i64> = Vec.filled(n, 0i64)
+    for k in 0..half {
+        let (s, d) = (p[k + 1u64] + p[k], q[k + 1u64] - q[k])
+        a[k] = wrap32(0i64 - d - s)
+        a[n - 1u64 - k] = wrap32(d - s)
+    }
+    let out = fit_filter(mut a)
+    for i in 0..16i64 {
+        if is_stable(out) { break }
+        soften(mut a, 65536i64 - (2i64 << i))
+        for k in 0..n { out[k] = wrap16(round_shift(a[k], 5i64)) }
+    }
+    out
+}
+
+/// Rounds to 12 fraction bits, softening the filter first when it would not fit.
+priv fn fit_filter(mut a: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for _round in 0..10u64 {
+        let (top, at) = (0i64, 0u64)
+        for k in 0..a.len() { if size_of(a[k]) > top { top = size_of(a[k]); at = k } }
+        top = round_shift(top, 5i64)
+        if top <= 32767i64 {
+            for v in a { out.push(wrap16(round_shift(v, 5i64))) }
+            return out
+        }
+        top = std.num.min<i64>(top, 163838i64)
+        soften(mut a, 65470i64 - ((top - 32767i64) << 14i64) / (top * (at.to_i64() + 1i64) >> 2i64))
+    }
+    for k in 0..a.len() { out.push(sat16(round_shift(a[k], 5i64))); a[k] = out[k] << 5i64 }
+    out
+}

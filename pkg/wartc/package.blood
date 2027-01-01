@@ -1,0 +1,11 @@
+/// Pure building blocks of a voice call: RTP, SRTP (RFC 3711), STUN (RFC 8489), the contract of a
+/// network path, and the buffer that puts late and lost sound in order. No sockets, no clock.
+Package {
+    name: "wartc"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "wacrypto", source: .Path { path: "../wacrypto" } }
+        Dep { name: "waaudio", source: .Path { path: "../waaudio" } }
+    ]
+}

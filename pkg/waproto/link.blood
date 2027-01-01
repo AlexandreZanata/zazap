@@ -1,0 +1,346 @@
+/// Messages that open a connection and link a device: the handshake, the server's certificates,
+/// the client's introduction and the proof the phone signs.
+namespace waproto
+
+@derive(Eq, Show)
+pub struct ServerHello { pub ephemeral: Vec<u8>, pub sealed_static: Vec<u8>, pub sealed_payload: Vec<u8> }
+
+@derive(Eq, Show)
+pub struct ClientFinish { pub sealed_static: Vec<u8>, pub sealed_payload: Vec<u8> }
+
+/// One certificate as sent: the signed bytes and the signature over them.
+@derive(Eq, Show)
+pub struct NoiseCertificate { pub details: Vec<u8>, pub signature: Vec<u8> }
+
+@derive(Eq, Show)
+pub struct CertChain { pub leaf: NoiseCertificate, pub intermediate: NoiseCertificate }
+
+@derive(Eq, Show)
+pub struct CertDetails { pub serial: Option<u32>, pub issuer: Option<u32>, pub key: Vec<u8> }
+
+/// Version of WhatsApp Web the client says it is.
+@derive(Copy, Eq, Show)
+pub struct WebVersion { pub primary: u32, pub secondary: u32, pub tertiary: u32 }
+
+pub fn WebVersion.text(v: WebVersion) -> str { "${v.primary}.${v.secondary}.${v.tertiary}" }
+
+/// Public half of the keys a new device registers.
+@derive(Eq, Show)
+pub struct DeviceKeys {
+    pub registration_id: u32,
+    pub identity: Vec<u8>,
+    pub signed_id: u32,
+    pub signed_key: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// What the client says about itself inside the handshake.
+@derive(Eq, Show)
+pub struct Introduction {
+    /// Phone number and device number of a linked account; `.None` when registering.
+    pub account: Option<(u64, u32)>,
+    pub passive: bool,
+    pub version: Option<WebVersion>,
+    pub keys: Option<DeviceKeys>,
+    pub build_hash: Vec<u8>,
+    pub device_props: Vec<u8>,
+}
+
+/// Seal over a device identity, made with the secret shown in the QR code.
+@derive(Eq, Show)
+pub struct SealedIdentity { pub details: Vec<u8>, pub hmac: Vec<u8>, pub account_type: u32 }
+
+@derive(Eq, Show)
+pub struct SignedIdentity { pub details: Vec<u8>, pub account_key: Vec<u8>, pub account_signature: Vec<u8>, pub device_signature: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub struct DeviceIdentity { pub raw_id: u32, pub timestamp: u64, pub key_index: u32, pub account_type: u32, pub device_type: u32 }
+
+priv const WEB_PLATFORM: u64 = 14u64
+priv const DESKTOP_APP: u64 = 7u64
+
+/// One field of a message: its number, its bytes when it has a length, its number otherwise.
+priv struct Field { at: u64, bytes: Vec<u8>, value: u64, sized: bool }
+
+/// Splits a message into fields, so each decoder only picks the ones it knows.
+priv fn fields_of(data: [u8]) -> Vec<Field> fails { WireError } {
+    let out: Vec<Field> = []
+    let pos = 0u64
+    while pos < data.len() {
+        let k = read_key(data, mut pos)?
+        if k.wire == 2u8 { out.push(Field { at: k.field, bytes: read_bytes_value(data, mut pos)?, value: 0u64, sized: true }) }
+        else if k.wire == 0u8 { out.push(Field { at: k.field, bytes: [], value: read_varint(data, mut pos)?, sized: false }) }
+        else { skip_field(data, mut pos, k.wire)? }
+    }
+    out
+}
+
+/// The last field wins, as protobuf asks.
+priv fn sized_at(fields: [Field], at: u64) -> Option<Vec<u8>> fails { WireError } {
+    let out: Option<Vec<u8>> = .None
+    for f in fields {
+        if f.at != at { continue }
+        if !f.sized { fail WireError { kind: WireErrorKind.InvalidWireType } }
+        out = .Some(f.bytes.clone())
+    }
+    out
+}
+
+priv fn number_at(fields: [Field], at: u64) -> Option<u64> fails { WireError } {
+    let out: Option<u64> = .None
+    for f in fields {
+        if f.at != at { continue }
+        if f.sized { fail WireError { kind: WireErrorKind.InvalidWireType } }
+        out = .Some(f.value)
+    }
+    out
+}
+
+priv fn small_at(fields: [Field], at: u64) -> Option<u32> fails { WireError } {
+    let v = number_at(fields, at)? ?? return .None
+    if v > 0xFFFF_FFFFu64 { fail WireError { kind: WireErrorKind.VarintOverflow } }
+    .Some(v.to_u32())
+}
+
+// ---- Handshake ----
+
+priv const CLIENT_HELLO: u64 = 2u64
+priv const SERVER_HELLO: u64 = 3u64
+priv const CLIENT_FINISH: u64 = 4u64
+
+pub fn encode_client_hello(ephemeral: [u8]) -> Vec<u8> fails { WireError } {
+    let inner: Vec<u8> = []
+    write_bytes_field(mut inner, 1u64, ephemeral)?
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, CLIENT_HELLO, inner)?
+    out
+}
+
+/// The client's public key.
+pub fn decode_client_hello(data: [u8]) -> Vec<u8> fails { WireError } {
+    let inner = sized_at(fields_of(data)?, CLIENT_HELLO)? ?? { fail WireError { kind: WireErrorKind.Truncated } }
+    sized_at(fields_of(inner)?, 1u64)? ?? { fail WireError { kind: WireErrorKind.Truncated } }
+}
+
+pub fn encode_server_hello(h: ServerHello) -> Vec<u8> fails { WireError } {
+    let inner: Vec<u8> = []
+    write_bytes_field(mut inner, 1u64, h.ephemeral)?
+    write_bytes_field(mut inner, 2u64, h.sealed_static)?
+    write_bytes_field(mut inner, 3u64, h.sealed_payload)?
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, SERVER_HELLO, inner)?
+    out
+}
+
+pub fn decode_server_hello(data: [u8]) -> ServerHello fails { WireError } {
+    let f = fields_of(sized_at(fields_of(data)?, SERVER_HELLO)? ?? { fail WireError { kind: WireErrorKind.Truncated } })?
+    ServerHello { ephemeral: sized_at(f, 1u64)? ?? [], sealed_static: sized_at(f, 2u64)? ?? [], sealed_payload: sized_at(f, 3u64)? ?? [] }
+}
+
+pub fn encode_client_finish(h: ClientFinish) -> Vec<u8> fails { WireError } {
+    let inner: Vec<u8> = []
+    write_bytes_field(mut inner, 1u64, h.sealed_static)?
+    write_bytes_field(mut inner, 2u64, h.sealed_payload)?
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, CLIENT_FINISH, inner)?
+    out
+}
+
+pub fn decode_client_finish(data: [u8]) -> ClientFinish fails { WireError } {
+    let f = fields_of(sized_at(fields_of(data)?, CLIENT_FINISH)? ?? { fail WireError { kind: WireErrorKind.Truncated } })?
+    ClientFinish { sealed_static: sized_at(f, 1u64)? ?? [], sealed_payload: sized_at(f, 2u64)? ?? [] }
+}
+
+// ---- Certificates ----
+
+priv fn encode_certificate(c: NoiseCertificate) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, 1u64, c.details)?
+    write_bytes_field(mut out, 2u64, c.signature)?
+    out
+}
+
+priv fn decode_certificate(data: [u8]) -> NoiseCertificate fails { WireError } {
+    let f = fields_of(data)?
+    NoiseCertificate { details: sized_at(f, 1u64)? ?? [], signature: sized_at(f, 2u64)? ?? [] }
+}
+
+pub fn encode_cert_chain(c: CertChain) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, 1u64, encode_certificate(c.leaf)?)?
+    write_bytes_field(mut out, 2u64, encode_certificate(c.intermediate)?)?
+    out
+}
+
+pub fn decode_cert_chain(data: [u8]) -> CertChain fails { WireError } {
+    let f = fields_of(data)?
+    CertChain { leaf: decode_certificate(sized_at(f, 1u64)? ?? [])?, intermediate: decode_certificate(sized_at(f, 2u64)? ?? [])? }
+}
+
+pub fn encode_cert_details(d: CertDetails) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    if d.serial is .Some(v) { write_varint_field(mut out, 1u64, v.to_u64())? }
+    if d.issuer is .Some(v) { write_varint_field(mut out, 2u64, v.to_u64())? }
+    write_bytes_field(mut out, 3u64, d.key)?
+    out
+}
+
+pub fn decode_cert_details(data: [u8]) -> CertDetails fails { WireError } {
+    let f = fields_of(data)?
+    CertDetails { serial: small_at(f, 1u64)?, issuer: small_at(f, 2u64)?, key: sized_at(f, 3u64)? ?? [] }
+}
+
+// ---- Introduction ----
+
+priv fn big_endian(v: u32, bytes: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..bytes { out.push_byte(((v.to_u64() >> ((bytes - 1u64 - i) * 8u64)) & 255u64).to_u8()) }
+    out
+}
+
+priv fn from_big_endian(b: [u8]) -> u32 fails { WireError } {
+    if b.len() > 4u64 { fail WireError { kind: WireErrorKind.LengthTooLarge } }
+    let v = 0u32
+    for x in b { v = (v << 8u32) | x.to_u32() }
+    v
+}
+
+priv fn encode_version(v: WebVersion) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_varint_field(mut out, 1u64, v.primary.to_u64())?
+    write_varint_field(mut out, 2u64, v.secondary.to_u64())?
+    write_varint_field(mut out, 3u64, v.tertiary.to_u64())?
+    out
+}
+
+/// How the phone lists this device, and which history it may send.
+pub fn encode_device_props(os: str, version: WebVersion) -> Vec<u8> fails { WireError } {
+    let history: Vec<u8> = []
+    write_varint_field(mut history, 3u64, 10_240u64)?
+    write_bool_field(mut history, 4u64, true)?
+    write_bool_field(mut history, 6u64, false)?
+    let out: Vec<u8> = []
+    write_string_field(mut out, 1u64, os)?
+    write_bytes_field(mut out, 2u64, encode_version(version)?)?
+    write_varint_field(mut out, 3u64, DESKTOP_APP)?
+    write_bool_field(mut out, 4u64, false)?
+    write_bytes_field(mut out, 5u64, history)?
+    out
+}
+
+priv fn encode_web_agent(version: WebVersion) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_varint_field(mut out, 1u64, WEB_PLATFORM)?
+    write_bytes_field(mut out, 2u64, encode_version(version)?)?
+    write_string_field(mut out, 3u64, "000")?
+    write_string_field(mut out, 4u64, "000")?
+    write_string_field(mut out, 5u64, "0.1")?
+    write_string_field(mut out, 7u64, "Desktop")?
+    write_string_field(mut out, 8u64, "0.1")?
+    write_varint_field(mut out, 10u64, 0u64)?
+    write_string_field(mut out, 11u64, "en")?
+    write_string_field(mut out, 12u64, "US")?
+    out
+}
+
+priv fn encode_device_keys(k: DeviceKeys, build_hash: [u8], device_props: [u8]) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, 1u64, big_endian(k.registration_id, 4u64))?
+    write_bytes_field(mut out, 2u64, [5u8])?
+    write_bytes_field(mut out, 3u64, k.identity)?
+    write_bytes_field(mut out, 4u64, big_endian(k.signed_id, 3u64))?
+    write_bytes_field(mut out, 5u64, k.signed_key)?
+    write_bytes_field(mut out, 6u64, k.signature)?
+    write_bytes_field(mut out, 7u64, build_hash)?
+    write_bytes_field(mut out, 8u64, device_props)?
+    out
+}
+
+pub fn encode_introduction(x: Introduction) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    if x.account is .Some(a) { write_varint_field(mut out, 1u64, a.0)? }
+    write_bool_field(mut out, 3u64, x.passive)?
+    if x.version is .Some(v) { write_bytes_field(mut out, 5u64, encode_web_agent(v)?)? }
+    // A browser, the only kind accepted from every system.
+    let web: Vec<u8> = []
+    write_varint_field(mut web, 4u64, 0u64)?
+    write_bytes_field(mut out, 6u64, web)?
+    write_varint_field(mut out, 12u64, 1u64)?
+    write_varint_field(mut out, 13u64, 1u64)?
+    if x.account is .Some(a) { write_varint_field(mut out, 18u64, a.1.to_u64())? }
+    if x.keys is .Some(k) { write_bytes_field(mut out, 19u64, encode_device_keys(k, x.build_hash, x.device_props)?)? }
+    write_bool_field(mut out, 33u64, x.passive)?
+    if x.account is .Some(_) { write_bool_field(mut out, 41u64, false)? }
+    out
+}
+
+/// Reads back what a server would see; used by the simulated servers of the tests.
+pub fn decode_introduction(data: [u8]) -> Introduction fails { WireError } {
+    let f = fields_of(data)?
+    let account: Option<(u64, u32)> = match number_at(f, 1u64)? { .Some(user) => .Some((user, small_at(f, 18u64)? ?? 0u32)), .None => .None }
+    let version: Option<WebVersion> = .None
+    if sized_at(f, 5u64)? is .Some(agent) {
+        if sized_at(fields_of(agent)?, 2u64)? is .Some(raw) {
+            let v = fields_of(raw)?
+            version = .Some(WebVersion { primary: small_at(v, 1u64)? ?? 0u32, secondary: small_at(v, 2u64)? ?? 0u32, tertiary: small_at(v, 3u64)? ?? 0u32 })
+        }
+    }
+    let keys: Option<DeviceKeys> = .None
+    let hash: Vec<u8> = []
+    let props: Vec<u8> = []
+    if sized_at(f, 19u64)? is .Some(raw) {
+        let k = fields_of(raw)?
+        keys = .Some(DeviceKeys {
+            registration_id: from_big_endian(sized_at(k, 1u64)? ?? [])?, identity: sized_at(k, 3u64)? ?? [],
+            signed_id: from_big_endian(sized_at(k, 4u64)? ?? [])?, signed_key: sized_at(k, 5u64)? ?? [], signature: sized_at(k, 6u64)? ?? [],
+        })
+        hash = sized_at(k, 7u64)? ?? []
+        props = sized_at(k, 8u64)? ?? []
+    }
+    Introduction { account, passive: number_at(f, 3u64)? == .Some(1u64), version, keys, build_hash: hash, device_props: props }
+}
+
+// ---- Proof from the phone ----
+
+pub fn encode_sealed_identity(s: SealedIdentity) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, 1u64, s.details)?
+    write_bytes_field(mut out, 2u64, s.hmac)?
+    if s.account_type != 0u32 { write_varint_field(mut out, 3u64, s.account_type.to_u64())? }
+    out
+}
+
+pub fn decode_sealed_identity(data: [u8]) -> SealedIdentity fails { WireError } {
+    let f = fields_of(data)?
+    SealedIdentity { details: sized_at(f, 1u64)? ?? [], hmac: sized_at(f, 2u64)? ?? [], account_type: small_at(f, 3u64)? ?? 0u32 }
+}
+
+/// Empty parts are left out: the answer to the server omits the account key.
+pub fn encode_signed_identity(s: SignedIdentity) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_bytes_field(mut out, 1u64, s.details)?
+    if !s.account_key.is_empty() { write_bytes_field(mut out, 2u64, s.account_key)? }
+    if !s.account_signature.is_empty() { write_bytes_field(mut out, 3u64, s.account_signature)? }
+    if !s.device_signature.is_empty() { write_bytes_field(mut out, 4u64, s.device_signature)? }
+    out
+}
+
+pub fn decode_signed_identity(data: [u8]) -> SignedIdentity fails { WireError } {
+    let f = fields_of(data)?
+    SignedIdentity { details: sized_at(f, 1u64)? ?? [], account_key: sized_at(f, 2u64)? ?? [], account_signature: sized_at(f, 3u64)? ?? [], device_signature: sized_at(f, 4u64)? ?? [] }
+}
+
+pub fn encode_device_identity(d: DeviceIdentity) -> Vec<u8> fails { WireError } {
+    let out: Vec<u8> = []
+    write_varint_field(mut out, 1u64, d.raw_id.to_u64())?
+    write_varint_field(mut out, 2u64, d.timestamp)?
+    write_varint_field(mut out, 3u64, d.key_index.to_u64())?
+    if d.account_type != 0u32 { write_varint_field(mut out, 4u64, d.account_type.to_u64())? }
+    if d.device_type != 0u32 { write_varint_field(mut out, 5u64, d.device_type.to_u64())? }
+    out
+}
+
+pub fn decode_device_identity(data: [u8]) -> DeviceIdentity fails { WireError } {
+    let f = fields_of(data)?
+    DeviceIdentity { raw_id: small_at(f, 1u64)? ?? 0u32, timestamp: number_at(f, 2u64)? ?? 0u64, key_index: small_at(f, 3u64)? ?? 0u32, account_type: small_at(f, 4u64)? ?? 0u32, device_type: small_at(f, 5u64)? ?? 0u32 }
+}

@@ -13,9 +13,10 @@ priv fn expected_lock_state(s: LockState, e: LockEvent) -> Option<LockState> {
         LockState.Locked => match e {
             LockEvent.UnlockSuccess => .Some(LockState.Unlocked),
             LockEvent.UnlockFail => .Some(LockState.LockedOut),
+            LockEvent.Erase => .Some(LockState.Unconfigured),
             _ => .None,
         },
-        LockState.LockedOut => match e { LockEvent.Reset => .Some(LockState.Locked), _ => .None },
+        LockState.LockedOut => match e { LockEvent.Reset => .Some(LockState.Locked), LockEvent.Erase => .Some(LockState.Unconfigured), _ => .None },
     }
 }
 
@@ -40,10 +41,10 @@ priv fn expected_notification_state(s: NotificationState, e: NotificationEvent) 
     }
 }
 
-test "lock contract covers all 24 and notification contract all 49 state-event pairs" {
+test "lock contract covers all 28 and notification contract all 49 state-event pairs" {
     let ls = all_lock_states()
     let le = all_lock_events()
-    assert ls.len() == 4u64 && le.len() == 6u64
+    assert ls.len() == 4u64 && le.len() == 7u64
     let lvalid = 0u64
     let linvalid = 0u64
     for st in ls {
@@ -61,7 +62,7 @@ test "lock contract covers all 24 and notification contract all 49 state-event p
             }
         }
     }
-    assert ls.len() * le.len() == 24u64 && lvalid == 6u64 && linvalid == 18u64
+    assert ls.len() * le.len() == 28u64 && lvalid == 8u64 && linvalid == 20u64
     assert lock_state_label(LockState.LockedOut) == "locked-out"
 
     let ns = all_notification_states()
@@ -165,6 +166,20 @@ test "settings validation/prefs round-trip, theme/locale, zoom, proxy and PBKDF2
     assert decoded.proxy.mode is ProxyMode.Http && decoded.proxy.host == "proxy.example" && decoded.proxy.port == 8080u16
     assert decoded.proxy.username == "user" && decoded.proxy.password == "runtime-secret"
     assert validate_settings(decoded)
+    // What was saved can be used for a real connection, and only asks for the password.
+    match proxy_from_settings(encoded) {
+        .Some(found) => { assert found.1 && found.0.mode is ProxyMode.Http && found.0.host == "proxy.example" && found.0.port == 8080u16 && found.0.username == "user" && found.0.password.is_empty() }
+        .None => assert false,
+    }
+    match proxy_from_settings(settings_encode(default_settings())?) { .Some(found) => { assert !found.1 && found.0.mode is ProxyMode.Direct }, .None => assert false }
+    let socks = "proxy_mode=socks5\nproxy_host=127.0.0.1\nproxy_port=9050\nproxy_user=\nproxy_auth_set=0\nspell_langs=\n"
+    match proxy_from_settings(socks) { .Some(found) => { assert !found.1 && found.0.mode is ProxyMode.Socks5 && found.0.port == 9050u16 }, .None => assert false }
+    // Anything doubtful is an error and never a direct connection.
+    for (old, new) in [
+        ("socks5", "SOCKS5"), ("socks5", "socks5\r"), ("socks5", "direct"), ("proxy_mode=socks5\n", ""), ("9050", "90500"), ("9050", "0"), ("9050", "http"),
+        ("127.0.0.1", ""), ("127.0.0.1", "a b"), ("proxy_user=", "proxy_user=ana"), ("auth_set=0", "auth_set=1"), ("auth_set=0", "auth_set=yes"), ("proxy_host", "proxy_hots"), ("proxy_user=", "proxy_user"),
+    ] { assert socks.contains(old) && proxy_from_settings(socks.replace(old, new)) is .None }
+    assert proxy_from_settings("") is .None
     let fallback = settings_decode("zoom=999\nprofile=BAD\ntheme=nope\nunknown=1\n")
     assert fallback.zoom_percent == 100u32 && fallback.profile_name == "default" && fallback.theme is ThemeChoice.ClassicDark
     let mut_bad = default_settings()

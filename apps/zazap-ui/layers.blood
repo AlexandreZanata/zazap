@@ -1,0 +1,333 @@
+/// Floating layers over the window: menus, attach form, emoji, call, preview and tooltips.
+namespace zazap_ui_app
+
+pub const MENU_W: f32 = 196.0
+
+fn popup_panel_id() -> ui.Id { ui.key("window").child("layers").child("popup").child("place").child("panel") }
+fn attach_field_id() -> ui.Id { popup_panel_id().child("attach-path").child("field") }
+
+/// Where the keyboard lands when a popup opens: its first control, or the safe answer of a question.
+fn popup_entry(s: zazap_ui.AppState) -> Option<ui.Id> {
+    let panel = popup_panel_id()
+    match s.overlay {
+        zazap_ui.Overlay.None => .None,
+        zazap_ui.Overlay.MainMenu => .Some(panel.child(if zazap_ui.is_narrow_screen(s.screen) { "go-chats" } else { "go-calls" })),
+        zazap_ui.Overlay.ChatMenu => .Some(panel.child("mute")),
+        zazap_ui.Overlay.CallMenu => .Some(panel.child("voice")),
+        zazap_ui.Overlay.MessageMenu(_) => .Some(panel.child("copy")),
+        zazap_ui.Overlay.Attach => .Some(attach_field_id()),
+        zazap_ui.Overlay.Emoji => .Some(panel.child("emoji-row-0").child("emoji-0")),
+        zazap_ui.Overlay.ConfirmUnlink => .Some(panel.child("actions").child("keep")),
+    }
+}
+
+/// The control that opened a popup; Escape gives the keyboard back to it.
+fn popup_opener(open: zazap_ui.Overlay) -> Option<ui.Id> {
+    let head = root_id().child("chat").child("chat-header")
+    let bar = root_id().child("chat").child("chat-body").child("chat-content").child("composer-wrap").child("composer")
+    match open {
+        zazap_ui.Overlay.MainMenu => .Some(root_id().child("sidebar").child("brand-row").child("more")),
+        zazap_ui.Overlay.ChatMenu => .Some(head.child("head-more")),
+        zazap_ui.Overlay.CallMenu => .Some(head.child("chevron")),
+        zazap_ui.Overlay.Attach => .Some(bar.child("plus")),
+        zazap_ui.Overlay.Emoji => .Some(bar.child("smile")),
+        zazap_ui.Overlay.None | zazap_ui.Overlay.MessageMenu(_) | zazap_ui.Overlay.ConfirmUnlink => .None,
+    }
+}
+
+fn layers(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let calling = !(s.call.phase is wacall.CallPhase.Idle)
+    let previewing = !(s.preview.phase is zazap_ui.PreviewPhase.Closed)
+    let st = window_style(mut v, d, .None)
+    v.stack("layers", ui.Box { w: fx(l.width), h: fx(l.height), align: .Start, justify: .Start, style: st }) { mut v =>
+        if calling { draw_call(mut v, d, s, l) } else if previewing { draw_preview(mut v, d, s, l) } else if s.overlay is zazap_ui.Overlay.None { tooltips(mut v, s, l) } else { popup(mut v, d, s, l) }
+    }
+}
+
+/// Position of the open menu: left edge, distance from the top, or from the bottom when `up`.
+priv struct Spot { x: f32, y: f32, w: f32, up: bool, middle: bool, name: str }
+
+priv fn spot(s: zazap_ui.AppState, l: zazap_ui.FrameLayout) -> Spot {
+    let above = l.composer_h + zazap_ui.composer_extra(s) + l.composer_inset_bottom + 6.0
+    match s.overlay {
+        zazap_ui.Overlay.MainMenu => Spot { x: l.rail_w + l.sidebar_w - MENU_W - 6.0, y: 38.0, w: MENU_W, up: false, middle: false, name: say(s, "Mais opções") },
+        zazap_ui.Overlay.ChatMenu => Spot { x: l.width - MENU_W - 6.0, y: 40.0, w: MENU_W, up: false, middle: false, name: say(s, "Opções da conversa") },
+        zazap_ui.Overlay.CallMenu => Spot { x: l.width - MENU_W - if l.narrow { 6.0 } else { 74.0 }, y: 40.0, w: MENU_W, up: false, middle: false, name: say(s, "Ligar") },
+        zazap_ui.Overlay.Attach => Spot { x: l.chat_x + 9.5, y: above, w: std.num.min<f32>(300.0, l.chat_w - 20.0), up: true, middle: false, name: say(s, "Anexar arquivo") },
+        zazap_ui.Overlay.Emoji => Spot { x: l.chat_x + 9.5, y: above, w: 252.0, up: true, middle: false, name: say(s, "Emojis") },
+        zazap_ui.Overlay.ConfirmUnlink => Spot { x: 0.0, y: 0.0, w: 300.0, up: false, middle: true, name: say(s, "Desvincular este dispositivo") },
+        _ => Spot { x: 0.0, y: 0.0, w: 230.0, up: false, middle: true, name: say(s, "Ações da mensagem") },
+    }
+}
+
+priv fn popup(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let at = spot(s, l)
+    let shade = if at.middle { Option<ui.Color>.Some(col(0x000000u32).with_alpha(0.45)) } else { Option<ui.Color>.None }
+    let cover = v.style(ui.Style { overlay: true, blocks_input: true })
+    v.stack("popup", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Start, style: cover }) { mut v =>
+        escape_key(mut v)
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: shade }) })
+        // Any clickable node is a Tab stop in this toolkit, so the area outside is a named button.
+        as_button(mut v, say(s, "Fechar"), act(zazap_ui.AppEvent.CloseOverlay))
+        let pad = if at.middle { insets(0.0, 0.0, 0.0, 0.0) } else if at.up { insets(at.x, 0.0, 0.0, at.y) } else { insets(at.x, at.y, 0.0, 0.0) }
+        v.col("place", ui.Box { w: .Fill, h: .Fill, align: if at.middle { .Center } else { .Start }, justify: if at.middle { .Center } else if at.up { .End } else { .Start }, pad }) { mut v =>
+            let st = v.style(ui.Style {
+                overlay: true, blocks_input: true, bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))), radius: 9.0, border_w: 0.75, border: .Some(col(hue(t, zazap_ui.ColorRole.Divider))),
+                shadow_blur: 16.0, shadow_dy: 5.0, shadow_alpha: 0.28,
+            })
+            v.col("panel", ui.Box { w: fx(at.w), h: .Hug, gap: 1.0, style: st, pad: insets(5.0, 5.0, 5.0, 5.0) }) { mut v =>
+                match s.overlay {
+                    zazap_ui.Overlay.MainMenu => main_menu(mut v, s, l),
+                    zazap_ui.Overlay.ChatMenu => chat_menu(mut v, s),
+                    zazap_ui.Overlay.CallMenu => call_menu(mut v, s),
+                    zazap_ui.Overlay.Attach => attach_form(mut v, s),
+                    zazap_ui.Overlay.Emoji => emoji_grid(mut v, d, s),
+                    zazap_ui.Overlay.MessageMenu(id) => message_menu(mut v, d, s, id),
+                    zazap_ui.Overlay.ConfirmUnlink => confirm_unlink(mut v, s),
+                    zazap_ui.Overlay.None => {}
+                }
+            }
+            v.describe_dialog()
+            v.describe_label(at.name)
+        }
+    }
+}
+
+priv fn menu_item(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, text: str, danger: bool, move msg: Msg) {
+    let fill = col(hue(t, zazap_ui.ColorRole.Selected))
+    let role = if danger { zazap_ui.ColorRole.Danger } else { zazap_ui.ColorRole.Text }
+    v.row(key, ui.Box { w: .Fill, h: fx(30.0), gap: 9.0, align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0), style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) }) }) { mut v =>
+        icon(mut v, "icon", kind, 18.0, hue(t, role))
+        label(mut v, "text", text, t, role, 10.5, ui.FACE_REGULAR)
+    }
+    as_button(mut v, text, move msg)
+}
+
+priv fn menu_line(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str) {
+    v.col(key, ui.Box { w: .Fill, h: fx(7.0), justify: .Center }) { mut v => hairline(mut v, t, "line", zazap_ui.ColorRole.Divider) }
+    v.decorative()
+}
+
+priv fn main_menu(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    if l.narrow {
+        // Without a rail this menu is the way into every section.
+        for sec in zazap_ui.all_sections() { menu_item(mut v, t, "go-${zazap_ui.section_key(sec)}", section_icon(sec), section_name(s, sec), false, act(zazap_ui.AppEvent.OpenSection(sec))) }
+    } else {
+        for sec in [zazap_ui.Section.Calls, zazap_ui.Section.Business] { menu_item(mut v, t, "go-${zazap_ui.section_key(sec)}", section_icon(sec), section_name(s, sec), false, act(zazap_ui.AppEvent.OpenSection(sec))) }
+    }
+    menu_line(mut v, t, "line")
+    menu_item(mut v, t, "devices", Icon.Laptop, say(s, "Dispositivos vinculados"), false, act(zazap_ui.AppEvent.OpenSettingsPage(zazap_ui.SettingsPage.Devices)))
+    menu_item(mut v, t, "settings", Icon.Settings, say(s, "Configurações"), false, act(zazap_ui.AppEvent.OpenSettings))
+}
+
+priv fn chat_menu(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    let chat = s.active_chat
+    let muted = zazap_ui.is_muted(s, chat)
+    let archived = zazap_ui.is_archived(s, chat)
+    menu_item(mut v, t, "mute", if muted { Icon.Bell } else { Icon.BellOff }, if muted { say(s, "Reativar notificações") } else { say(s, "Silenciar conversa") }, false, act(zazap_ui.AppEvent.ToggleMute(chat)))
+    menu_item(mut v, t, "archive", Icon.Archive, if archived { say(s, "Desarquivar conversa") } else { say(s, "Arquivar conversa") }, false, act(zazap_ui.AppEvent.ToggleArchive(chat)))
+    menu_item(mut v, t, "starred", Icon.Star, say(s, "Mensagens favoritas"), false, act(zazap_ui.AppEvent.OpenSection(zazap_ui.Section.Starred)))
+}
+
+priv fn call_menu(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let group = s.contacts[zazap_ui.contact_index(s, s.active_chat) ?? 0u64].is_group
+    menu_item(mut v, s.theme, "voice", Icon.Phone, say(s, "Chamada de voz"), false, act(zazap_ui.AppEvent.StartCall(s.active_chat, if group { wacall.CallKind.GroupVoice } else { wacall.CallKind.Voice })))
+    menu_item(mut v, s.theme, "video", Icon.Video, say(s, "Chamada de vídeo"), false, act(zazap_ui.AppEvent.StartCall(s.active_chat, if group { wacall.CallKind.GroupVideo } else { wacall.CallKind.Video })))
+}
+
+priv fn message_menu(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, id: u64) {
+    let t = s.theme
+    let m = zazap_ui.find_message(s, s.active_chat, id) ?? return
+    v.row("excerpt", ui.Box { w: .Fill, h: fx(24.0), align: .Center, pad: insets(8.0, 0.0, 8.0, 0.0) }) { mut v => user_label(mut v, d.glyphs, "text", zazap_ui.message_summary(zazap_ui.locale_of(s), m), user_look(t, zazap_ui.ColorRole.Muted, 9.0, ui.FACE_REGULAR), 200.0) }
+    menu_item(mut v, t, "copy", Icon.Copy, if m.text.is_empty() && m.media is .Some(_) { say(s, "Copiar nome do arquivo") } else { say(s, "Copiar mensagem") }, false, act(zazap_ui.AppEvent.CopyMessage(id)))
+    if zazap_ui.first_link(m.text) is .Some(address) { menu_item(mut v, t, "link", Icon.Globe, say(s, "Abrir link"), false, act(zazap_ui.AppEvent.OpenLink(address))) }
+    let on = zazap_ui.is_starred(s, s.active_chat, id)
+    menu_item(mut v, t, "star", Icon.Star, if on { say(s, "Remover das favoritas") } else { say(s, "Marcar como favorita") }, false, act(zazap_ui.AppEvent.ToggleStar(id)))
+    if m.media is .Some(a) {
+        if zazap_ui.can_preview(a) { menu_item(mut v, t, "open", document_icon(a), say(s, "Abrir prévia"), false, act(zazap_ui.AppEvent.OpenPreview(id))) }
+        if a.phase is wamedia.TransferPhase.Running || a.phase is wamedia.TransferPhase.Paused || a.phase is wamedia.TransferPhase.Queued {
+            menu_item(mut v, t, "cancel", Icon.Close, say(s, "Cancelar transferência"), true, act(zazap_ui.AppEvent.Transfer(id, wamedia.TransferEvent.Cancel)))
+        }
+    }
+    if m.receipt is zazap_ui.Receipt.Failed { menu_item(mut v, t, "again", Icon.Retry, say(s, "Tentar enviar novamente"), false, act(zazap_ui.AppEvent.RetryMessage(id))) }
+}
+
+priv fn panel_title(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, text: str) {
+    label(mut v, "title", text, t, zazap_ui.ColorRole.Text, 11.5, ui.FACE_SEMIBOLD)
+    v.describe_heading()
+}
+
+fn paragraph(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, text: str, role: zazap_ui.ColorRole, size: f32) {
+    v.text(key, text, v.style(ink(t, role, lined(size, ui.FACE_REGULAR, size * 1.4))))
+}
+
+priv fn attach_form(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    v.col("attach-head", ui.Box { w: .Fill, h: .Hug, gap: 3.0, pad: insets(7.0, 5.0, 7.0, 7.0) }) { mut v =>
+        panel_title(mut v, t, say(s, "Anexar arquivo"))
+        if s.desktop.dialogs { text_button(mut v, t, "choose", Icon.Folder, say(s, "Escolher no computador"), Tone.Plain, true, act(zazap_ui.AppEvent.ChooseFile)) }
+        paragraph(mut v, t, "help", say(s, if s.desktop.dialogs { "Ou informe o caminho completo do arquivo." } else { "Informe o caminho completo. Este ambiente não oferece o seletor de arquivos do sistema." }), zazap_ui.ColorRole.Muted, 9.0)
+    }
+    form_field(mut v, t, "attach-path", FieldWords { name: say(s, "Caminho do arquivo"), hint: "/home/voce/Documentos/arquivo.pdf" }, s.attach_path, .Fill, !s.attach_error.is_empty(), { move text => act(zazap_ui.AppEvent.AttachPath(move text)) })
+    v.key(ui.KeyIn.Enter, ui.Mods {}, act(zazap_ui.AppEvent.SubmitAttach))
+    if !s.attach_error.is_empty() {
+        v.row("attach-error", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center, pad: insets(7.0, 5.0, 7.0, 0.0) }) { mut v =>
+            icon(mut v, "icon", Icon.Alert, 14.0, hue(t, zazap_ui.ColorRole.Danger))
+            v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => paragraph(mut v, t, "text", say(s, s.attach_error), zazap_ui.ColorRole.Danger, 9.0) }
+        }
+        v.describe_live_polite()
+    }
+    v.row("attach-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, justify: .End, pad: insets(0.0, 8.0, 2.0, 2.0) }) { mut v =>
+        text_button(mut v, t, "cancel", Icon.None, say(s, "Cancelar"), Tone.Plain, true, act(zazap_ui.AppEvent.CloseOverlay))
+        text_button(mut v, t, "attach", Icon.Attach, say(s, "Anexar"), Tone.Primary, true, act(zazap_ui.AppEvent.SubmitAttach))
+    }
+}
+
+priv fn emoji_grid(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState) {
+    let all = zazap_ui.emoji_choices()
+    let fill = col(hue(s.theme, zazap_ui.ColorRole.Selected))
+    for r in 0..(all.len() + 7u64) / 8u64 {
+        v.row("emoji-row-${r}", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }) { mut v =>
+            for i in r * 8u64..std.num.min<u64>((r + 1u64) * 8u64, all.len()) {
+                v.col("emoji-${i}", ui.Box { w: fx(30.0), h: fx(30.0), align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(fill), pressed_bg: .Some(fill) }) }) { mut v =>
+                    user_label(mut v, d.glyphs, "glyph", all[i], user_look(s.theme, zazap_ui.ColorRole.Text, PICKER_SIZE, ui.FACE_REGULAR), 30.0)
+                }
+                as_button(mut v, all[i], act(zazap_ui.AppEvent.InsertText(all[i].clone())))
+            }
+        }
+    }
+}
+
+priv fn confirm_unlink(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    v.col("words", ui.Box { w: .Fill, h: .Hug, gap: 5.0, pad: insets(9.0, 8.0, 9.0, 8.0) }) { mut v =>
+        panel_title(mut v, t, say(s, "Desvincular este dispositivo?"))
+        paragraph(mut v, t, "help", say(s, "As conversas deixam de aparecer aqui até você vincular de novo pelo celular. Nada é apagado no celular."), zazap_ui.ColorRole.Muted, 9.5)
+    }
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, justify: .End, pad: insets(0.0, 4.0, 4.0, 4.0) }) { mut v =>
+        text_button(mut v, t, "keep", Icon.None, say(s, "Cancelar"), Tone.Plain, true, act(zazap_ui.AppEvent.CloseOverlay))
+        text_button(mut v, t, "unlink", Icon.Logout, say(s, "Desvincular"), Tone.Danger, true, act(zazap_ui.AppEvent.Link(zazap_ui.LinkEvent.Unlink)))
+    }
+}
+
+priv fn round_button(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, kind: Icon, name: str, on: bool, danger: bool, enabled: bool, move msg: Msg) {
+    let bg = if danger { zazap_ui.ColorRole.Danger } else if on { zazap_ui.ColorRole.Text } else { zazap_ui.ColorRole.Received }
+    let fg = if danger || on { zazap_ui.ColorRole.Canvas } else { zazap_ui.ColorRole.Text }
+    v.col(key, ui.Box { w: fx(76.0), h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(col(hue(t, bg))), radius: 22.0, border_w: if danger || on { 0.0 } else { 0.75 }, border: .Some(col(hue(t, zazap_ui.ColorRole.ControlBorder))), hover_bg: .Some(mix(hue(t, bg), hue(t, fg), 0.15)), pressed_bg: .Some(mix(hue(t, bg), hue(t, fg), 0.15)), inherit_hover: true, opacity: if enabled { 1.0 } else { 0.5 }, group_opacity: true })
+        v.col("disc", ui.Box { w: fx(44.0), h: fx(44.0), align: .Center, justify: .Center, style: st }) { mut v => icon(mut v, "icon", kind, 22.0, hue(t, fg)) }
+        label(mut v, "name", name, t, if enabled { zazap_ui.ColorRole.Text } else { zazap_ui.ColorRole.Muted }, 8.5, ui.FACE_REGULAR)
+    }
+    if enabled { as_button(mut v, name, move msg) } else {
+        v.describe_label(name)
+        v.describe(ui.DISABLED, "")
+    }
+}
+
+priv fn draw_call(mut v: ui.View<Msg>, d: Demo, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let c = s.contacts[zazap_ui.contact_index(s, s.call.contact) ?? 0u64].clone()
+    let over = zazap_ui.call_is_over(s.call.phase)
+    let ringing = s.call.phase is wacall.CallPhase.Ringing
+    let st = v.style(ui.Style { bg: .Some(col(zazap_ui.canvas(t))), overlay: true, blocks_input: true })
+    v.col("call", ui.Box { w: fx(l.width), h: fx(l.height), gap: 0.0, align: .Center, style: st, pad: insets(16.0, 12.0, 16.0, 16.0) }) { mut v =>
+        escape_key(mut v)
+        v.spacer("call-top", fx(0.0), .Fill)
+        portrait(mut v, d, "call-avatar", zazap_ui.photo_name(c.id), c.avatar, if l.height < 420.0 { 72.0 } else { 104.0 })
+        v.spacer("gap-1", fx(0.0), fx(12.0))
+        user_label(mut v, d.glyphs, "call-name", c.name, user_look(t, zazap_ui.ColorRole.Text, 18.0, ui.FACE_BOLD), 320.0)
+        v.describe_heading()
+        v.spacer("gap-2", fx(0.0), fx(3.0))
+        let kind = if wacall.call_kind_has_video(s.call.kind) { say(s, "Vídeo") } else { say(s, "Voz") }
+        label(mut v, "call-state", "${kind} · ${say(s, zazap_ui.call_phase_text(s.call.phase))}", t, zazap_ui.ColorRole.Muted, 11.0, ui.FACE_REGULAR)
+        v.describe_live_polite()
+        v.spacer("call-middle", fx(0.0), .Fill)
+        v.row("call-actions", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Start }) { mut v =>
+            if over {
+                round_button(mut v, t, "again", if wacall.call_kind_has_video(s.call.kind) { Icon.Video } else { Icon.Phone }, say(s, "Ligar de novo"), false, false, true, act(zazap_ui.AppEvent.StartCall(s.call.contact, s.call.kind)))
+                round_button(mut v, t, "close", Icon.Close, say(s, "Fechar"), false, false, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Reset)))
+            } else if ringing {
+                round_button(mut v, t, "reject", Icon.CallEnd, say(s, "Recusar"), false, true, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Reject)))
+                round_button(mut v, t, "accept", Icon.Phone, say(s, "Atender"), true, false, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Accept)))
+            } else {
+                round_button(mut v, t, "mic", if s.call.muted { Icon.MicOff } else { Icon.Mic }, if s.call.muted { say(s, "Ativar microfone") } else { say(s, "Silenciar") }, s.call.muted, false, true, act(zazap_ui.AppEvent.ToggleCallMic))
+                if wacall.call_kind_has_video(s.call.kind) { round_button(mut v, t, "camera", Icon.Video, if s.call.camera_off { say(s, "Ligar câmera") } else { say(s, "Desligar câmera") }, s.call.camera_off, false, true, act(zazap_ui.AppEvent.ToggleCallCamera)) }
+                if l.width >= 400.0 { round_button(mut v, t, "share", Icon.ScreenShare, say(s, "Compartilhar"), false, false, false, Msg.None) }
+                round_button(mut v, t, "end", Icon.CallEnd, say(s, "Encerrar"), false, true, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.End)))
+            }
+        }
+        v.spacer("gap-3", fx(0.0), fx(14.0))
+        // The demonstration never claims a real call: moving forward is always an explicit action.
+        v.col("call-note", ui.Box { w: .Fill, max_w: 420.0, h: .Hug, gap: 7.0, align: .Center }) { mut v =>
+            let note = ui.Style { text_align: .Some(ui.TextAlign.Center), ..ink(t, zazap_ui.ColorRole.Muted, lined(9.0, ui.FACE_REGULAR, 12.5)) }
+            v.text("text", say(s, "Demonstração: nenhuma chamada sai deste computador. Áudio e vídeo reais dependem do módulo WebRTC, ainda pendente."), v.style(note))
+            let next = match s.call.phase {
+                wacall.CallPhase.Dialing => Option<(wacall.CallLifecycleEvent, str)>.Some((wacall.CallLifecycleEvent.Connected, say(s, "Simular atendimento"))),
+                wacall.CallPhase.Connecting => Option<(wacall.CallLifecycleEvent, str)>.Some((wacall.CallLifecycleEvent.Activated, say(s, "Simular conexão"))),
+                _ => Option<(wacall.CallLifecycleEvent, str)>.None,
+            }
+            if next is .Some(step) {
+                v.row("sim", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    text_button(mut v, t, "next", Icon.None, say(s, step.1), Tone.Plain, true, act(zazap_ui.AppEvent.Call(step.0)))
+                    text_button(mut v, t, "timeout", Icon.None, say(s, "Simular sem resposta"), Tone.Plain, true, act(zazap_ui.AppEvent.Call(wacall.CallLifecycleEvent.Timeout)))
+                }
+            }
+        }
+    }
+    v.describe_dialog()
+    v.describe_label(say_with(s, "Chamada com {0}", [c.name]))
+}
+
+/// Names of the icon-only controls, shown while the pointer rests on them. The window geometry is
+/// fixed, so each entry knows where its control is.
+priv fn tooltips(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let root = root_id()
+    if !l.narrow {
+        let rail = root.child("rail")
+        let tops = [50.0f32, 87.0f32, 122.0f32, 156.5f32, 205.0f32, 236.5f32]
+        let upper = [zazap_ui.Section.Chats, zazap_ui.Section.Status, zazap_ui.Section.Channels, zazap_ui.Section.Communities, zazap_ui.Section.Archived, zazap_ui.Section.Starred]
+        for i in 0..upper.len() {
+            if v.is_hovered(rail.child(section_nav_key(upper[i]))) { tip(mut v, s, section_name(s, upper[i]), 38.0, tops[i] + 5.5, false); return }
+        }
+        if v.is_hovered(rail.child("nav-settings")) { tip(mut v, s, say(s, "Configurações"), 38.0, l.height - if l.height >= RAIL_FULL_H { 88.0 } else { 32.5 }, false); return }
+    }
+    if zazap_ui.is_settings(s.screen) { return }
+    if !l.narrow || s.screen is zazap_ui.ScreenState.NarrowList {
+        let brand = root.child("sidebar").child("brand-row")
+        let right = l.rail_w + l.sidebar_w
+        if v.is_hovered(brand.child("compose")) { tip(mut v, s, say(s, "Nova conversa"), right - 4.0, 36.0, true); return }
+        if v.is_hovered(brand.child("more")) { tip(mut v, s, say(s, "Mais opções"), right - 4.0, 36.0, true); return }
+    }
+    if !zazap_ui.shows_chat(s.section) || (l.narrow && !(s.screen is zazap_ui.ScreenState.NarrowChat)) { return }
+    let head = root.child("chat").child("chat-header")
+    let head_keys = ["video", "chevron", "head-search", "head-more"]
+    let head_names = [say(s, "Chamada de vídeo"), say(s, "Opções de chamada"), say(s, "Buscar conversas"), say(s, "Opções da conversa")]
+    for i in 0..head_keys.len() { if v.is_hovered(head.child(head_keys[i])) { tip(mut v, s, head_names[i], l.width - 6.0, 41.0, true); return } }
+    let bar = root.child("chat").child("chat-body").child("chat-content").child("composer-wrap").child("composer")
+    let y = l.height - l.composer_inset_bottom - l.composer_h - zazap_ui.composer_extra(s) - 21.0
+    let left_keys = ["plus", "smile"]
+    let left_names = [say(s, "Anexar"), say(s, "Emojis")]
+    for i in 0..left_keys.len() { if v.is_hovered(bar.child(left_keys[i])) { tip(mut v, s, left_names[i], l.chat_x + 14.0 + i.to_f32() * 27.0, y, false); return } }
+    if v.is_hovered(bar.child("code-btn")) { tip(mut v, s, say(s, "Inserir bloco de código"), l.width - 40.0, y, true); return }
+    if v.is_hovered(bar.child("send")) { tip(mut v, s, say(s, "Enviar"), l.width - 12.0, y, true); return }
+    let voice_keys = ["voice-drop", "voice-hold", "voice-send", "mic"]
+    let taping = zazap_ui.is_taping(s.tape.phase)
+    let voice_names = [say(s, "Descartar gravação"), if taping { say(s, "Pausar gravação") } else { say(s, "Continuar gravação") }, say(s, "Enviar"), if s.tape.phase is waaudio.RecordPhase.Idle { say(s, "Gravar mensagem de voz") } else { say(s, "Voltar à gravação") }]
+    for i in 0..voice_keys.len() { if v.is_hovered(bar.child(voice_keys[i])) { tip(mut v, s, voice_names[i], if i == 0u64 { l.chat_x + 14.0 } else { l.width - if i == 1u64 { 38.0 } else { 12.0 } }, y, i > 0u64); return } }
+}
+
+/// `x` is the chip's left edge, or its right edge when `right`.
+priv fn tip(mut v: ui.View<Msg>, s: zazap_ui.AppState, text: str, x: f32, y: f32, right: bool) {
+    let t = s.theme
+    let w = v.measure_text(text, face(9.0, ui.FACE_MEDIUM)) + 14.0
+    let left = if right { x - w } else { x }
+    v.row("tip-place", ui.Box { w: .Fill, h: .Fill, align: .Start, pad: insets(std.num.max<f32>(left, 2.0), y, 0.0, 0.0), style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.row("tip", ui.Box { w: fx(w), h: fx(19.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Text))), radius: 5.0 }) }) { mut v =>
+            label(mut v, "text", text, t, zazap_ui.ColorRole.Canvas, 9.0, ui.FACE_MEDIUM)
+        }
+    }
+    v.decorative()
+}

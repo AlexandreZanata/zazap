@@ -1,0 +1,128 @@
+/// Interface text in the locales `wadesk` supports. The source is in Portuguese and each text is
+/// its own key; `catalog.blood` holds the other languages.
+namespace zazap_ui
+
+/// The key without the `##context` that tells two uses of one word apart.
+priv fn plain(key: str) -> str {
+    let cut = std.text.find(key, "##") ?? key.len()
+    if cut == key.len() { key.clone() } else { key[0u64..cut].clone() }
+}
+
+priv fn catalog_at(text: str) -> Option<u64> {
+    let low = 0u64
+    let high = CATALOG_SIZE
+    while low < high {
+        let mid = (low + high) / 2u64
+        let key = CATALOG_KEYS[mid]
+        if key == text { return .Some(mid) }
+        if key < text { low = mid + 1u64 } else { high = mid }
+    }
+    .None
+}
+
+pub fn is_translated(text: str) -> bool { catalog_at(text) is .Some(_) }
+
+/// `text` in a locale produced by `wadesk.resolve_locale`; unknown locales read English, and a
+/// text without an entry stays in Portuguese instead of disappearing.
+pub fn tr(locale: str, text: str) -> str {
+    if locale == "pt-BR" { return plain(text) }
+    let i = catalog_at(text) ?? return plain(text)
+    match locale {
+        "es" => CATALOG_ES[i],
+        "fr" => CATALOG_FR[i],
+        "de" => CATALOG_DE[i],
+        "it" => CATALOG_IT[i],
+        "ru" => CATALOG_RU[i],
+        _ => CATALOG_EN[i],
+    }
+}
+
+/// `text` translated, with `{0}`, `{1}`… replaced by the values.
+pub fn tr_with(locale: str, text: str, values: [str]) -> str { fill(tr(locale, text), values) }
+
+/// The values are placed in one pass, so a value that contains `{1}` is shown as it is.
+pub fn fill(pattern: str, values: [str]) -> str {
+    let out = ""
+    let at = 0u64
+    while at < pattern.len() {
+        let open = std.text.find_from(pattern, "{", at) ?? pattern.len()
+        out.push(pattern[at..open])
+        if open + 2u64 < pattern.len() && pattern.byte(open + 2u64) == 125u8 && pattern.byte(open + 1u64) >= 48u8 && pattern.byte(open + 1u64) <= 57u8 {
+            let n = (pattern.byte(open + 1u64) - 48u8).to_u64()
+            if n < values.len() { out.push(values[n]) }
+            at = open + 3u64
+        } else {
+            if open < pattern.len() { out.push("{") }
+            at = open + 1u64
+        }
+    }
+    out
+}
+
+/// `n` with its noun in the right form: one, several, or the two Russian plurals.
+pub fn tr_count(locale: str, n: u64, one: str, many: str) -> str {
+    let value = ["${n}"]
+    if locale == "ru" {
+        let tail = n % 10u64
+        let teen = n % 100u64 >= 11u64 && n % 100u64 <= 14u64
+        if tail == 1u64 && !teen { return tr_with(locale, one, value) }
+        let forms = tr(locale, many)
+        let bar = std.text.find(forms, "|") ?? return fill(forms, value)
+        let few = tail >= 2u64 && tail <= 4u64 && !teen
+        return fill(if few { forms[0u64..bar].clone() } else { forms[bar + 1u64..forms.len()].clone() }, value)
+    }
+    let single = n == 1u64 || (n == 0u64 && locale == "fr")
+    tr_with(locale, if single { one } else { many }, value)
+}
+
+/// A moment as the demonstration writes it: `agora`, `Ontem`, or a day before the hour.
+pub fn tr_when(locale: str, when: str) -> str {
+    let cut = std.text.find(when, ", ") ?? return tr(locale, when)
+    "${tr(locale, when[0u64..cut].clone())}, ${when[cut + 2u64..when.len()]}"
+}
+
+/// A number with one decimal place; the place is left out when it is zero.
+pub fn decimal(locale: str, tenths: u64) -> str {
+    if tenths % 10u64 == 0u64 { return "${tenths / 10u64}" }
+    "${tenths / 10u64}${if locale == "en" { "." } else { "," }}${tenths % 10u64}"
+}
+
+/// `84 mil seguidores`, rounded down so the number never promises more than there is.
+pub fn followers_label(locale: str, n: u64) -> str {
+    if n < 1_000u64 { return tr_count(locale, n, "{0} seguidor", "{0} seguidores") }
+    if n < 1_000_000u64 { return tr_with(locale, "{0} mil seguidores", [decimal(locale, if n < 10_000u64 { n / 100u64 } else { n / 1_000u64 * 10u64 })]) }
+    tr_with(locale, "{0} mi de seguidores", [decimal(locale, if n < 10_000_000u64 { n / 100_000u64 } else { n / 1_000_000u64 * 10u64 })])
+}
+
+pub fn locale_name(l: wadesk.LocaleChoice) -> str {
+    match l {
+        wadesk.LocaleChoice.Auto => "Automático",
+        wadesk.LocaleChoice.PtBr => "Português (Brasil)",
+        wadesk.LocaleChoice.En => "English",
+        wadesk.LocaleChoice.Es => "Español",
+        wadesk.LocaleChoice.Fr => "Français",
+        wadesk.LocaleChoice.De => "Deutsch",
+        wadesk.LocaleChoice.It => "Italiano",
+        wadesk.LocaleChoice.Ru => "Русский",
+    }
+}
+
+pub fn all_locale_choices() -> Vec<wadesk.LocaleChoice> {
+    [
+        wadesk.LocaleChoice.Auto, wadesk.LocaleChoice.PtBr, wadesk.LocaleChoice.En, wadesk.LocaleChoice.Es,
+        wadesk.LocaleChoice.Fr, wadesk.LocaleChoice.De, wadesk.LocaleChoice.It, wadesk.LocaleChoice.Ru,
+    ]
+}
+
+/// Right-to-left when the first strong letter is Hebrew or Arabic, as the Unicode bidi rules
+/// choose a paragraph's direction.
+pub fn is_rtl_text(text: str) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        let c = std.text.scalar_at(text, at)
+        if (c >= 0x590u32 && c <= 0x8FFu32) || (c >= 0xFB1Du32 && c <= 0xFDFFu32) || (c >= 0xFE70u32 && c <= 0xFEFFu32) { return true }
+        if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || (c >= 0xC0u32 && c <= 0x58Fu32) || c >= 0x3040u32 { return false }
+        at = at + std.num.max<u64>(1u64, std.text.scalar_len(text.byte(at)))
+    }
+    false
+}

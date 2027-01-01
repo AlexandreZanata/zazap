@@ -1,0 +1,59 @@
+/// The 32-bit integer arithmetic the speech layer is defined with, carried in 64 bits.
+namespace waaudio
+
+/// The value the low 32 bits stand for.
+fn wrap32(x: i64) -> i64 { let m = x & 0xFFFFFFFFi64; if m >= 0x80000000i64 { m - 0x100000000i64 } else { m } }
+
+fn wrap16(x: i64) -> i64 { let m = x & 0xFFFFi64; if m >= 0x8000i64 { m - 0x10000i64 } else { m } }
+
+fn limit(x: i64, low: i64, high: i64) -> i64 { if x < low { low } else if x > high { high } else { x } }
+
+fn sat16(x: i64) -> i64 { limit(x, -32768i64, 32767i64) }
+
+fn sat32(x: i64) -> i64 { limit(x, -2147483648i64, 2147483647i64) }
+
+fn round_shift(x: i64, n: i64) -> i64 { ((x >> (n - 1i64)) + 1i64) >> 1i64 }
+
+/// `a` times the low 16 bits of `b`, over 65536.
+fn mul_wb(a: i64, b: i64) -> i64 { a * wrap16(b) >> 16i64 }
+
+fn mul_ww(a: i64, b: i64) -> i64 { wrap32(a * b >> 16i64) }
+
+fn size_of(x: i64) -> i64 { if x < 0i64 { 0i64 - x } else { x } }
+
+/// Free bits above the largest one of `x`, apart from the sign.
+priv fn headroom(x: i64) -> i64 { 31i64 - ilog(size_of(x).to_u64()).to_i64() }
+
+priv fn shift_to(x: i64, right: i64) -> i64 {
+    if right <= 0i64 { return sat32(x << (0i64 - right)) }
+    if right < 32i64 { x >> right } else { 0i64 }
+}
+
+/// a / b with `q` fraction bits, rounded the way every decoder must.
+fn divide(a: i64, b: i64, q: i64) -> i64 {
+    let (ha, hb) = (headroom(a), headroom(b))
+    let (an, bn) = (a << ha, b << hb)
+    let inverse = 536870911i64 / (bn >> 16i64)
+    let r = mul_wb(an, inverse)
+    an = wrap32(an - wrap32((bn * r >> 32i64) << 3i64))
+    shift_to(r + mul_wb(an, inverse), 29i64 + ha - hb - q)
+}
+
+/// 1 / b with `q` fraction bits.
+fn invert(b: i64, q: i64) -> i64 {
+    let h = headroom(b)
+    let bn = b << h
+    let inverse = 536870911i64 / (bn >> 16i64)
+    let wrong = wrap32((536870912i64 - mul_wb(bn, inverse)) << 3i64)
+    shift_to(wrap32((inverse << 16i64) + mul_ww(wrong, inverse)), 61i64 - h - q)
+}
+
+/// 2^(x / 128).
+fn from_log(x: i64) -> i64 {
+    if x < 0i64 { return 0i64 }
+    if x >= 3967i64 { return 2147483647i64 }
+    let out = 1i64 << (x >> 7i64)
+    let f = x & 127i64
+    let bend = f + mul_wb(f * (128i64 - f), -174i64)
+    if x < 2048i64 { out + (out * bend >> 7i64) } else { out + (out >> 7i64) * bend }
+}

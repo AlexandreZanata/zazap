@@ -1,0 +1,156 @@
+/// The proxy conversation against an independent transition table and against hostile answers.
+namespace watransport
+
+priv fn route(kind: ProxyKind, user: str, password: str) -> ProxyRoute {
+    ProxyRoute { kind, host: "proxy.example", port: 1080u16, username: user.clone(), password: password.clone() }
+}
+
+/// "ProxyPhase.Idle" -> "Idle"
+priv fn short(name: str) -> str { std.text.split(name, ".")[1u64].clone() }
+
+/// Written from RFC 1928 and RFC 1929, not from the code: "phase event -> next".
+priv const PROXY_ORACLE: [str; 12] = [
+    "Idle StartSocks Greeting", "Idle StartHttp Requesting", "Greeting NoPassword Requesting", "Greeting AskPassword Password",
+    "Greeting Refused Failed", "Greeting Malformed Failed", "Password Accepted Requesting", "Password Refused Failed",
+    "Password Malformed Failed", "Requesting Accepted Open", "Requesting Refused Failed", "Requesting Malformed Failed",
+]
+
+test "proxy contract covers all 42 phase-event pairs against the table" {
+    let valid = 0u64
+    for p in all_proxy_phases() {
+        for e in all_proxy_events() {
+            let want: Option<str> = .None
+            for line in PROXY_ORACLE { if line.starts_with("${short("${p}")} ${short("${e}")} ") { want = .Some(std.text.split(line, " ")[2u64].clone()) } }
+            match proxy_phase_step(p, e) {
+                .Some(next) => { assert want is .Some(_); assert short("${next}") == (want ?? ""); valid += 1u64 }
+                .None => assert want is .None,
+            }
+        }
+    }
+    assert all_proxy_phases().len() * all_proxy_events().len() == 42u64 && valid == 12u64
+    // Nothing leaves the two ends.
+    for e in all_proxy_events() { assert proxy_phase_step(ProxyPhase.Open, e) is .None && proxy_phase_step(ProxyPhase.Failed, e) is .None }
+}
+
+test "socks5 without a password asks by name and opens after any address form" {
+    let replies: [[u8]; 3] = [
+        [5u8, 0u8, 0u8, 1u8, 127u8, 0u8, 0u8, 1u8, 4u8, 56u8],
+        [5u8, 0u8, 0u8, 3u8, 2u8, 97u8, 98u8, 1u8, 187u8],
+        [5u8, 0u8, 0u8, 4u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 187u8],
+    ]
+    for reply in replies {
+        let t = ProxyTalk.new(route(ProxyKind.Socks5, "", ""), "web.whatsapp.com", 443u16)
+        assert t.begin() == [5u8, 1u8, 0u8] && t.wants() == 2u64
+        let ask = t.feed([5u8, 0u8])
+        let want: Vec<u8> = [5u8, 1u8, 0u8, 3u8, 16u8]
+        want.push_bytes(std.bytes.of_str("web.whatsapp.com"))
+        want.push(1u8)
+        want.push(187u8)
+        assert ask == want
+        assert t.wants() == 5u64
+        assert t.feed(reply[0u64..5u64]).is_empty()
+        assert t.wants() == reply.len() - 5u64
+        assert t.feed(reply[5u64..reply.len()]).is_empty()
+        assert t.phase is ProxyPhase.Open && t.wants() == 0u64 && t.fault is .None
+    }
+}
+
+test "socks5 sends the password only when asked and reports why it failed" {
+    let t = ProxyTalk.new(route(ProxyKind.Socks5, "ana", "s3"), "h.example", 443u16)
+    assert t.begin() == [5u8, 2u8, 0u8, 2u8]
+    assert t.feed([5u8, 2u8]) == [1u8, 3u8, 97u8, 110u8, 97u8, 2u8, 115u8, 51u8]
+    assert t.phase is ProxyPhase.Password
+    assert t.feed([1u8, 0u8]).len() == 16u64 && t.phase is ProxyPhase.Requesting
+    let cases: [([u8], ProxyFault); 5] = [
+        ([5u8, 255u8], ProxyFault.Password), ([4u8, 0u8], ProxyFault.Malformed), ([5u8, 9u8], ProxyFault.Malformed), ([72u8, 84u8], ProxyFault.Malformed), ([5u8], ProxyFault.Malformed),
+    ]
+    for c in cases {
+        let (bytes, fault) = c
+        let x = ProxyTalk.new(route(ProxyKind.Socks5, "ana", "s3"), "h.example", 443u16)
+        let _ = x.begin()
+        assert x.feed(bytes).is_empty() && x.phase is ProxyPhase.Failed && x.fault == .Some(fault) && x.wants() == 0u64
+    }
+    let wrong = ProxyTalk.new(route(ProxyKind.Socks5, "ana", "s3"), "h.example", 443u16)
+    let _ = wrong.begin()
+    let _ = wrong.feed([5u8, 2u8])
+    let _ = wrong.feed([1u8, 1u8])
+    assert wrong.fault == .Some(ProxyFault.Password)
+    // A proxy that asks for a password nobody gave.
+    let none = ProxyTalk.new(route(ProxyKind.Socks5, "", ""), "h.example", 443u16)
+    let _ = none.begin()
+    let _ = none.feed([5u8, 2u8])
+    assert none.fault == .Some(ProxyFault.Malformed)
+    for code in 1..256u64 {
+        let r = ProxyTalk.new(route(ProxyKind.Socks5, "", ""), "h.example", 443u16)
+        let _ = r.begin()
+        let _ = r.feed([5u8, 0u8])
+        let _ = r.feed([5u8, code.to_u8(), 0u8, 1u8, 0u8])
+        assert r.fault == .Some(ProxyFault.Refused)
+    }
+}
+
+priv fn http_fault(answer: str) -> ProxyTalk {
+    let t = ProxyTalk.new(route(ProxyKind.Http, "", ""), "web.whatsapp.com", 443u16)
+    let _ = t.begin()
+    for b in std.bytes.of_str(answer) { if t.wants() == 1u64 { let _ = t.feed([b]) } }
+    t
+}
+
+test "http connect writes one request and stops exactly at the blank line" {
+    let t = ProxyTalk.new(route(ProxyKind.Http, "ana", "s3"), "web.whatsapp.com", 443u16)
+    let want = "CONNECT web.whatsapp.com:443 HTTP/1.1\r\nHost: web.whatsapp.com:443\r\nProxy-Authorization: Basic YW5hOnMz\r\n\r\n"
+    assert t.begin() == std.bytes.of_str(want)
+    assert http_fault("HTTP/1.1 200 Connection established\r\n\r\n").phase is ProxyPhase.Open
+    assert http_fault("HTTP/1.0 200 OK\r\nVia: x\r\n\r\n").phase is ProxyPhase.Open
+    assert http_fault("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").fault == .Some(ProxyFault.Password)
+    assert http_fault("HTTP/1.1 502 Bad Gateway\r\n\r\n").fault == .Some(ProxyFault.Refused)
+    assert http_fault("HTTP/1.1 2x0 OK\r\n\r\n").fault == .Some(ProxyFault.Malformed)
+    // Something that is not a proxy is noticed at its first wrong byte.
+    assert http_fault("SSH-2.0-OpenSSH").fault == .Some(ProxyFault.Malformed)
+    let endless = ProxyTalk.new(route(ProxyKind.Http, "", ""), "h.example", 443u16)
+    let _ = endless.begin()
+    for b in std.bytes.of_str("HTTP/1.1 200 ") { let _ = endless.feed([b]) }
+    let n = 0u64
+    while endless.wants() == 1u64 && n < 20_000u64 { let _ = endless.feed([97u8]); n += 1u64 }
+    assert endless.fault == .Some(ProxyFault.Malformed) && n < MAX_PROXY_HEAD
+}
+
+test "a destination cannot smuggle bytes into the request" {
+    for host in ["", "a b", "a\r\nX: 1", "á.example"] {
+        for kind in [ProxyKind.Http, ProxyKind.Socks5] {
+            let t = ProxyTalk.new(route(kind, "", ""), host, 443u16)
+            assert t.begin().is_empty() && t.phase is ProxyPhase.Failed
+        }
+    }
+    let t = ProxyTalk.new(route(ProxyKind.Http, "", ""), "h.example", 0u16)
+    assert t.begin().is_empty() && t.phase is ProxyPhase.Failed
+}
+
+/// Driven by scripts/check_proxy.py, which plays the proxy and the server on this machine.
+/// ZA_PROXY_CHECK = "kind|proxy port|user|password|server port|authority file|expected".
+test "loopback tunnel, run only by scripts/check_proxy.py" {
+    provide { std.sys.Host, tls.Unaudited, http.DnsLookup } {
+        let plan = std.sys.Env.var_non_empty("ZA_PROXY_CHECK") ?? ""
+        if plan.is_empty() { return }
+        let p = std.text.split(plan, "|")
+        let via = ProxyRoute {
+            kind: if p[0u64] == "http" { ProxyKind.Http } else { ProxyKind.Socks5 }, host: "127.0.0.1", port: std.num.parse_u64(p[1u64])?.to_u16(),
+            username: p[2u64].clone(), password: p[3u64].clone(),
+        }
+        let roots = tls.TrustStore.from_pem(std.bytes.of_str(std.sys.Fs.read_text(p[5u64])?))?
+        let place = WsPlace { host: "chat.zazap.test", port: std.num.parse_u64(p[4u64])?.to_u16(), target: "/ws/chat" }
+        let got = try {
+            let t = WsTransport.connect_through_with_roots(place, [("Origin", "https://chat.zazap.test")], .None, via, 8_000u64, 1_048_576u64, roots)?
+            let said = try { t.send([1u8, 2u8, 3u8])?; t.recv(4_000u64)? } catch { TransportError { .. } => Option<Vec<u8>>.None }
+            WsTransport.close(move t, 500u64)
+            if said is .Some(x) { if x == [3u8, 2u8, 1u8] { "open" } else { "garbled" } } else { "silent" }
+        } catch {
+            TunnelError.Unreachable => "unreachable",
+            TunnelError.Proxy(f) => "proxy ${short("${f}")}",
+            TunnelError.Timeout => "timeout",
+            TunnelError.Tls => "tls",
+            TunnelError.Upgrade => "upgrade",
+        }
+        assert got == p[6u64]
+    }
+}

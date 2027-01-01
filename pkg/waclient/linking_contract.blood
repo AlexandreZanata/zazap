@@ -1,0 +1,98 @@
+/// Phases of the real connection that links this device and later brings it back.
+namespace waclient
+
+@derive(Copy, Eq, Show)
+pub enum LinkPhase {
+    Idle,
+    /// This device said hello and waits for the server to prove who it is.
+    Greeting,
+    /// Introduced as a new device; the codes have not arrived.
+    Registering,
+    /// A code is on screen for the phone to read.
+    Scanning,
+    /// The phone approved and the proof was checked; the keys are saved.
+    Confirming,
+    /// The server asked for a new connection.
+    Restarting,
+    /// Introduced as a known device; waiting to be let in.
+    Entering,
+    Linked,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LinkEvent {
+    Start,
+    /// The server proved who it is and this device is new to it.
+    ProvedToNew,
+    /// The server proved who it is and this device was linked before.
+    ProvedToKnown,
+    CodesArrived,
+    NextCode,
+    CodesEnded,
+    Approved,
+    RestartAsked,
+    LetIn,
+    /// The server refused, or something it sent did not hold.
+    Refused,
+    /// The connection ended and there are no saved keys to come back with.
+    Lost,
+    /// The connection ended; the saved keys can open another.
+    Dropped,
+}
+
+pub fn all_link_phases() -> Vec<LinkPhase> {
+    [LinkPhase.Idle, LinkPhase.Greeting, LinkPhase.Registering, LinkPhase.Scanning, LinkPhase.Confirming, LinkPhase.Restarting, LinkPhase.Entering, LinkPhase.Linked, LinkPhase.Failed]
+}
+
+pub fn all_link_events() -> Vec<LinkEvent> {
+    [
+        LinkEvent.Start, LinkEvent.ProvedToNew, LinkEvent.ProvedToKnown, LinkEvent.CodesArrived, LinkEvent.NextCode, LinkEvent.CodesEnded,
+        LinkEvent.Approved, LinkEvent.RestartAsked, LinkEvent.LetIn, LinkEvent.Refused, LinkEvent.Lost, LinkEvent.Dropped,
+    ]
+}
+
+/// `.None` when the event does not belong to the phase.
+pub fn link_step(phase: LinkPhase, event: LinkEvent) -> Option<LinkPhase> {
+    match phase {
+        LinkPhase.Idle | LinkPhase.Restarting => match event {
+            LinkEvent.Start => .Some(LinkPhase.Greeting),
+            _ => .None,
+        },
+        LinkPhase.Greeting => match event {
+            LinkEvent.ProvedToNew => .Some(LinkPhase.Registering),
+            LinkEvent.ProvedToKnown => .Some(LinkPhase.Entering),
+            LinkEvent.Dropped => .Some(LinkPhase.Restarting),
+            LinkEvent.Refused | LinkEvent.Lost => .Some(LinkPhase.Failed),
+            _ => .None,
+        },
+        LinkPhase.Registering => match event {
+            LinkEvent.CodesArrived => .Some(LinkPhase.Scanning),
+            LinkEvent.Refused | LinkEvent.Lost => .Some(LinkPhase.Failed),
+            _ => .None,
+        },
+        LinkPhase.Scanning => match event {
+            LinkEvent.CodesArrived | LinkEvent.NextCode => .Some(LinkPhase.Scanning),
+            LinkEvent.Approved => .Some(LinkPhase.Confirming),
+            LinkEvent.CodesEnded | LinkEvent.Refused | LinkEvent.Lost => .Some(LinkPhase.Failed),
+            _ => .None,
+        },
+        LinkPhase.Confirming => match event {
+            LinkEvent.RestartAsked | LinkEvent.Dropped => .Some(LinkPhase.Restarting),
+            LinkEvent.Refused | LinkEvent.Lost => .Some(LinkPhase.Failed),
+            _ => .None,
+        },
+        LinkPhase.Entering => match event {
+            LinkEvent.LetIn => .Some(LinkPhase.Linked),
+            LinkEvent.RestartAsked | LinkEvent.Dropped => .Some(LinkPhase.Restarting),
+            LinkEvent.Refused => .Some(LinkPhase.Failed),
+            _ => .None,
+        },
+        LinkPhase.Linked => match event {
+            LinkEvent.RestartAsked | LinkEvent.Dropped => .Some(LinkPhase.Restarting),
+            LinkEvent.Refused => .Some(LinkPhase.Failed),
+            _ => .None,
+        },
+        LinkPhase.Failed => .None,
+    }
+}

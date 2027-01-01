@@ -1,0 +1,189 @@
+/// Voice messages: the one being heard and the one being recorded. What may happen next comes
+/// from `waaudio`; the sound itself belongs to the adapter, which answers with events.
+namespace zazap_ui
+
+pub struct VoicePlayer {
+    pub phase: waaudio.PlayPhase,
+    pub chat: u64,
+    pub msg: u64,
+    /// Place in the message and its length, in milliseconds.
+    pub at: u64,
+    pub length: u64,
+    pub speed: waaudio.Speed,
+    /// Grows every time the sound has to start from `at`.
+    pub gen: u64,
+    /// It goes on sounding once the person lets go of the place.
+    pub held: bool,
+    /// Why it cannot be heard, as a text of the interface.
+    pub error: str,
+}
+
+pub struct VoiceTape {
+    pub phase: waaudio.RecordPhase,
+    pub chat: u64,
+    pub ms: u64,
+    /// The latest levels, one for every tenth of a second.
+    pub bars: Vec<u8>,
+    pub error: str,
+    /// Ready to go: the adapter closes the recording and answers with `Made`.
+    pub sending: bool,
+}
+
+/// A finished recording.
+@derive(Eq, Show)
+pub struct VoiceNote { pub slot: u64, pub ms: u64, pub bytes: u64, pub wave: Vec<u8> }
+
+@derive(Eq, Show)
+pub enum VoiceEvent {
+    /// Plays or pauses a message of the open conversation.
+    Toggle(u64),
+    /// The place in milliseconds while the person drags it, and where they let go.
+    Drag(u64, u64),
+    Seek(u64, u64),
+    Speed,
+    Record,
+    PauseRecord,
+    SendRecord,
+    DiscardRecord,
+    // Answers of the adapter.
+    /// The speaker runs; the length of the message in milliseconds.
+    Started(u64),
+    Heard(u64),
+    Finished,
+    PlayFailed(str),
+    /// Levels of a message: conversation, message, levels.
+    Levels(u64, u64, Vec<u8>),
+    Listening,
+    Taped(u64, Vec<u8>),
+    RecordFailed(str),
+    Made(VoiceNote),
+}
+
+/// Recordings shorter than this are a slip of the finger.
+pub const SHORTEST_VOICE_MS: u64 = 300u64
+
+fn no_player() -> VoicePlayer { VoicePlayer { phase: waaudio.PlayPhase.Stopped, chat: 0u64, msg: 0u64, at: 0u64, length: 0u64, speed: waaudio.Speed.Normal, gen: 0u64, held: false, error: "" } }
+
+fn no_tape() -> VoiceTape { VoiceTape { phase: waaudio.RecordPhase.Idle, chat: 0u64, ms: 0u64, bars: [], error: "", sending: false } }
+
+/// Whether `msg` of the open conversation is the one in the player.
+pub fn in_player(s: AppState, msg: u64) -> bool { s.player.msg == msg && msg != 0u64 && s.player.chat == s.active_chat }
+
+pub fn is_sounding(p: waaudio.PlayPhase) -> bool { p is waaudio.PlayPhase.Opening || p is waaudio.PlayPhase.Playing }
+
+pub fn is_taping(p: waaudio.RecordPhase) -> bool { p is waaudio.RecordPhase.Opening || p is waaudio.RecordPhase.Recording }
+
+/// A recording exists, running or waiting, for this conversation.
+pub fn has_tape(s: AppState, chat: u64) -> bool { !(s.tape.phase is waaudio.RecordPhase.Idle) && s.tape.chat == chat }
+
+pub fn speed_label(x: waaudio.Speed) -> str { match x { waaudio.Speed.Normal => "1×", waaudio.Speed.Faster => "1,5×", waaudio.Speed.Double => "2×" } }
+
+fn play_to(mut s: AppState, ev: waaudio.PlayEvent) -> bool {
+    match waaudio.play_step(s.player.phase, ev) { .Ok(next) => { s.player.phase = next; true }, .Err(_) => false }
+}
+
+fn tape_to(mut s: AppState, ev: waaudio.RecordEvent) -> bool {
+    match waaudio.record_step(s.tape.phase, ev) { .Ok(next) => { s.tape.phase = next; true }, .Err(_) => false }
+}
+
+/// Starts the sound at the current place.
+fn start_player(mut s: AppState) {
+    s.player.held = false
+    if play_to(mut s, waaudio.PlayEvent.Play) { s.player.gen += 1u64; s.player.error = ""; hold_tape(mut s) }
+}
+
+fn hold_player(mut s: AppState) { let _ = play_to(mut s, waaudio.PlayEvent.Pause) }
+
+/// Closes the microphone and keeps what was said.
+fn hold_tape(mut s: AppState) {
+    if !is_taping(s.tape.phase) { return }
+    if s.tape.ms == 0u64 { drop_tape(mut s) } else { let _ = tape_to(mut s, waaudio.RecordEvent.Pause) }
+}
+
+fn drop_tape(mut s: AppState) { if tape_to(mut s, waaudio.RecordEvent.Discard) { s.tape = no_tape() } }
+
+/// Puts a message in the player, at its start, without playing it.
+fn load_player(mut s: AppState, msg: u64) -> bool {
+    if in_player(s, msg) { return true }
+    let m = find_message(s, s.active_chat, msg) ?? return false
+    if m.media is .Some(a) {
+        if !plays_here(a) || !(a.phase is wamedia.TransferPhase.Completed || a.upload) { return false }
+        let _ = play_to(mut s, waaudio.PlayEvent.Stop)
+        let (speed, gen) = (s.player.speed, s.player.gen)
+        s.player = VoicePlayer { chat: s.active_chat, msg, length: a.seconds * 1_000u64, speed, gen, ..no_player() }
+        return true
+    }
+    false
+}
+
+/// Goes on from `s.player.at` when it was sounding.
+fn restart_player(mut s: AppState) { if is_sounding(s.player.phase) { hold_player(mut s); start_player(mut s) } }
+
+fn apply_voice(mut s: AppState, ev: VoiceEvent) {
+    match ev {
+        VoiceEvent.Toggle(msg) => if load_player(mut s, msg) { if is_sounding(s.player.phase) { hold_player(mut s) } else { start_player(mut s) } },
+        VoiceEvent.Drag(msg, ms) => if load_player(mut s, msg) {
+            if is_sounding(s.player.phase) { hold_player(mut s); s.player.held = true }
+            s.player.at = std.num.min<u64>(ms, s.player.length)
+        },
+        VoiceEvent.Seek(msg, ms) => if load_player(mut s, msg) {
+            s.player.at = std.num.min<u64>(ms, s.player.length)
+            if s.player.held { start_player(mut s) } else { restart_player(mut s) }
+        },
+        VoiceEvent.Speed => { s.player.speed = waaudio.next_speed(s.player.speed); restart_player(mut s) }
+        VoiceEvent.Started(length) => if play_to(mut s, waaudio.PlayEvent.Ready) { s.player.length = length },
+        VoiceEvent.Heard(ms) => if s.player.phase is waaudio.PlayPhase.Playing { s.player.at = std.num.min<u64>(ms, s.player.length) },
+        VoiceEvent.Finished => if play_to(mut s, waaudio.PlayEvent.Finish) { s.player.at = 0u64 },
+        VoiceEvent.PlayFailed(why) => if play_to(mut s, waaudio.PlayEvent.Break) { s.player.error = why.clone(); s.spoken.push(tr(locale_of(s), why)) },
+        VoiceEvent.Levels(chat, msg, wave) => set_levels(mut s, chat, msg, wave),
+        VoiceEvent.Record => {
+            if s.tape.sending { return }
+            if s.tape.phase is waaudio.RecordPhase.Idle { s.tape = no_tape(); s.tape.chat = s.active_chat }
+            if s.tape.chat == s.active_chat && tape_to(mut s, waaudio.RecordEvent.Start) {
+                s.tape.error = ""
+                hold_player(mut s)
+                s.overlay = Overlay.None
+            }
+        }
+        VoiceEvent.PauseRecord => hold_tape(mut s),
+        VoiceEvent.SendRecord => {
+            if s.tape.ms < SHORTEST_VOICE_MS { drop_tape(mut s) } else if tape_to(mut s, waaudio.RecordEvent.Send) { s.tape.sending = true }
+        }
+        VoiceEvent.DiscardRecord => drop_tape(mut s),
+        VoiceEvent.Listening => if tape_to(mut s, waaudio.RecordEvent.Ready) { if s.tape.ms == 0u64 { s.spoken.push(tr(locale_of(s), "Gravando mensagem de voz")) } },
+        VoiceEvent.Taped(ms, bars) => if s.tape.phase is waaudio.RecordPhase.Recording { s.tape.ms = ms; s.tape.bars = bars.clone() },
+        VoiceEvent.RecordFailed(why) => if tape_to(mut s, waaudio.RecordEvent.Break) { s.tape.error = why.clone(); s.spoken.push(tr(locale_of(s), why)) },
+        VoiceEvent.Made(note) => if s.tape.sending { let chat = s.tape.chat; s.tape = no_tape(); send_voice(mut s, chat, note) },
+    }
+}
+
+fn set_levels(mut s: AppState, chat: u64, msg: u64, wave: Vec<u8>) {
+    let ci = chat_index(s, chat) ?? return
+    for i in 0..s.chats[ci].messages.len() {
+        if s.chats[ci].messages[i].id != msg { continue }
+        if s.chats[ci].messages[i].media.clone() is .Some(a) { a.wave = wave.clone(); s.chats[ci].messages[i].media = .Some(move a) }
+    }
+}
+
+fn send_voice(mut s: AppState, chat: u64, note: VoiceNote) {
+    // Only the conversation on screen records, so it is still the one open.
+    if chat != s.active_chat { return }
+    let a = attachment(wamedia.MediaKind.Audio, "mensagem-de-voz.ogg", "audio/ogg; codecs=opus", note.bytes, MediaSource.Recorded(note.slot))
+    a.seconds = std.num.max<u64>(1u64, (note.ms + 500u64) / 1_000u64)
+    a.wave = note.wave.clone()
+    let preview = attachment_summary("pt-BR", a)
+    // Nothing leaves this computer in the demonstration, so the message stays pending.
+    append_message(mut s, pending(with_media(outgoing(0u64, "", "agora"), move a)), preview)
+    if contact_index(s, chat) is .Some(ix) { s.contacts[ix].preview_kind = PreviewKind.Audio }
+}
+
+/// Sound belongs to the conversation on screen: it pauses when that one is left, locked away or
+/// covered by a call. A recording keeps what was said.
+fn settle_voice(mut s: AppState) {
+    // Without an account there is no conversation to hear or to answer.
+    if !(s.link is LinkPhase.Linked) { let _ = play_to(mut s, waaudio.PlayEvent.Stop); drop_tape(mut s); return }
+    let calling = !(s.call.phase is wacall.CallPhase.Idle) && !call_is_over(s.call.phase)
+    let open = !is_locked(s.lock) && !calling && shows_chat(s.section) && (s.screen is ScreenState.WideChat || s.screen is ScreenState.NarrowChat)
+    if is_sounding(s.player.phase) && !(open && s.player.chat == s.active_chat) { hold_player(mut s) }
+    if is_taping(s.tape.phase) && !(open && s.tape.chat == s.active_chat) { hold_tape(mut s) }
+}

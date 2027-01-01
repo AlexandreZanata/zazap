@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+  <title>Remover</title>
+  <path d="M9.4 13 H34.6"/>
+  <path d="M17 12.6 V9.8 A1.8 1.8 0 0 1 18.8 8 H25.2 A1.8 1.8 0 0 1 27 9.8 V12.6"/>
+  <path d="M12.4 13.4 L13.7 33.4 A2.6 2.6 0 0 0 16.3 36 H27.7 A2.6 2.6 0 0 0 30.3 33.4 L31.6 13.4"/>
+  <path d="M18.9 19.4 V29.6 M25.1 19.4 V29.6"/>
+</svg>

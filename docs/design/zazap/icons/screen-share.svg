@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">
+  <title>Compartilhar tela</title>
+  <path d="M10.6 9.6 H33.4 A2.8 2.8 0 0 1 36.2 12.4 V27 A2.8 2.8 0 0 1 33.4 29.8 H10.6 A2.8 2.8 0 0 1 7.8 27 V12.4 A2.8 2.8 0 0 1 10.6 9.6 Z"/>
+  <path d="M15.6 35.6 H28.4"/>
+  <path d="M22 24.8 V15.4 M17.8 19.2 L22 15 L26.2 19.2"/>
+</svg>

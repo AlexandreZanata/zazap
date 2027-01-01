@@ -1,0 +1,192 @@
+namespace zazap_ui
+
+priv fn voice(mut s: AppState, move ev: VoiceEvent) { apply(mut s, AppEvent.Voice(move ev)) }
+
+/// The demonstration with its voice message (conversation 3, message 2) open.
+priv fn at_voice() -> AppState {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.SelectChat(3u64))
+    s
+}
+
+test "a voice message plays, pauses, changes speed and ends at the start" {
+    let s = at_voice()
+    voice(mut s, VoiceEvent.Toggle(2u64))
+    assert s.player.phase is waaudio.PlayPhase.Opening && s.player.gen == 1u64 && s.player.length == 24_000u64
+    voice(mut s, VoiceEvent.Started(23_900u64))
+    voice(mut s, VoiceEvent.Heard(5_000u64))
+    assert s.player.phase is waaudio.PlayPhase.Playing && s.player.at == 5_000u64 && s.player.length == 23_900u64
+    voice(mut s, VoiceEvent.Speed)
+    // The speaker starts again from the same place, at the new speed.
+    assert s.player.phase is waaudio.PlayPhase.Opening && s.player.gen == 2u64 && s.player.at == 5_000u64 && s.player.speed == waaudio.Speed.Faster
+    voice(mut s, VoiceEvent.Started(23_900u64))
+    voice(mut s, VoiceEvent.Toggle(2u64))
+    assert s.player.phase is waaudio.PlayPhase.Paused
+    // Late news from a closed speaker changes nothing.
+    voice(mut s, VoiceEvent.Heard(9_000u64))
+    voice(mut s, VoiceEvent.Finished)
+    assert s.player.at == 5_000u64 && s.player.phase is waaudio.PlayPhase.Paused
+    voice(mut s, VoiceEvent.Toggle(2u64))
+    voice(mut s, VoiceEvent.Started(23_900u64))
+    voice(mut s, VoiceEvent.Finished)
+    assert s.player.phase is waaudio.PlayPhase.Stopped && s.player.at == 0u64
+}
+
+test "dragging the place is silent, and the sound goes on where the person lets go" {
+    let s = at_voice()
+    voice(mut s, VoiceEvent.Drag(2u64, 7_000u64))
+    voice(mut s, VoiceEvent.Seek(2u64, 8_000u64))
+    assert s.player.phase is waaudio.PlayPhase.Stopped && s.player.at == 8_000u64
+    voice(mut s, VoiceEvent.Toggle(2u64))
+    voice(mut s, VoiceEvent.Started(24_000u64))
+    for x in [1_000u64, 2_000u64, 90_000u64] {
+        voice(mut s, VoiceEvent.Drag(2u64, x))
+        assert !is_sounding(s.player.phase) && s.player.at == std.num.min<u64>(x, 24_000u64)
+    }
+    voice(mut s, VoiceEvent.Seek(2u64, 3_000u64))
+    assert s.player.phase is waaudio.PlayPhase.Opening && s.player.at == 3_000u64
+}
+
+test "only finished Opus files play; other audio opens where a copy can be saved" {
+    let s = at_voice()
+    for msg in [0u64, 1u64, 99u64] { voice(mut s, VoiceEvent.Toggle(msg)); assert s.player.phase is waaudio.PlayPhase.Stopped }
+    let music = attachment(wamedia.MediaKind.Audio, "musica.mp3", mime_for_name("musica.mp3"), 10u64, MediaSource.File("/tmp/musica.mp3"))
+    assert !plays_here(music) && can_preview(music)
+    let note = attachment(wamedia.MediaKind.Audio, "nota.opus", mime_for_name("nota.opus"), 10u64, MediaSource.File("/tmp/nota.opus"))
+    assert plays_here(note) && !can_preview(note)
+    let ci = chat_index(s, 3u64) ?? 0u64
+    s.chats[ci].messages[1].media = .Some(in_transfer(move note, wamedia.TransferPhase.Running, 5u64))
+    voice(mut s, VoiceEvent.Toggle(2u64))
+    assert s.player.phase is waaudio.PlayPhase.Stopped
+}
+
+test "a recording is sent to its conversation with its levels, and a slip is dropped" {
+    let s = at_voice()
+    voice(mut s, VoiceEvent.Record)
+    voice(mut s, VoiceEvent.Listening)
+    voice(mut s, VoiceEvent.Taped(200u64, [5u8, 9u8]))
+    voice(mut s, VoiceEvent.SendRecord)
+    assert s.tape.phase is waaudio.RecordPhase.Idle && !s.tape.sending
+    voice(mut s, VoiceEvent.Record)
+    voice(mut s, VoiceEvent.Listening)
+    voice(mut s, VoiceEvent.Taped(4_400u64, [5u8, 9u8]))
+    voice(mut s, VoiceEvent.SendRecord)
+    assert s.tape.sending
+    // Nothing starts over before the recording is safe.
+    voice(mut s, VoiceEvent.Record)
+    assert s.tape.sending && s.tape.phase is waaudio.RecordPhase.Idle
+    apply(mut s, AppEvent.Away)
+    voice(mut s, VoiceEvent.Made(VoiceNote { slot: 0u64, ms: 4_400u64, bytes: 17_000u64, wave: [1u8, 100u8] }))
+    let ci = chat_index(s, 3u64) ?? 0u64
+    let last = s.chats[ci].messages[s.chats[ci].messages.len() - 1u64].clone()
+    assert last.from_me && last.receipt is Receipt.Pending && !s.tape.sending
+    if last.media is .Some(a) { assert a.seconds == 4u64 && a.wave == [1u8, 100u8] && a.source == MediaSource.Recorded(0u64) && plays_here(a) } else { assert false }
+    assert s.contacts[contact_index(s, 3u64) ?? 0u64].preview == "Você: Áudio • 0:04"
+    voice(mut s, VoiceEvent.Toggle(last.id))
+    assert s.player.phase is waaudio.PlayPhase.Opening && s.player.msg == last.id
+}
+
+test "a broken microphone keeps what was said, and the person may go on or send it" {
+    let s = at_voice()
+    voice(mut s, VoiceEvent.Record)
+    voice(mut s, VoiceEvent.RecordFailed("Nenhum microfone disponível"))
+    assert s.tape.error == "Nenhum microfone disponível" && s.spoken.contains("Nenhum microfone disponível")
+    voice(mut s, VoiceEvent.Record)
+    assert s.tape.phase is waaudio.RecordPhase.Opening && s.tape.error.is_empty()
+    voice(mut s, VoiceEvent.Listening)
+    voice(mut s, VoiceEvent.Taped(2_000u64, [9u8]))
+    voice(mut s, VoiceEvent.RecordFailed("O microfone parou; a gravação está guardada"))
+    assert s.tape.phase is waaudio.RecordPhase.Failed && s.tape.ms == 2_000u64
+    voice(mut s, VoiceEvent.SendRecord)
+    assert s.tape.sending
+}
+
+test "a recording waits in its conversation while another one is open" {
+    let s = at_voice()
+    voice(mut s, VoiceEvent.Record)
+    voice(mut s, VoiceEvent.Listening)
+    voice(mut s, VoiceEvent.Taped(2_000u64, [9u8]))
+    apply(mut s, AppEvent.SelectChat(1u64))
+    assert s.tape.phase is waaudio.RecordPhase.Paused && has_tape(s, 3u64) && !has_tape(s, 1u64)
+    voice(mut s, VoiceEvent.Record)
+    assert s.tape.phase is waaudio.RecordPhase.Paused && s.tape.chat == 3u64 && s.tape.ms == 2_000u64
+    apply(mut s, AppEvent.SelectChat(3u64))
+    voice(mut s, VoiceEvent.Record)
+    assert s.tape.phase is waaudio.RecordPhase.Opening && s.tape.ms == 2_000u64
+}
+
+/// What a person or the computer can do while something sounds or is recorded.
+priv fn voice_moves() -> Vec<AppEvent> {
+    [
+        AppEvent.Voice(VoiceEvent.Toggle(2u64)), AppEvent.Voice(VoiceEvent.Drag(2u64, 10u64)), AppEvent.Voice(VoiceEvent.Seek(2u64, 10u64)), AppEvent.Voice(VoiceEvent.Speed),
+        AppEvent.Voice(VoiceEvent.Record), AppEvent.Voice(VoiceEvent.PauseRecord), AppEvent.Voice(VoiceEvent.SendRecord), AppEvent.Voice(VoiceEvent.DiscardRecord),
+        AppEvent.Voice(VoiceEvent.Started(9_000u64)), AppEvent.Voice(VoiceEvent.Heard(70u64)), AppEvent.Voice(VoiceEvent.Finished), AppEvent.Voice(VoiceEvent.PlayFailed("x")),
+        AppEvent.Voice(VoiceEvent.Listening), AppEvent.Voice(VoiceEvent.Taped(900u64, [3u8])), AppEvent.Voice(VoiceEvent.RecordFailed("x")),
+        AppEvent.SelectChat(1u64), AppEvent.SelectChat(3u64), AppEvent.OpenSettings, AppEvent.OpenSection(Section.Status), AppEvent.Away, AppEvent.Escape,
+        AppEvent.Lock(LockUiEvent.Now), AppEvent.StartCall(3u64, wacall.CallKind.Voice), AppEvent.Link(LinkEvent.Unlink), AppEvent.ResizeNarrow, AppEvent.BackToList,
+    ]
+}
+
+test "in every situation sound never leaks, never overlaps and no recording is lost" {
+    let pairs = 0u64
+    for play in waaudio.all_play_phases() {
+        for tape in waaudio.all_record_phases() {
+            for ms in [0u64, 800u64] {
+                for ev in voice_moves() {
+                    let s = at_voice()
+                    s.lock.phase = wadesk.LockState.Unlocked
+                    s.player.phase = play
+                    s.player.chat = 3u64
+                    s.player.msg = 2u64
+                    s.player.length = 9_000u64
+                    s.tape.phase = tape
+                    s.tape.chat = 3u64
+                    s.tape.ms = ms
+                    // The app never reaches both at once; start from the one that wins.
+                    if is_sounding(play) && is_taping(tape) { continue }
+                    apply(mut s, ev)
+                    pairs += 1u64
+                    assert !(is_sounding(s.player.phase) && is_taping(s.tape.phase))
+                    let open = s.active_chat == 3u64 && shows_chat(s.section) && !is_settings(s.screen) && !(s.screen is ScreenState.NarrowList) && !is_locked(s.lock) && s.call.phase is wacall.CallPhase.Idle && s.link is LinkPhase.Linked
+                    if !open { assert !is_sounding(s.player.phase) && !is_taping(s.tape.phase) }
+                    // The microphone opens only when the person asks.
+                    if is_taping(s.tape.phase) && !is_taping(tape) { assert ev is AppEvent.Voice(VoiceEvent.Record) }
+                    if ms > 0u64 && !(tape is waaudio.RecordPhase.Idle) && !s.tape.sending && s.tape.phase is waaudio.RecordPhase.Idle {
+                        assert ev is AppEvent.Voice(VoiceEvent.DiscardRecord) || ev is AppEvent.Link(_)
+                    }
+                    if s.tape.sending { assert ev is AppEvent.Voice(VoiceEvent.SendRecord) && ms > 0u64 }
+                    // Every new start gets a new number, or the speaker would go on with old sound.
+                    if s.player.phase is waaudio.PlayPhase.Opening && !(play is waaudio.PlayPhase.Opening) { assert s.player.gen == 1u64 }
+                }
+            }
+        }
+    }
+    assert pairs == (25u64 - 4u64) * 2u64 * voice_moves().len()
+}
+
+test "the demonstration's voice message is a real Opus file of its stated length" {
+    let f = waaudio.open_opus(demo_file(DEMO_VOICE))?
+    assert f.samples == DEMO_VOICE_S * 48_000u64 && f.channels == 1u64
+    let scan = waaudio.scan_wave(move f)
+    while !scan.done { scan.step(200u64) }
+    let bars = scan.bars()
+    let (low, high) = (100u8, 0u8)
+    for b in bars { low = std.num.min<u8>(low, b); high = std.num.max<u8>(high, b) }
+    assert high == 100u8 && low < 80u8
+}
+
+test "pasting a copied file fills the form; typing, several files and broken addresses stay text" {
+    assert pasted_file("", "file:///home/a/rela%C3%A7%C3%A3o%201.pdf") is .Some("/home/a/relação 1.pdf")
+    assert pasted_file("veja ", "veja file:///tmp/a.txt\n") is .Some("/tmp/a.txt")
+    for text in ["file:///", "file:///a b", "file:///a%2", "file:///a%zz", "file:///a%00b", "file:///%ff", "file://servidor/a", "https://a.b/c", "file:///a file:///b"] { assert pasted_file("", text) is .None }
+    let s = at_voice()
+    let typed = ""
+    for c in ["f", "i", "l", "e", ":", "/", "/", "/", "a"] { typed.push(c); apply(mut s, AppEvent.ComposerLine(typed.clone())) }
+    assert current_draft(s) == "file:///a" && s.pending_attach is .None
+    apply(mut s, AppEvent.ComposerLine("olá "))
+    apply(mut s, AppEvent.ComposerLine("olá file:///tmp/nota.txt"))
+    // Pasting fills the form and sends nothing by itself.
+    assert current_draft(s) == "olá " && s.attach_path == "/tmp/nota.txt" && s.pending_attach is .None && s.overlay is Overlay.Attach
+    apply(mut s, AppEvent.SubmitAttach)
+    assert s.pending_attach is .Some("/tmp/nota.txt")
+}

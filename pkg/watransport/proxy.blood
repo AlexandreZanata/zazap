@@ -1,0 +1,223 @@
+/// SOCKS5 (RFC 1928, RFC 1929) and HTTP CONNECT (RFC 9110) as a pure conversation: what to send,
+/// how many bytes to read next, and when the tunnel is open. No socket is touched here.
+namespace watransport
+
+@derive(Copy, Eq, Show)
+pub enum ProxyKind { Http, Socks5 }
+
+/// A proxy chosen by the person. Both credentials are empty when it asks for none.
+pub struct ProxyRoute { kind: ProxyKind, host: str, port: u16, username: str, password: str }
+
+@derive(Copy, Eq, Show)
+pub enum ProxyPhase {
+    Idle,
+    /// SOCKS5: the methods were offered.
+    Greeting,
+    /// SOCKS5: the user name and password were sent.
+    Password,
+    /// The destination was asked for.
+    Requesting,
+    Open,
+    Failed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProxyEvent { StartSocks, StartHttp, NoPassword, AskPassword, Accepted, Refused, Malformed }
+
+@derive(Copy, Eq, Show)
+pub enum ProxyFault {
+    /// Something that is not a proxy answered.
+    Malformed,
+    /// The proxy wants a user name and password, or refused the ones given.
+    Password,
+    /// The proxy works but would not reach the destination.
+    Refused,
+}
+
+pub fn all_proxy_phases() -> Vec<ProxyPhase> { [ProxyPhase.Idle, ProxyPhase.Greeting, ProxyPhase.Password, ProxyPhase.Requesting, ProxyPhase.Open, ProxyPhase.Failed] }
+
+pub fn all_proxy_events() -> Vec<ProxyEvent> {
+    [ProxyEvent.StartSocks, ProxyEvent.StartHttp, ProxyEvent.NoPassword, ProxyEvent.AskPassword, ProxyEvent.Accepted, ProxyEvent.Refused, ProxyEvent.Malformed]
+}
+
+/// `.None` for an event the phase does not take.
+pub fn proxy_phase_step(phase: ProxyPhase, event: ProxyEvent) -> Option<ProxyPhase> {
+    match phase {
+        ProxyPhase.Idle => match event {
+            ProxyEvent.StartSocks => .Some(ProxyPhase.Greeting),
+            ProxyEvent.StartHttp => .Some(ProxyPhase.Requesting),
+            _ => .None,
+        },
+        ProxyPhase.Greeting => match event {
+            ProxyEvent.NoPassword => .Some(ProxyPhase.Requesting),
+            ProxyEvent.AskPassword => .Some(ProxyPhase.Password),
+            ProxyEvent.Refused | ProxyEvent.Malformed => .Some(ProxyPhase.Failed),
+            _ => .None,
+        },
+        ProxyPhase.Password => match event {
+            ProxyEvent.Accepted => .Some(ProxyPhase.Requesting),
+            ProxyEvent.Refused | ProxyEvent.Malformed => .Some(ProxyPhase.Failed),
+            _ => .None,
+        },
+        ProxyPhase.Requesting => match event {
+            ProxyEvent.Accepted => .Some(ProxyPhase.Open),
+            ProxyEvent.Refused | ProxyEvent.Malformed => .Some(ProxyPhase.Failed),
+            _ => .None,
+        },
+        ProxyPhase.Open | ProxyPhase.Failed => .None,
+    }
+}
+
+/// Longest HTTP answer read before giving up.
+pub const MAX_PROXY_HEAD: u64 = 8_192u64
+
+pub struct ProxyTalk {
+    priv route: ProxyRoute,
+    priv host: str,
+    priv port: u16,
+    pub phase: ProxyPhase,
+    pub fault: Option<ProxyFault>,
+    priv got: Vec<u8>,
+    priv want: u64,
+}
+
+pub fn ProxyTalk.new(route: ProxyRoute, host: str, port: u16) -> ProxyTalk {
+    ProxyTalk { route: route.clone(), host: host.clone(), port, phase: ProxyPhase.Idle, fault: .None, got: [], want: 0u64 }
+}
+
+priv fn go(mut t: ProxyTalk, event: ProxyEvent) {
+    t.phase = proxy_phase_step(t.phase, event) ?? ProxyPhase.Failed
+    t.got.clear()
+}
+
+priv fn give_up(mut t: ProxyTalk, event: ProxyEvent, fault: ProxyFault) -> Vec<u8> {
+    go(mut t, event)
+    t.fault = .Some(fault)
+    t.want = 0u64
+    []
+}
+
+priv fn has_password(r: ProxyRoute) -> bool { !r.username.is_empty() }
+
+/// A host name or password must fit one length byte, and the destination must be a plain name.
+priv fn sound(t: ProxyTalk) -> bool {
+    if t.host.is_empty() || t.host.len() > 255u64 || t.port == 0u16 || t.route.username.len() > 255u64 || t.route.password.len() > 255u64 { return false }
+    for b in std.bytes.of_str(t.host) { if b <= 32u8 || b >= 127u8 { return false } }
+    true
+}
+
+/// The first bytes to send.
+pub fn ProxyTalk.begin(mut t: ProxyTalk) -> Vec<u8> {
+    if !(t.phase is ProxyPhase.Idle) { return [] }
+    if !sound(t) { t.phase = ProxyPhase.Failed; t.fault = .Some(ProxyFault.Malformed); return [] }
+    match t.route.kind {
+        ProxyKind.Socks5 => {
+            go(mut t, ProxyEvent.StartSocks)
+            t.want = 2u64
+            if has_password(t.route) { [5u8, 2u8, 0u8, 2u8] } else { [5u8, 1u8, 0u8] }
+        }
+        ProxyKind.Http => {
+            go(mut t, ProxyEvent.StartHttp)
+            t.want = 1u64
+            http_request(t)
+        }
+    }
+}
+
+priv fn http_request(t: ProxyTalk) -> Vec<u8> {
+    let place = "${t.host}:${t.port}"
+    let s = "CONNECT ${place} HTTP/1.1\r\nHost: ${place}\r\n"
+    if has_password(t.route) {
+        let secret = std.enc.base64_str(std.bytes.of_str("${t.route.username}:${t.route.password}"), std.enc.Base64.Standard)
+        s.push("Proxy-Authorization: Basic ${secret}\r\n")
+    }
+    s.push("\r\n")
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(s))
+    out
+}
+
+/// The name travels to the proxy, which looks it up: the address is never asked for here.
+priv fn socks_request(t: ProxyTalk) -> Vec<u8> {
+    let out: Vec<u8> = [5u8, 1u8, 0u8, 3u8, t.host.len().to_u8()]
+    out.push_bytes(std.bytes.of_str(t.host))
+    out.push((t.port >> 8u16).to_u8())
+    out.push((t.port & 255u16).to_u8())
+    out
+}
+
+/// How many bytes to read before the next `feed`; zero once there is nothing to wait for.
+pub fn ProxyTalk.wants(t: ProxyTalk) -> u64 {
+    match t.phase { ProxyPhase.Idle | ProxyPhase.Open | ProxyPhase.Failed => 0u64, _ => t.want }
+}
+
+/// Takes exactly the bytes `wants` asked for and returns what to send next.
+pub fn ProxyTalk.feed(mut t: ProxyTalk, bytes: [u8]) -> Vec<u8> {
+    if t.wants() == 0u64 { return [] }
+    if bytes.len() != t.want { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    t.got.push_bytes(bytes)
+    match t.phase {
+        ProxyPhase.Greeting => on_method(mut t),
+        ProxyPhase.Password => on_password(mut t),
+        ProxyPhase.Requesting => match t.route.kind { ProxyKind.Socks5 => on_socks_reply(mut t), ProxyKind.Http => on_http_byte(mut t) },
+        _ => [],
+    }
+}
+
+priv fn on_method(mut t: ProxyTalk) -> Vec<u8> {
+    if t.got[0u64] != 5u8 { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    match t.got[1u64] {
+        0u8 => { go(mut t, ProxyEvent.NoPassword); t.want = 5u64; socks_request(t) }
+        2u8 => {
+            if !has_password(t.route) { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+            go(mut t, ProxyEvent.AskPassword)
+            t.want = 2u64
+            let out: Vec<u8> = [1u8, t.route.username.len().to_u8()]
+            out.push_bytes(std.bytes.of_str(t.route.username))
+            out.push(t.route.password.len().to_u8())
+            out.push_bytes(std.bytes.of_str(t.route.password))
+            out
+        }
+        255u8 => give_up(mut t, ProxyEvent.Refused, ProxyFault.Password),
+        _ => give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed),
+    }
+}
+
+priv fn on_password(mut t: ProxyTalk) -> Vec<u8> {
+    if t.got[0u64] != 1u8 { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    if t.got[1u64] != 0u8 { return give_up(mut t, ProxyEvent.Refused, ProxyFault.Password) }
+    go(mut t, ProxyEvent.Accepted)
+    t.want = 5u64
+    socks_request(t)
+}
+
+/// The reply ends with an address whose size is known only after its fifth byte.
+priv fn on_socks_reply(mut t: ProxyTalk) -> Vec<u8> {
+    if t.got[0u64] != 5u8 || t.got[2u64] != 0u8 { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    if t.got[1u64] != 0u8 { return give_up(mut t, ProxyEvent.Refused, ProxyFault.Refused) }
+    let size = match t.got[3u64] { 1u8 => 10u64, 4u8 => 22u64, 3u8 => 7u64 + t.got[4u64].to_u64(), _ => 0u64 }
+    if size == 0u64 { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    if t.got.len() < size { t.want = size - t.got.len(); return [] }
+    go(mut t, ProxyEvent.Accepted)
+    []
+}
+
+/// Read byte by byte: what follows the blank line already belongs to the tunnel.
+priv fn on_http_byte(mut t: ProxyTalk) -> Vec<u8> {
+    let n = t.got.len()
+    let start = "HTTP/1."
+    if n <= start.len() && t.got[n - 1u64] != std.bytes.of_str(start)[n - 1u64] { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    if n >= MAX_PROXY_HEAD { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    let ended = n >= 4u64 && t.got[n - 4u64] == 13u8 && t.got[n - 3u64] == 10u8 && t.got[n - 2u64] == 13u8 && t.got[n - 1u64] == 10u8
+    if !ended { return [] }
+    // "HTTP/1.x NNN"
+    if n < 12u64 || t.got[8u64] != 32u8 { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+    let code = 0u64
+    for i in 9..12u64 {
+        let b = t.got[i]
+        if b < 48u8 || b > 57u8 { return give_up(mut t, ProxyEvent.Malformed, ProxyFault.Malformed) }
+        code = code * 10u64 + (b - 48u8).to_u64()
+    }
+    if code >= 200u64 && code < 300u64 { go(mut t, ProxyEvent.Accepted); return [] }
+    give_up(mut t, ProxyEvent.Refused, if code == 407u64 { ProxyFault.Password } else { ProxyFault.Refused })
+}

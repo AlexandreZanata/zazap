@@ -1,0 +1,331 @@
+/// Contracts and decoders behind the document preview and the device-linking screen.
+namespace zazap_ui
+
+/// Valid preview transitions written out by hand, independent of `preview_step`.
+priv fn preview_oracle(phase: PreviewPhase, ev: PreviewEvent) -> Option<PreviewPhase> {
+    let table: Vec<(PreviewPhase, PreviewEvent, PreviewPhase)> = [
+        (PreviewPhase.Closed, PreviewEvent.Open, PreviewPhase.Loading),
+        (PreviewPhase.Loading, PreviewEvent.Loaded, PreviewPhase.Ready),
+        (PreviewPhase.Loading, PreviewEvent.Reject, PreviewPhase.Unsupported),
+        (PreviewPhase.Loading, PreviewEvent.Fail, PreviewPhase.Failed),
+        (PreviewPhase.Loading, PreviewEvent.Miss, PreviewPhase.Missing),
+        (PreviewPhase.Loading, PreviewEvent.Close, PreviewPhase.Closed),
+        (PreviewPhase.Ready, PreviewEvent.Miss, PreviewPhase.Missing),
+        (PreviewPhase.Ready, PreviewEvent.Close, PreviewPhase.Closed),
+        (PreviewPhase.Unsupported, PreviewEvent.Close, PreviewPhase.Closed),
+        (PreviewPhase.Failed, PreviewEvent.Retry, PreviewPhase.Loading),
+        (PreviewPhase.Failed, PreviewEvent.Close, PreviewPhase.Closed),
+        (PreviewPhase.Missing, PreviewEvent.Retry, PreviewPhase.Loading),
+        (PreviewPhase.Missing, PreviewEvent.Close, PreviewPhase.Closed),
+    ]
+    for row in table { if row.0 == phase && row.1 == ev { return .Some(row.2) } }
+    .None
+}
+
+priv fn link_oracle(phase: LinkPhase, ev: LinkEvent) -> Option<LinkPhase> {
+    let table: Vec<(LinkPhase, LinkEvent, LinkPhase)> = [
+        (LinkPhase.ShowingQr, LinkEvent.Expire, LinkPhase.QrExpired),
+        (LinkPhase.ShowingQr, LinkEvent.UsePhone, LinkPhase.EnteringPhone),
+        (LinkPhase.ShowingQr, LinkEvent.Confirmed, LinkPhase.Linking),
+        (LinkPhase.ShowingQr, LinkEvent.Fail, LinkPhase.Failed),
+        (LinkPhase.QrExpired, LinkEvent.RefreshQr, LinkPhase.ShowingQr),
+        (LinkPhase.QrExpired, LinkEvent.UsePhone, LinkPhase.EnteringPhone),
+        (LinkPhase.EnteringPhone, LinkEvent.UseQr, LinkPhase.ShowingQr),
+        (LinkPhase.EnteringPhone, LinkEvent.SubmitPhone, LinkPhase.ShowingCode),
+        (LinkPhase.ShowingCode, LinkEvent.UseQr, LinkPhase.ShowingQr),
+        (LinkPhase.ShowingCode, LinkEvent.Expire, LinkPhase.EnteringPhone),
+        (LinkPhase.ShowingCode, LinkEvent.Confirmed, LinkPhase.Linking),
+        (LinkPhase.ShowingCode, LinkEvent.Fail, LinkPhase.Failed),
+        (LinkPhase.Linking, LinkEvent.Complete, LinkPhase.Linked),
+        (LinkPhase.Linking, LinkEvent.Fail, LinkPhase.Failed),
+        (LinkPhase.Linked, LinkEvent.Unlink, LinkPhase.ShowingQr),
+        (LinkPhase.Failed, LinkEvent.RefreshQr, LinkPhase.ShowingQr),
+        (LinkPhase.Failed, LinkEvent.UsePhone, LinkPhase.EnteringPhone),
+    ]
+    for row in table { if row.0 == phase && row.1 == ev { return .Some(row.2) } }
+    .None
+}
+
+test "preview contract covers 42 pairs: 13 valid, 29 rejected, every phase reachable and closable" {
+    assert all_preview_phases().len() == 6u64 && all_preview_events().len() == 7u64
+    let valid = 0u64
+    let invalid = 0u64
+    for p in all_preview_phases() {
+        for e in all_preview_events() {
+            match (preview_step(p, e), preview_oracle(p, e)) {
+                (.Ok(got), .Some(want)) => { assert got == want; valid += 1u64 }
+                (.Err(err), .None) => { assert err is PreviewError.InvalidTransition; invalid += 1u64 }
+                _ => assert false,
+            }
+        }
+        // No open phase can trap the person.
+        if !(p is PreviewPhase.Closed) { assert preview_step(p, PreviewEvent.Close) is .Ok(q) && q is PreviewPhase.Closed }
+    }
+    assert valid == 13u64 && invalid == 29u64
+    let seen: Vec<PreviewPhase> = [PreviewPhase.Closed]
+    let i = 0u64
+    while i < seen.len() {
+        for e in all_preview_events() {
+            match preview_step(seen[i], e) { .Ok(q) => { if !seen.contains(q) { seen.push(q) } }, .Err(_) => {} }
+        }
+        i += 1u64
+    }
+    assert seen.len() == 6u64
+}
+
+test "link contract covers 63 pairs: 17 valid, 46 rejected, every phase reachable" {
+    assert all_link_phases().len() == 7u64 && all_link_events().len() == 9u64
+    let valid = 0u64
+    let invalid = 0u64
+    for p in all_link_phases() {
+        for e in all_link_events() {
+            match (link_step(p, e), link_oracle(p, e)) {
+                (.Ok(got), .Some(want)) => { assert got == want; valid += 1u64 }
+                (.Err(err), .None) => { assert err is LinkError.InvalidTransition; invalid += 1u64 }
+                _ => assert false,
+            }
+        }
+    }
+    assert valid == 17u64 && invalid == 46u64
+    let seen: Vec<LinkPhase> = [LinkPhase.ShowingQr]
+    let i = 0u64
+    while i < seen.len() {
+        for e in all_link_events() {
+            match link_step(seen[i], e) { .Ok(q) => { if !seen.contains(q) { seen.push(q) } }, .Err(_) => {} }
+        }
+        i += 1u64
+    }
+    assert seen.len() == 7u64
+    // Leaving a linked session takes an explicit unlink.
+    for e in all_link_events() { if !(e is LinkEvent.Unlink) { assert link_step(LinkPhase.Linked, e) is .Err(_) } }
+}
+
+test "phone input keeps digits, validates E.164 length and never submits an incomplete number" {
+    assert phone_digits("+55 (11) 98765-4321") == "5511987654321"
+    assert phone_label("5511987654321") == "+55 11 98765-4321"
+    assert !valid_phone("") && !valid_phone("11987") && !valid_phone("0511987654321") && valid_phone("5511987654321")
+    let s = new_state(ThemeId.ClassicDark)
+    assert s.link is LinkPhase.Linked
+    apply(mut s, AppEvent.Link(LinkEvent.Unlink))
+    apply(mut s, AppEvent.Link(LinkEvent.UsePhone))
+    apply(mut s, AppEvent.LinkPhone("11 9"))
+    apply(mut s, AppEvent.Link(LinkEvent.SubmitPhone))
+    assert s.link is LinkPhase.EnteringPhone
+    apply(mut s, AppEvent.LinkPhone("+55 11 98765-4321"))
+    apply(mut s, AppEvent.Link(LinkEvent.SubmitPhone))
+    assert s.link is LinkPhase.ShowingCode
+    apply(mut s, AppEvent.Link(LinkEvent.Confirmed))
+    apply(mut s, AppEvent.Link(LinkEvent.Complete))
+    assert s.link is LinkPhase.Linked && s.phone.is_empty()
+}
+
+test "the demonstration QR is not a QR code: the timing pattern a reader needs is absent" {
+    // A real code alternates modules along row 6 between the finder patterns.
+    let alternates = true
+    for x in 8..MOCK_QR_SIZE - 8u64 { if mock_qr_cell(x, 6u64) != (x % 2u64 == 0u64) { alternates = false } }
+    assert !alternates
+}
+
+test "preview state: late answers are ignored, pages and zoom stay in range" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.SelectChat(1u64))
+    apply(mut s, AppEvent.OpenPreview(3u64))
+    assert s.preview.phase is PreviewPhase.Loading && s.preview.file.name == "Proposta de manutenção.pdf"
+    let old = s.preview.gen
+    apply(mut s, AppEvent.PreviewClose)
+    apply(mut s, AppEvent.OpenPreview(4u64))
+    apply(mut s, AppEvent.PreviewLoaded(old, DocFormat.Pdf, 3u64))
+    assert s.preview.phase is PreviewPhase.Loading
+    apply(mut s, AppEvent.PreviewLoaded(s.preview.gen, DocFormat.Image, 1u64))
+    assert s.preview.phase is PreviewPhase.Ready && s.preview.position("pt-BR") == "Página 1 de 1"
+    apply(mut s, AppEvent.PreviewTurn(5i64))
+    assert s.preview.page == 0u64
+    apply(mut s, AppEvent.PreviewZoom(25i64, 80i64))
+    assert !s.preview.fit && s.preview.zoom == 105i64
+    for _i in 0..40u64 { apply(mut s, AppEvent.PreviewZoom(25i64, 80i64)) }
+    assert s.preview.zoom == MAX_DOC_ZOOM
+    for _i in 0..40u64 { apply(mut s, AppEvent.PreviewZoom(-25i64, 80i64)) }
+    assert s.preview.zoom == MIN_DOC_ZOOM
+    apply(mut s, AppEvent.PreviewFit)
+    assert s.preview.fit
+    // Escape closes the preview before anything else.
+    apply(mut s, AppEvent.Escape)
+    assert s.preview.phase is PreviewPhase.Closed && s.active_chat == 1u64
+    // Audio and unfinished downloads never open.
+    apply(mut s, AppEvent.SelectChat(2u64))
+    apply(mut s, AppEvent.OpenPreview(2u64))
+    assert s.preview.phase is PreviewPhase.Closed
+}
+
+test "a file missing from the cache marks the attachment as evicted and offers a new download" {
+    let s = new_state(ThemeId.ClassicDark)
+    apply(mut s, AppEvent.SelectChat(6u64))
+    apply(mut s, AppEvent.OpenPreview(1u64))
+    apply(mut s, AppEvent.PreviewMissing(s.preview.gen))
+    assert s.preview.phase is PreviewPhase.Missing && !s.preview.reason.is_empty()
+    let m = find_message(s, 6u64, 1u64) ?? return
+    let a = m.media ?? return
+    assert a.phase is wamedia.TransferPhase.Evicted
+    assert transfer_action(a.phase) is .Some(ev) && ev is wamedia.TransferEvent.Reset
+    assert transfer_status("pt-BR", a) == "Removido do cache" && transfer_action_label(a) == "Baixar novamente"
+}
+
+test "every transfer phase has honest text and only actions its contract accepts" {
+    let a = attachment(wamedia.MediaKind.Document, "nota.pdf", "application/pdf", 1_000u64, MediaSource.Demo(0u64))
+    a.done = 620u64
+    for phase in wamedia.all_transfer_phases() {
+        a.phase = phase
+        assert (transfer_status("pt-BR", a).is_empty()) == (phase is wamedia.TransferPhase.Completed)
+        match transfer_action(phase) {
+            .Some(ev) => { assert wamedia.transfer_phase_step(phase, ev) is .Ok(_); assert !transfer_action_label(a).is_empty() }
+            .None => assert phase is wamedia.TransferPhase.Completed,
+        }
+    }
+    a.phase = wamedia.TransferPhase.Running
+    assert transfer_status("pt-BR", a) == "Baixando 62%"
+    a.upload = true
+    assert transfer_status("pt-BR", a) == "Enviando 62%" && can_preview(a)
+    assert !step_attachment(mut a, wamedia.TransferEvent.Resume)
+    assert step_attachment(mut a, wamedia.TransferEvent.Cancel) && a.done == 0u64
+}
+
+test "file labels: sizes, durations, extensions, types and numbered copies" {
+    assert size_label("pt-BR", 412u64) == "412 B" && size_label("pt-BR", 4_812u64) == "4,6 KB" && size_label("pt-BR", 201_400u64) == "196 KB"
+    assert size_label("pt-BR", 1_048_576u64) == "1 MB" && size_label("pt-BR", 2_516_582u64) == "2,3 MB" && size_label("pt-BR", 3_221_225_472u64) == "3 GB"
+    assert duration_label(24u64) == "0:24" && duration_label(754u64) == "12:34" && duration_label(3_725u64) == "1:02:05"
+    assert file_extension("Relatório.final.PDF") == "pdf" && file_extension("sem-extensao") == "" && file_extension(".oculto") == ""
+    assert mime_for_name("a.JPG") == "image/jpeg" && mime_for_name("programa.exe") == ""
+    assert kind_for_mime("image/png") is wamedia.MediaKind.Image && kind_for_mime("application/pdf") is wamedia.MediaKind.Document
+    assert numbered_name("nota.pdf", 1u64) == "nota.pdf" && numbered_name("nota.pdf", 3u64) == "nota (3).pdf" && numbered_name("LEIAME", 2u64) == "LEIAME (2)"
+}
+
+test "the demonstration PDF renders three pages with text, lines and correct accents" {
+    let f = pdf_open(demo_file(DEMO_PROPOSAL)) ?? return
+    assert f.page_count() == 3u64
+    let p = pdf_page(f, 0u64) ?? return
+    assert p.w == 595.0 && p.h == 842.0 && !p.partial
+    assert p.texts[0u64].text == "Proposta de manutenção" && p.texts[0u64].bold && p.texts[0u64].size == 24.0
+    assert (p.texts[0u64].x - 48.0).abs() < 0.01 && (p.texts[0u64].y - 50.0).abs() < 0.01
+    assert p.shapes[0u64] is DocShape.Fill { x: _, y, w, h, color: _ } && y == 0.0 && w == 595.0 && h == 80.0
+    let lines = 0u64
+    for s in p.shapes { if s is DocShape.Line { x0: _, y0: _, x1: _, y1: _, width: _, color: _ } { lines += 1u64 } }
+    assert lines == 5u64
+    let dash = false
+    for t in p.texts { if t.text.contains("Zazap — sem dados reais") { dash = true } }
+    assert dash
+    assert (pdf_page(f, 9u64) ?? empty_page(1.0, 1.0)).w == 1.0
+}
+
+priv fn pdf_error(d: [u8]) -> Option<DocErrorKind> {
+    let kind: Option<DocErrorKind> = .None
+    try { let _ = pdf_open(d)? } catch { DocError { kind: k } => kind = .Some(k) }
+    kind
+}
+
+/// Pages that open and draw, 0 when the file is refused.
+priv fn pages_drawn(d: [u8]) -> u64 {
+    try {
+        let f = pdf_open(d)?
+        for i in 0..f.page_count() { let _ = pdf_page(f, i)? }
+        f.page_count()
+    } catch { DocError { .. } => 0u64 }
+}
+
+test "damaged, truncated, encrypted and hostile PDFs fail with a reason instead of crashing" {
+    assert pdf_error(demo_file(DEMO_DAMAGED)) is .Some(k) && k is DocErrorKind.Malformed
+    assert pdf_error([]) is .Some(k) && k is DocErrorKind.Malformed
+    let locked: Vec<u8> = []
+    locked.push_bytes(demo_file(DEMO_PROPOSAL))
+    locked.push_str("\ntrailer\n<< /Root 1 0 R /Encrypt 99 0 R >>\n")
+    assert pdf_error(locked) is .Some(k) && k is DocErrorKind.Encrypted
+    // Every prefix and a set of single-byte changes must terminate without a panic.
+    let good = demo_file(DEMO_PROPOSAL)
+    let at = 0u64
+    while at < good.len() {
+        let _ = pdf_error(good[0u64..at])
+        let bent: Vec<u8> = []
+        bent.push_bytes(good)
+        bent[at] = bent[at] ^ 0x5Fu8
+        assert pages_drawn(bent) <= MAX_PDF_PAGES
+        at += 97u64
+    }
+    // A page tree that contains itself.
+    let loop_doc: Vec<u8> = []
+    loop_doc.push_str("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [2 0 R 2 0 R] >> endobj\ntrailer << /Root 1 0 R >>")
+    assert pdf_error(loop_doc) is .Some(k) && k is DocErrorKind.Malformed
+}
+
+test "PDF text: hex strings, kerning arrays, escapes, ToUnicode and unknown glyphs" {
+    let content = "BT /F1 10 Tf 20 100 Td <48656C6C6F> Tj 0 -20 Td [(Zaz) 20 (ap) -300 (UI)] TJ 0 -20 Td (a\\(b\\)\\351) Tj ET"
+    let p = pdf_page(pdf_open(build_pdf([content])) ?? return, 0u64) ?? return
+    assert p.texts.len() == 3u64
+    assert p.texts[0u64].text == "Hello" && p.texts[1u64].text == "Zazap UI" && p.texts[2u64].text == "a(b)é"
+    assert p.texts[1u64].y - p.texts[0u64].y == 20.0
+    // Advance of "Hello" in Helvetica: 0.722 + 0.556 + 0.222 + 0.222 + 0.556 em.
+    assert (p.texts[0u64].width - 22.78).abs() < 0.01
+    let map: Vec<(u32, str)> = []
+    read_cmap(b"1 beginbfchar <0003> <00E7> endbfchar 1 beginbfrange <0010> <0012> <0041> endbfrange", mut map)
+    assert map.len() == 4u64 && map[0u64].1 == "ç" && map[1u64].1 == "A" && map[3u64].1 == "C"
+}
+
+test "PNG decoding: encoder round trip, filters and hostile input" {
+    let r = demo_photo(48u64, 30u64)
+    let back = decode_raster(encode_png(r)) ?? return
+    assert back.w == 48u64 && back.h == 30u64 && back.rgba == r.rgba
+    // One row per filter: none, sub, up, average, Paeth.
+    let raw: Vec<u8> = [0u8, 10u8, 20u8, 1u8, 5u8, 5u8, 2u8, 1u8, 1u8, 3u8, 4u8, 4u8, 4u8, 2u8, 3u8]
+    let rows = unfilter_rows(raw, 2u64, 1u64, 5u64) ?? []
+    assert rows == [10u8, 20u8, 5u8, 10u8, 6u8, 11u8, 7u8, 13u8, 9u8, 16u8]
+    let png = encode_png(r)
+    for cut in [0u64, 7u64, 20u64, 33u64, 60u64] { assert (decode_raster(png[0u64..cut]) ?? Raster { w: 0u64, h: 0u64, rgba: [] }).w == 0u64 }
+    let huge: Vec<u8> = []
+    huge.push_bytes(png)
+    huge[16u64] = 0x7Fu8
+    let too_large = false
+    try { let _ = decode_png(huge)? } catch { RasterError { kind } => too_large = kind is RasterErrorKind.TooLarge }
+    assert too_large
+}
+
+priv fn tiny_jpeg() -> Vec<u8> { bytes_of(b"\xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb\x00\x43\x00\x03\x02\x02\x03\x02\x02\x03\x03\x03\x03\x04\x03\x03\x04\x05\x08\x05\x05\x04\x04\x05\x0a\x07\x07\x06\x08\x0c\x0a\x0c\x0c\x0b\x0a\x0b\x0b\x0d\x0e\x12\x10\x0d\x0e\x11\x0e\x0b\x0b\x10\x16\x10\x11\x13\x14\x15\x15\x15\x0c\x0f\x17\x18\x16\x14\x18\x12\x14\x15\x14\xff\xdb\x00\x43\x01\x03\x04\x04\x05\x04\x05\x09\x05\x05\x09\x14\x0d\x0b\x0d\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\xff\xc0\x00\x11\x08\x00\x10\x00\x10\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x03\x07\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xc4\x00\x16\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x09\x07\x08\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xda\x00\x0c\x03\x01\x00\x02\x11\x03\x11\x00\x3f\x00\x8a\x26\xed\xaa\x22\x06\x2f\xca\x3f\x0a\x00\x88\x18\xbf\x7f\xff\xd9") }
+priv fn tiny_progressive() -> Vec<u8> { bytes_of(b"\xff\xd8\xff\xe0\x00\x10\x4a\x46\x49\x46\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xdb\x00\x43\x00\x03\x02\x02\x03\x02\x02\x03\x03\x03\x03\x04\x03\x03\x04\x05\x08\x05\x05\x04\x04\x05\x0a\x07\x07\x06\x08\x0c\x0a\x0c\x0c\x0b\x0a\x0b\x0b\x0d\x0e\x12\x10\x0d\x0e\x11\x0e\x0b\x0b\x10\x16\x10\x11\x13\x14\x15\x15\x15\x0c\x0f\x17\x18\x16\x14\x18\x12\x14\x15\x14\xff\xdb\x00\x43\x01\x03\x04\x04\x05\x04\x05\x09\x05\x05\x09\x14\x0d\x0b\x0d\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\x14\xff\xc2\x00\x11\x08\x00\x10\x00\x10\x03\x01\x11\x00\x02\x11\x01\x03\x11\x01\xff\xc4\x00\x15\x00\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x06\xff\xc4\x00\x16\x01\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x08\x06\x07\xff\xda\x00\x0c\x03\x01\x00\x02\x10\x03\x10\x00\x00\x01\x89\x9b\xda\x8a\x04\xbe\x8f\xca\x02\x81\x2f\xff\x00\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x01\x00\x01\x05\x02\x1f\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x03\x01\x01\x3f\x01\x1f\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x02\x01\x01\x3f\x01\x1f\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x01\x00\x06\x3f\x02\x1f\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x01\x00\x01\x3f\x21\x1f\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x00\x10\xae\xbf\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x03\x01\x01\x3f\x10\x1f\xff\xc4\x00\x14\x11\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x02\x01\x01\x3f\x10\x1f\xff\xc4\x00\x14\x10\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x20\xff\xda\x00\x08\x01\x01\x00\x01\x3f\x10\x1f\xff\xd9") }
+
+priv fn bytes_of(d: [u8]) -> Vec<u8> { let out: Vec<u8> = []; out.push_bytes(d); out }
+
+priv fn near(r: Raster, x: u64, y: u64, want: [i64; 3]) -> bool {
+    let o = (y * r.w + x) * 4u64
+    for c in 0..3u64 { if (r.rgba[o + c].to_i64() - want[c]).abs() > 3i64 { return false } }
+    true
+}
+
+test "JPEG decoding: baseline and progressive agree with the encoder's reference pixels" {
+    for d in [tiny_jpeg(), tiny_progressive()] {
+        let r = decode_raster(d) ?? return
+        assert r.w == 16u64 && r.h == 16u64
+        assert near(r, 2u64, 2u64, [200i64, 40i64, 40i64]) && near(r, 13u64, 13u64, [30i64, 90i64, 210i64])
+    }
+    // Truncation and corruption end in an error or a picture, never in a crash.
+    let progressive = tiny_progressive()
+    let baseline = tiny_jpeg()
+    for cut in 0..progressive.len() { let _ = decode_raster(progressive[0u64..cut]) ?? Raster { w: 0u64, h: 0u64, rgba: [] } }
+    for at in 2..baseline.len() {
+        let bent: Vec<u8> = []
+        bent.push_bytes(baseline)
+        bent[at] = bent[at] ^ 0x11u8
+        // Sizes stay small so the test does not decode a picture of millions of pixels.
+        if at < 160u64 { let _ = decode_raster(bent) ?? Raster { w: 0u64, h: 0u64, rgba: [] } }
+    }
+    let small = shrink_raster(demo_photo(200u64, 100u64), 50u64)
+    assert small.w == 50u64 && small.h == 25u64 && small.rgba.len() == 5_000u64
+}
+
+test "format detection trusts bytes, and text documents reject binary data" {
+    assert sniff_format(demo_file(DEMO_PROPOSAL), "text/plain") is .Some(k) && k is DocFormat.Pdf
+    assert sniff_format(demo_file(DEMO_PHOTO), "application/pdf") is .Some(k) && k is DocFormat.Image
+    assert sniff_format(demo_file(DEMO_NOTES), "text/plain") is .Some(k) && k is DocFormat.Text
+    assert sniff_format(demo_file(DEMO_SHEET), mime_for_name("x.xlsx")) is .None
+    let (lines, cut) = text_lines(b"um\n\tdois\n") ?? return
+    assert !cut && lines == ["um", "    dois"]
+    let refused = false
+    try { let _ = text_lines([0x50u8, 0x4bu8, 3u8, 4u8])? } catch { DocError { kind } => refused = kind is DocErrorKind.Malformed }
+    assert refused
+}

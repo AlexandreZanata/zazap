@@ -40,6 +40,13 @@ pub enum ColorRole {
     Focus,
     CodeBadge,
     OnCodeBadge,
+    /// Active navigation tile and its icon.
+    Nav,
+    OnNav,
+    /// Hairlines between list rows and panes; decorative, so not held to 3:1.
+    Hairline,
+    /// Error text and icons. Minimal themes stay neutral and rely on the icon and wording.
+    Danger,
 }
 
 @derive(Copy, Eq, Show)
@@ -109,6 +116,31 @@ pub fn avatar_mode(theme: ThemeId) -> AvatarMode {
     if is_minimal(theme) { AvatarMode.GrayscaleGroups } else { AvatarMode.Color }
 }
 
+/// Outline of a message bubble; only the classic light theme needs one to lift white from its canvas.
+pub fn bubble_edge(theme: ThemeId, mine: bool) -> Option<u32> {
+    if !(theme is ThemeId.ClassicLight) { return .None }
+    if mine { .Some(0xC4F2D7u32) } else { .Some(0xD2D9DBu32) }
+}
+
+pub fn pill_fill(theme: ThemeId) -> u32 {
+    if theme is ThemeId.ClassicLight { 0xE5ECECu32 } else { color(theme, ColorRole.Received) }
+}
+
+pub fn pill_edge(theme: ThemeId) -> Option<u32> {
+    if theme is ThemeId.ClassicLight { .Some(0xCBD4D5u32) } else { .None }
+}
+
+/// The composer is white in the classic light theme, while the search field keeps its grey.
+pub fn composer_fill(theme: ThemeId) -> u32 {
+    color(theme, if theme is ThemeId.ClassicLight { ColorRole.Panel } else { ColorRole.Field })
+}
+
+/// Fill of the brand mark and of its letter. The bright green is a graphic, not text.
+pub fn logo_colors(theme: ThemeId) -> (u32, u32) {
+    if theme is ThemeId.ClassicLight { (color(theme, ColorRole.Nav), color(theme, ColorRole.OnNav)) }
+    else { (color(theme, ColorRole.Accent), color(theme, ColorRole.OnAccent)) }
+}
+
 /// Colour resolved by role, never read from JSON at paint time.
 pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
     match theme {
@@ -141,6 +173,10 @@ pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
             ColorRole.Focus => 0x64F6B8u32,
             ColorRole.CodeBadge => 0x0967CBu32,
             ColorRole.OnCodeBadge => 0xFFFFFFu32,
+            ColorRole.Nav => 0x084635u32,
+            ColorRole.OnNav => 0x99FFCCu32,
+            ColorRole.Hairline => 0x272C30u32,
+            ColorRole.Danger => 0xFFA39Bu32,
         },
         ThemeId.ClassicLight => match role {
             ColorRole.Canvas => 0xF1F7F5u32,
@@ -171,6 +207,10 @@ pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
             ColorRole.Focus => 0x006A38u32,
             ColorRole.CodeBadge => 0x0967CBu32,
             ColorRole.OnCodeBadge => 0xFFFFFFu32,
+            ColorRole.Nav => 0x04AA65u32,
+            ColorRole.OnNav => 0xFFFFFFu32,
+            ColorRole.Hairline => 0xE5EAE9u32,
+            ColorRole.Danger => 0xB3261Eu32,
         },
         ThemeId.MinimalLight => match role {
             ColorRole.Canvas => 0xFFFFFFu32,
@@ -201,6 +241,10 @@ pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
             ColorRole.Focus => 0x000000u32,
             ColorRole.CodeBadge => 0x0967CBu32,
             ColorRole.OnCodeBadge => 0xFFFFFFu32,
+            ColorRole.Nav => 0x000000u32,
+            ColorRole.OnNav => 0xFFFFFFu32,
+            ColorRole.Hairline => 0xDEDEDEu32,
+            ColorRole.Danger => 0x101010u32,
         },
         ThemeId.MinimalDark => match role {
             ColorRole.Canvas => 0x000000u32,
@@ -231,6 +275,10 @@ pub fn color(theme: ThemeId, role: ColorRole) -> u32 {
             ColorRole.Focus => 0xFFFFFFu32,
             ColorRole.CodeBadge => 0x0967CBu32,
             ColorRole.OnCodeBadge => 0xFFFFFFu32,
+            ColorRole.Nav => 0xFFFFFFu32,
+            ColorRole.OnNav => 0x000000u32,
+            ColorRole.Hairline => 0x262626u32,
+            ColorRole.Danger => 0xF9F9F9u32,
         },
     }
 }
@@ -252,7 +300,7 @@ fn linear_channel(v: u8) -> f32 {
     if s <= 0.04045 { s / 12.92 } else { std.f32.pow((s + 0.055) / 1.055, 2.4) }
 }
 
-fn relative_luminance(c: u32) -> f32 {
+pub fn relative_luminance(c: u32) -> f32 {
     let ch = rgb_channels(c)
     0.2126 * linear_channel(ch[0]) + 0.7152 * linear_channel(ch[1]) + 0.0722 * linear_channel(ch[2])
 }

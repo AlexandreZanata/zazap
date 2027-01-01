@@ -1,0 +1,68 @@
+/// What the demonstration's people, channels and shop wrote. None of it is interface text, so it
+/// stays as written in every language.
+namespace zazap_ui
+
+pub fn demo_statuses() -> Vec<StatusItem> {
+    let c = demo_contacts()
+    [
+        StatusItem { id: 0u64, name: "Mariana Costa", time: "Hoje, 14:32", pages: ["Feira de ciências da escola hoje às 18h.", "Levem uma garrafa de água!"], avatar: c[3u64].avatar },
+        StatusItem { id: 1u64, name: "Lucas Martins", time: "Hoje, 11:05", pages: ["Protótipo novo rodando em 60 fps."], avatar: c[1u64].avatar },
+        StatusItem { id: 2u64, name: "Camila Rocha", time: "Ontem, 21:48", pages: ["Bom descanso, até segunda."], avatar: c[7u64].avatar },
+    ]
+}
+
+pub fn demo_channels() -> Vec<ChannelItem> {
+    [
+        ChannelItem {
+            id: 0u64, name: "Novidades do Zazap", about: "Versões, correções e próximos passos do cliente nativo.", followers: 1_240u64,
+            posts: [
+                Post { time: "Hoje, 10:00", text: "A prévia de documentos chegou: PDF, imagens e texto abrem dentro do aplicativo." },
+                Post { time: "Ontem, 17:20", text: "Os quatro temas agora seguem o tema do sistema, quando você quiser." },
+            ],
+            avatar: avatar_brand(AvatarGlyph.ZMark, 0x0A0A0Au32, 0xFFFFFFu32),
+        },
+        ChannelItem {
+            id: 1u64, name: "Clima em São Paulo", about: "Previsão diária para a capital.", followers: 84_300u64,
+            posts: [Post { time: "Hoje, 06:00", text: "Manhã com sol e pancadas isoladas no fim da tarde. Máxima de 29 °C." }],
+            avatar: avatar_landscape(0x9CC8E8u32, 0xE7C39Au32, 0x3F5D4Au32, 0xFFE090u32),
+        },
+        ChannelItem {
+            id: 2u64, name: "Dicas de TypeScript", about: "Uma dica curta por dia útil.", followers: 12_050u64,
+            posts: [Post { time: "Ontem, 09:15", text: "Prefira unknown a any nas bordas do sistema e refine o tipo antes de usar." }],
+            avatar: avatar_brand(AvatarGlyph.CodeBrackets, 0x4B2A7Bu32, 0xFFFFFFu32),
+        },
+    ]
+}
+
+pub fn demo_communities() -> Vec<CommunityItem> {
+    [
+        CommunityItem {
+            id: 0u64, name: "Zaflas Tecnologia", about: "Times de produto, design e engenharia.",
+            notice: Post { time: "Hoje, 09:00", text: "Demonstração geral na sexta, às 15h. Tragam as novidades do sprint." },
+            groups: [0u64, 2u64, 6u64], avatar: avatar_group(AvatarGlyph.People, 0x0B3B33u32, 0x55F5AAu32),
+        },
+        CommunityItem {
+            id: 1u64, name: "Condomínio Jardim", about: "Avisos e grupos dos moradores.",
+            notice: Post { time: "Ontem, 19:30", text: "A limpeza da caixa d'água acontece no sábado, das 8h às 12h." },
+            groups: [4u64], avatar: avatar_group(AvatarGlyph.People, 0x3B2A0Bu32, 0xF5C955u32),
+        },
+    ]
+}
+
+pub fn demo_calls() -> Vec<CallItem> {
+    [
+        CallItem { id: 0u64, contact: 3u64, kind: wacall.CallKind.Voice, outgoing: false, result: wacall.CallPhase.Missed, time: "Hoje, 13:12", seconds: 0u64 },
+        CallItem { id: 1u64, contact: 1u64, kind: wacall.CallKind.Video, outgoing: true, result: wacall.CallPhase.Ended, time: "Hoje, 10:40", seconds: 754u64 },
+        CallItem { id: 2u64, contact: 0u64, kind: wacall.CallKind.GroupVoice, outgoing: false, result: wacall.CallPhase.Ended, time: "Ontem, 16:05", seconds: 2_310u64 },
+        CallItem { id: 3u64, contact: 8u64, kind: wacall.CallKind.Voice, outgoing: true, result: wacall.CallPhase.Rejected, time: "Ontem, 09:22", seconds: 0u64 },
+    ]
+}
+
+pub fn demo_products() -> Vec<ProductItem> {
+    [
+        ProductItem { id: 0u64, name: "Instalação residencial", about: "Visita técnica, instalação e teste.", price_minor: 24_900u64, phase: wabiz.ProductPhase.Published },
+        ProductItem { id: 1u64, name: "Manutenção preventiva", about: "Limpeza e revisão semestral.", price_minor: 15_990u64, phase: wabiz.ProductPhase.Published },
+        ProductItem { id: 2u64, name: "Kit de filtros", about: "Conjunto com três filtros laváveis.", price_minor: 7_950u64, phase: wabiz.ProductPhase.OutOfStock },
+        ProductItem { id: 3u64, name: "Sensor de vazão", about: "Compatível com a linha 2026.", price_minor: 31_200u64, phase: wabiz.ProductPhase.Draft },
+    ]
+}

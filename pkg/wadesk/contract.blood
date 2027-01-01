@@ -17,6 +17,8 @@ pub enum LockEvent {
     UnlockFail,
     DisablePasscode,
     Reset,
+    /// Gives up the passcode from a locked screen; the caller also ends the session it protected.
+    Erase,
 }
 
 @derive(Copy, Eq, Show)
@@ -41,6 +43,7 @@ pub fn all_lock_events() -> Vec<LockEvent> {
     out.push(LockEvent.UnlockFail)
     out.push(LockEvent.DisablePasscode)
     out.push(LockEvent.Reset)
+    out.push(LockEvent.Erase)
     out
 }
 
@@ -58,10 +61,12 @@ pub fn lock_state_step(state: LockState, event: LockEvent) -> Result<LockState, 
         LockState.Locked => match event {
             LockEvent.UnlockSuccess => .Ok(LockState.Unlocked),
             LockEvent.UnlockFail => .Ok(LockState.LockedOut),
+            LockEvent.Erase => .Ok(LockState.Unconfigured),
             _ => .Err(DeskTransitionError.InvalidTransition),
         },
         LockState.LockedOut => match event {
             LockEvent.Reset => .Ok(LockState.Locked),
+            LockEvent.Erase => .Ok(LockState.Unconfigured),
             _ => .Err(DeskTransitionError.InvalidTransition),
         },
     }

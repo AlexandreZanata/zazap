@@ -1,0 +1,202 @@
+/// Tray icon and its menu: answers for `org.kde.StatusNotifierItem` and `com.canonical.dbusmenu`,
+/// which every Linux tray reads. Pure functions.
+namespace platform
+
+/// A picture in the tray's format: 32-bit ARGB, most significant byte first.
+@derive(Eq, Show)
+pub struct TrayIcon { pub size: u32, pub argb: Vec<u8> }
+
+@derive(Eq, Show)
+pub struct TrayItem {
+    /// From 1; the click comes back with it.
+    pub id: u32,
+    pub label: str,
+    /// `.Some` draws a check mark.
+    pub checked: Option<bool> = .None,
+    pub separator: bool = false,
+}
+
+@derive(Eq, Show)
+pub struct Tray {
+    pub title: str,
+    /// Second line of the tooltip.
+    pub detail: str,
+    /// Something is waiting: trays may blink or raise the icon.
+    pub attention: bool,
+    pub icon: TrayIcon,
+    pub items: Vec<TrayItem>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TrayClick {
+    Show,
+    Item(u32),
+}
+
+pub struct TrayReply { pub say: Message, pub click: Option<TrayClick> }
+
+pub const TRAY_PATH: str = "/StatusNotifierItem"
+pub const TRAY_MENU_PATH: str = "/MenuBar"
+priv const TRAY_INTERFACE: str = "org.kde.StatusNotifierItem"
+priv const MENU_INTERFACE: str = "com.canonical.dbusmenu"
+
+fn pixmaps(icon: TrayIcon) -> Arg {
+    if icon.argb.is_empty() { return Arg.List("(iiay)", []) }
+    let bytes: Vec<Arg> = []
+    for b in icon.argb { bytes.push(Arg.Byte(b)) }
+    Arg.List("(iiay)", [Arg.Tuple([Arg.I32(icon.size.to_i32()), Arg.I32(icon.size.to_i32()), Arg.List("y", move bytes)])])
+}
+
+fn tray_status(t: Tray) -> str { if t.attention { "NeedsAttention" } else { "Active" } }
+
+fn tray_property(t: Tray, name: str) -> Option<Arg> {
+    match name {
+        "Category" => .Some(text("Communications")),
+        "Id" => .Some(text("zazap")),
+        "Title" => .Some(text(t.title)),
+        "Status" => .Some(text(tray_status(t))),
+        "WindowId" => .Some(Arg.I32(0i32)),
+        "IconName" | "AttentionIconName" | "OverlayIconName" | "IconThemePath" | "AttentionMovieName" => .Some(text("")),
+        "IconPixmap" | "AttentionIconPixmap" => .Some(pixmaps(t.icon)),
+        "OverlayIconPixmap" => .Some(Arg.List("(iiay)", [])),
+        "ToolTip" => .Some(Arg.Tuple([text(""), Arg.List("(iiay)", []), text(t.title), text(t.detail)])),
+        "ItemIsMenu" => .Some(Arg.Bool(false)),
+        "Menu" => .Some(Arg.Path(TRAY_MENU_PATH.clone())),
+        _ => .None,
+    }
+}
+
+priv fn tray_properties() -> Vec<str> {
+    ["Category", "Id", "Title", "Status", "WindowId", "IconName", "IconPixmap", "AttentionIconName", "AttentionIconPixmap",
+        "OverlayIconName", "OverlayIconPixmap", "IconThemePath", "AttentionMovieName", "ToolTip", "ItemIsMenu", "Menu"]
+}
+
+fn item_properties(x: TrayItem) -> Arg {
+    let out: Vec<Arg> = []
+    if x.separator { out.push(pair("type", text("separator"))) } else { out.push(pair("label", text(menu_label(x.label)))) }
+    if x.checked is .Some(on) {
+        out.push(pair("toggle-type", text("checkmark")))
+        out.push(pair("toggle-state", Arg.I32(if on { 1i32 } else { 0i32 })))
+    }
+    out.push(pair("enabled", Arg.Bool(true)))
+    out.push(pair("visible", Arg.Bool(true)))
+    Arg.List("{sv}", move out)
+}
+
+/// An underscore would mark a shortcut letter, so a real one is doubled.
+fn menu_label(s: str) -> str { s.replace("_", "__") }
+
+fn layout_item(x: TrayItem) -> Arg { Arg.Tuple([Arg.I32(x.id.to_i32()), item_properties(x), Arg.List("v", [])]) }
+
+fn layout(t: Tray, parent: u64) -> Arg {
+    if parent != 0u64 {
+        for x in t.items { if x.id.to_u64() == parent { return layout_item(x) } }
+    }
+    let kids: Vec<Arg> = []
+    for x in t.items { kids.push(any(layout_item(x))) }
+    Arg.Tuple([Arg.I32(0i32), Arg.List("{sv}", [pair("children-display", text("submenu"))]), Arg.List("v", move kids)])
+}
+
+fn menu_call(t: Tray, revision: u32, m: Message) -> (Option<Vec<Arg>>, Option<TrayClick>) {
+    match m.member {
+        "GetLayout" => (.Some([Arg.U32(revision), layout(t, arg_number(m.body, 0u64) ?? 0u64)]), .None),
+        "GetGroupProperties" => {
+            let wanted: Vec<Arg> = []
+            if !m.body.is_empty() { if m.body[0] is Arg.List(_, xs) { wanted = xs.clone() } }
+            let out: Vec<Arg> = []
+            for x in t.items {
+                if wanted.is_empty() || wanted.contains(Arg.I32(x.id.to_i32())) { out.push(Arg.Tuple([Arg.I32(x.id.to_i32()), item_properties(x)])) }
+            }
+            (.Some([Arg.List("(ia{sv})", move out)]), .None)
+        }
+        "GetProperty" => {
+            let id = arg_number(m.body, 0u64) ?? 0u64
+            let value: Option<Arg> = .None
+            for x in t.items { if x.id.to_u64() == id { value = dict_get(item_properties(x), arg_text(m.body, 1u64)) } }
+            (match value { .Some(v) => .Some([any(v.clone())]), .None => .None }, .None)
+        }
+        "Event" => {
+            let id = arg_number(m.body, 0u64) ?? 0u64
+            let hit = id != 0u64 && arg_text(m.body, 1u64) == "clicked"
+            (.Some([]), if hit { .Some(TrayClick.Item(id.to_u32())) } else { .None })
+        }
+        "EventGroup" => {
+            let click: Option<TrayClick> = .None
+            if !m.body.is_empty() {
+                if m.body[0] is Arg.List(_, xs) {
+                    for x in xs {
+                        let Arg.Tuple(ev) = x else { continue }
+                        let id = arg_number(ev, 0u64) ?? 0u64
+                        if id != 0u64 && arg_text(ev, 1u64) == "clicked" { click = .Some(TrayClick.Item(id.to_u32())) }
+                    }
+                }
+            }
+            (.Some([Arg.List("i", [])]), move click)
+        }
+        "AboutToShow" => (.Some([Arg.Bool(false)]), .None),
+        "AboutToShowGroup" => (.Some([Arg.List("i", []), Arg.List("i", [])]), .None),
+        _ => (.None, .None),
+    }
+}
+
+fn menu_property(name: str) -> Option<Arg> {
+    match name {
+        "Version" => .Some(Arg.U32(3u32)),
+        "Status" => .Some(text("normal")),
+        "TextDirection" => .Some(text("ltr")),
+        "IconThemePath" => .Some(Arg.List("s", [])),
+        _ => .None,
+    }
+}
+
+fn read_properties(m: Message, names: Vec<str>, get: str -> Option<Arg>) -> Option<Vec<Arg>> {
+    match m.member {
+        "Get" => match get(arg_text(m.body, 1u64)) { .Some(v) => .Some([any(move v)]), .None => .None },
+        "GetAll" => {
+            let out: Vec<Arg> = []
+            for name in names { if get(name) is .Some(v) { out.push(pair(name, v.clone())) } }
+            .Some([Arg.List("{sv}", move out)])
+        }
+        _ => .None,
+    }
+}
+
+/// Reply to a call about the tray or its menu. `revision` grows with every menu change.
+pub fn tray_answer(t: Tray, revision: u32, m: Message) -> TrayReply {
+    let click: Option<TrayClick> = .None
+    let body: Option<Vec<Arg>> = .None
+    let about_menu = m.path == TRAY_MENU_PATH
+    if m.interface == "org.freedesktop.DBus.Properties" {
+        body = if about_menu {
+            read_properties(m, ["Version", "Status", "TextDirection", "IconThemePath"], |name| menu_property(name))
+        } else {
+            read_properties(m, tray_properties(), |name| tray_property(t, name))
+        }
+    } else if about_menu && m.interface == MENU_INTERFACE {
+        let (b, c) = menu_call(t, revision, m)
+        body = move b
+        click = move c
+    } else if m.path == TRAY_PATH && m.interface == TRAY_INTERFACE {
+        match m.member {
+            "Activate" | "SecondaryActivate" => { body = .Some([]); click = .Some(TrayClick.Show) }
+            // The tray shows the exported menu itself.
+            "ContextMenu" | "Scroll" | "ProvideXdgActivationToken" => body = .Some([]),
+            _ => {}
+        }
+    }
+    let .Some(out) = body else {
+        return TrayReply { say: refuse(m, "org.freedesktop.DBus.Error.UnknownMethod", "not supported"), click: .None }
+    }
+    TrayReply { say: answer(m, out.clone()), click: move click }
+}
+
+/// Signals for what changed between two trays.
+pub fn tray_changes(old: Tray, new: Tray, revision: u32) -> Vec<Message> {
+    let out: Vec<Message> = []
+    if old.icon != new.icon { out.push(signal(TRAY_PATH, TRAY_INTERFACE, "NewIcon", [])) }
+    if old.title != new.title { out.push(signal(TRAY_PATH, TRAY_INTERFACE, "NewTitle", [])) }
+    if old.title != new.title || old.detail != new.detail { out.push(signal(TRAY_PATH, TRAY_INTERFACE, "NewToolTip", [])) }
+    if old.attention != new.attention { out.push(signal(TRAY_PATH, TRAY_INTERFACE, "NewStatus", [text(tray_status(new))])) }
+    if old.items != new.items { out.push(signal(TRAY_MENU_PATH, MENU_INTERFACE, "LayoutUpdated", [Arg.U32(revision), Arg.I32(0i32)])) }
+    out
+}

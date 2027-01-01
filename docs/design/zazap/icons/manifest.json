@@ -1,0 +1,1032 @@
+{
+ "unit": "1 SVG unit = 1 reference pixel = 0.5 pt",
+ "icons": [
+  {
+   "name": "zazap-logo",
+   "file": "zazap-logo.svg",
+   "title": "Zazap",
+   "use": "Rail brand mark, pairing screen",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     16,
+     18,
+     50,
+     50
+    ]
+   }
+  },
+  {
+   "name": "chats",
+   "file": "chats.svg",
+   "title": "Conversas",
+   "use": "Rail: conversations",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     110,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "status",
+   "file": "status.svg",
+   "title": "Status",
+   "use": "Rail: status updates",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     184,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "channels",
+   "file": "channels.svg",
+   "title": "Canais",
+   "use": "Rail: channels",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     254,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "communities",
+   "file": "communities.svg",
+   "title": "Comunidades",
+   "use": "Rail: communities, group avatar",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     323,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "archive",
+   "file": "archive.svg",
+   "title": "Arquivadas",
+   "use": "Rail: archived chats",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     420,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "star",
+   "file": "star.svg",
+   "title": "Favoritas",
+   "use": "Rail: starred messages",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     483,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "settings",
+   "file": "settings.svg",
+   "title": "Configurações",
+   "use": "Rail: settings",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     18,
+     815,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "compose",
+   "file": "compose.svg",
+   "title": "Nova conversa",
+   "use": "Sidebar header: new chat",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     382,
+     18,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "more-horizontal",
+   "file": "more-horizontal.svg",
+   "title": "Mais opções",
+   "use": "Sidebar header: menu",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     434,
+     18,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "more-vertical",
+   "file": "more-vertical.svg",
+   "title": "Mais opções",
+   "use": "Chat header: menu",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1526,
+     18,
+     46,
+     46
+    ]
+   }
+  },
+  {
+   "name": "search",
+   "file": "search.svg",
+   "title": "Buscar",
+   "use": "Sidebar search box, chat header search",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1464,
+     18,
+     46,
+     46
+    ]
+   }
+  },
+  {
+   "name": "pin",
+   "file": "pin.svg",
+   "title": "Fixada",
+   "use": "Pinned chat row",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     444,
+     252,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "mic-small",
+   "file": "mic-small.svg",
+   "title": "Áudio",
+   "use": "Audio message preview in a chat row",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     182,
+     512,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "mic",
+   "file": "mic.svg",
+   "title": "Gravar áudio",
+   "use": "Composer: record audio; call controls",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1502,
+     912,
+     48,
+     48
+    ]
+   }
+  },
+  {
+   "name": "camera",
+   "file": "camera.svg",
+   "title": "Foto",
+   "use": "Photo message preview in a chat row",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     184,
+     916,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "video",
+   "file": "video.svg",
+   "title": "Chamada de vídeo",
+   "use": "Chat header: video call; video attachment",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1338,
+     18,
+     46,
+     46
+    ]
+   }
+  },
+  {
+   "name": "chevron-down",
+   "file": "chevron-down.svg",
+   "title": "Expandir",
+   "use": "Chat header: call menu; collapsed groups",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1380,
+     26,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "copy",
+   "file": "copy.svg",
+   "title": "Copiar",
+   "use": "Copy code block",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1170,
+     440,
+     34,
+     34
+    ]
+   }
+  },
+  {
+   "name": "thumb-up",
+   "file": "thumb-up.svg",
+   "title": "Curtir",
+   "use": "Reaction (minimal-light)",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     610,
+     595,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "thumb-up-filled",
+   "file": "thumb-up-filled.svg",
+   "title": "Curtir (preenchido)",
+   "use": "Reaction (minimal-dark)",
+   "origin": "reference",
+   "reference": {
+    "image": "04-minimal-dark.png",
+    "crop": [
+     610,
+     595,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "thumb-up-emoji",
+   "file": "thumb-up-emoji.svg",
+   "title": "Reação de joinha",
+   "use": "Reaction (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "01-classic-dark.png",
+    "crop": [
+     610,
+     595,
+     32,
+     32
+    ]
+   }
+  },
+  {
+   "name": "check-double",
+   "file": "check-double.svg",
+   "title": "Lida",
+   "use": "Delivered/read receipt",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1518,
+     297,
+     36,
+     36
+    ]
+   }
+  },
+  {
+   "name": "plus",
+   "file": "plus.svg",
+   "title": "Anexar",
+   "use": "Composer: attach",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     530,
+     914,
+     42,
+     42
+    ]
+   }
+  },
+  {
+   "name": "smile",
+   "file": "smile.svg",
+   "title": "Emojis",
+   "use": "Composer: emoji",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     584,
+     914,
+     44,
+     44
+    ]
+   }
+  },
+  {
+   "name": "code",
+   "file": "code.svg",
+   "title": "Bloco de código",
+   "use": "Composer: code block",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     1410,
+     912,
+     48,
+     48
+    ]
+   }
+  },
+  {
+   "name": "avatar-fuel-pump",
+   "file": "avatar-fuel-pump.svg",
+   "title": "Abastevo",
+   "use": "Avatar: Abastevo Dev",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     508,
+     8,
+     70,
+     70
+    ]
+   }
+  },
+  {
+   "name": "avatar-code",
+   "file": "avatar-code.svg",
+   "title": "Código",
+   "use": "Avatar: code group",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     98,
+     726,
+     72,
+     72
+    ]
+   }
+  },
+  {
+   "name": "avatar-z-italic",
+   "file": "avatar-z-italic.svg",
+   "title": "Zaflas",
+   "use": "Avatar: Zaflas",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     98,
+     400,
+     72,
+     72
+    ]
+   }
+  },
+  {
+   "name": "ts-badge",
+   "file": "ts-badge.svg",
+   "title": "TypeScript",
+   "use": "Code block language badge",
+   "origin": "reference",
+   "reference": {
+    "image": "03-minimal-light.png",
+    "crop": [
+     620,
+     440,
+     38,
+     38
+    ]
+   }
+  },
+  {
+   "name": "doodle-coffee",
+   "file": "doodle-coffee.svg",
+   "title": "Café",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1500,
+     106,
+     66,
+     70
+    ]
+   }
+  },
+  {
+   "name": "doodle-code",
+   "file": "doodle-code.svg",
+   "title": "Código",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     692,
+     112,
+     60,
+     46
+    ]
+   }
+  },
+  {
+   "name": "doodle-plane",
+   "file": "doodle-plane.svg",
+   "title": "Avião de papel",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     830,
+     106,
+     56,
+     50
+    ]
+   }
+  },
+  {
+   "name": "doodle-plane-left",
+   "file": "doodle-plane-left.svg",
+   "title": "Avião de papel",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1364,
+     824,
+     50,
+     44
+    ]
+   }
+  },
+  {
+   "name": "doodle-star-large",
+   "file": "doodle-star-large.svg",
+   "title": "Estrela",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     550,
+     824,
+     42,
+     40
+    ]
+   }
+  },
+  {
+   "name": "doodle-star",
+   "file": "doodle-star.svg",
+   "title": "Estrela",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1446,
+     168,
+     26,
+     28
+    ]
+   }
+  },
+  {
+   "name": "doodle-cursor",
+   "file": "doodle-cursor.svg",
+   "title": "Cursor",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1124,
+     102,
+     40,
+     48
+    ]
+   }
+  },
+  {
+   "name": "doodle-smile",
+   "file": "doodle-smile.svg",
+   "title": "Sorriso",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1200,
+     136,
+     54,
+     50
+    ]
+   }
+  },
+  {
+   "name": "doodle-rocket",
+   "file": "doodle-rocket.svg",
+   "title": "Foguete",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1464,
+     356,
+     60,
+     60
+    ]
+   }
+  },
+  {
+   "name": "doodle-rocket-tilt",
+   "file": "doodle-rocket-tilt.svg",
+   "title": "Foguete",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     1158,
+     722,
+     58,
+     52
+    ]
+   }
+  },
+  {
+   "name": "doodle-branch",
+   "file": "doodle-branch.svg",
+   "title": "Ramificação",
+   "use": "Conversation wallpaper (classic themes)",
+   "origin": "reference",
+   "reference": {
+    "image": "02-classic-light.png",
+    "crop": [
+     928,
+     280,
+     46,
+     50
+    ]
+   }
+  },
+  {
+   "name": "arrow-left",
+   "file": "arrow-left.svg",
+   "title": "Voltar",
+   "use": "Back, collapsed layout",
+   "origin": "extended"
+  },
+  {
+   "name": "close",
+   "file": "close.svg",
+   "title": "Fechar",
+   "use": "Close overlay, clear search",
+   "origin": "extended"
+  },
+  {
+   "name": "check",
+   "file": "check.svg",
+   "title": "Selecionado",
+   "use": "Selected option",
+   "origin": "extended"
+  },
+  {
+   "name": "check-single",
+   "file": "check-single.svg",
+   "title": "Enviada",
+   "use": "Sent receipt",
+   "origin": "extended"
+  },
+  {
+   "name": "clock",
+   "file": "clock.svg",
+   "title": "Pendente",
+   "use": "Pending receipt",
+   "origin": "extended"
+  },
+  {
+   "name": "alert",
+   "file": "alert.svg",
+   "title": "Erro",
+   "use": "Error states, failed send",
+   "origin": "extended"
+  },
+  {
+   "name": "info",
+   "file": "info.svg",
+   "title": "Informação",
+   "use": "Notices and honest limits",
+   "origin": "extended"
+  },
+  {
+   "name": "send",
+   "file": "send.svg",
+   "title": "Enviar",
+   "use": "Composer: send",
+   "origin": "extended"
+  },
+  {
+   "name": "attach",
+   "file": "attach.svg",
+   "title": "Anexo",
+   "use": "Attachment row in lists",
+   "origin": "extended"
+  },
+  {
+   "name": "image",
+   "file": "image.svg",
+   "title": "Imagem",
+   "use": "Image attachment",
+   "origin": "extended"
+  },
+  {
+   "name": "document",
+   "file": "document.svg",
+   "title": "Documento",
+   "use": "Document attachment",
+   "origin": "extended"
+  },
+  {
+   "name": "document-text",
+   "file": "document-text.svg",
+   "title": "Texto",
+   "use": "Text attachment",
+   "origin": "extended"
+  },
+  {
+   "name": "document-sheet",
+   "file": "document-sheet.svg",
+   "title": "Planilha",
+   "use": "Spreadsheet attachment",
+   "origin": "extended"
+  },
+  {
+   "name": "audio",
+   "file": "audio.svg",
+   "title": "Áudio",
+   "use": "Audio attachment",
+   "origin": "extended"
+  },
+  {
+   "name": "play",
+   "file": "play.svg",
+   "title": "Reproduzir",
+   "use": "Play media",
+   "origin": "extended"
+  },
+  {
+   "name": "pause",
+   "file": "pause.svg",
+   "title": "Pausar",
+   "use": "Pause media or transfer",
+   "origin": "extended"
+  },
+  {
+   "name": "download",
+   "file": "download.svg",
+   "title": "Baixar",
+   "use": "Start or resume download",
+   "origin": "extended"
+  },
+  {
+   "name": "upload",
+   "file": "upload.svg",
+   "title": "Enviar arquivo",
+   "use": "Upload transfer",
+   "origin": "extended"
+  },
+  {
+   "name": "retry",
+   "file": "retry.svg",
+   "title": "Tentar novamente",
+   "use": "Retry transfer, reload code",
+   "origin": "extended"
+  },
+  {
+   "name": "trash",
+   "file": "trash.svg",
+   "title": "Remover",
+   "use": "Remove from cache",
+   "origin": "extended"
+  },
+  {
+   "name": "eye",
+   "file": "eye.svg",
+   "title": "Mostrar",
+   "use": "Reveal value",
+   "origin": "extended"
+  },
+  {
+   "name": "eye-off",
+   "file": "eye-off.svg",
+   "title": "Ocultar",
+   "use": "Hide value, privacy blur",
+   "origin": "extended"
+  },
+  {
+   "name": "lock",
+   "file": "lock.svg",
+   "title": "Bloqueio",
+   "use": "App lock, encryption notice",
+   "origin": "extended"
+  },
+  {
+   "name": "bell",
+   "file": "bell.svg",
+   "title": "Notificações",
+   "use": "Notifications",
+   "origin": "extended"
+  },
+  {
+   "name": "bell-off",
+   "file": "bell-off.svg",
+   "title": "Silenciada",
+   "use": "Muted chat",
+   "origin": "extended"
+  },
+  {
+   "name": "moon",
+   "file": "moon.svg",
+   "title": "Não perturbe",
+   "use": "Do not disturb",
+   "origin": "extended"
+  },
+  {
+   "name": "palette",
+   "file": "palette.svg",
+   "title": "Aparência",
+   "use": "Appearance settings",
+   "origin": "extended"
+  },
+  {
+   "name": "globe",
+   "file": "globe.svg",
+   "title": "Idioma",
+   "use": "Language settings",
+   "origin": "extended"
+  },
+  {
+   "name": "zoom-in",
+   "file": "zoom-in.svg",
+   "title": "Aumentar zoom",
+   "use": "Preview and app zoom in",
+   "origin": "extended"
+  },
+  {
+   "name": "zoom-out",
+   "file": "zoom-out.svg",
+   "title": "Diminuir zoom",
+   "use": "Preview and app zoom out",
+   "origin": "extended"
+  },
+  {
+   "name": "fit-page",
+   "file": "fit-page.svg",
+   "title": "Ajustar à janela",
+   "use": "Preview: fit page",
+   "origin": "extended"
+  },
+  {
+   "name": "chevron-left",
+   "file": "chevron-left.svg",
+   "title": "Anterior",
+   "use": "Preview: previous page",
+   "origin": "extended"
+  },
+  {
+   "name": "chevron-right",
+   "file": "chevron-right.svg",
+   "title": "Próxima",
+   "use": "Preview: next page; row disclosure",
+   "origin": "extended"
+  },
+  {
+   "name": "save",
+   "file": "save.svg",
+   "title": "Salvar",
+   "use": "Preview: save a copy",
+   "origin": "extended"
+  },
+  {
+   "name": "folder",
+   "file": "folder.svg",
+   "title": "Abrir arquivo",
+   "use": "Reveal saved file",
+   "origin": "extended"
+  },
+  {
+   "name": "phone",
+   "file": "phone.svg",
+   "title": "Chamada de voz",
+   "use": "Voice call",
+   "origin": "extended"
+  },
+  {
+   "name": "call-incoming",
+   "file": "call-incoming.svg",
+   "title": "Chamada recebida",
+   "use": "Call history: incoming",
+   "origin": "extended"
+  },
+  {
+   "name": "call-outgoing",
+   "file": "call-outgoing.svg",
+   "title": "Chamada efetuada",
+   "use": "Call history: outgoing",
+   "origin": "extended"
+  },
+  {
+   "name": "call-missed",
+   "file": "call-missed.svg",
+   "title": "Chamada perdida",
+   "use": "Call history: missed",
+   "origin": "extended"
+  },
+  {
+   "name": "call-end",
+   "file": "call-end.svg",
+   "title": "Encerrar chamada",
+   "use": "End call",
+   "origin": "extended"
+  },
+  {
+   "name": "mic-off",
+   "file": "mic-off.svg",
+   "title": "Microfone desligado",
+   "use": "Muted microphone",
+   "origin": "extended"
+  },
+  {
+   "name": "screen-share",
+   "file": "screen-share.svg",
+   "title": "Compartilhar tela",
+   "use": "Call: share screen",
+   "origin": "extended"
+  },
+  {
+   "name": "user-plus",
+   "file": "user-plus.svg",
+   "title": "Novo contato",
+   "use": "New contact, invite",
+   "origin": "extended"
+  },
+  {
+   "name": "qr-code",
+   "file": "qr-code.svg",
+   "title": "QR Code",
+   "use": "Pair with QR code",
+   "origin": "extended"
+  },
+  {
+   "name": "laptop",
+   "file": "laptop.svg",
+   "title": "Dispositivo conectado",
+   "use": "Linked devices",
+   "origin": "extended"
+  },
+  {
+   "name": "logout",
+   "file": "logout.svg",
+   "title": "Desconectar",
+   "use": "Unlink device",
+   "origin": "extended"
+  },
+  {
+   "name": "store",
+   "file": "store.svg",
+   "title": "Business",
+   "use": "Business section",
+   "origin": "extended"
+  },
+  {
+   "name": "tag",
+   "file": "tag.svg",
+   "title": "Etiqueta",
+   "use": "Labels",
+   "origin": "extended"
+  },
+  {
+   "name": "bag",
+   "file": "bag.svg",
+   "title": "Catálogo",
+   "use": "Catalog product",
+   "origin": "extended"
+  },
+  {
+   "name": "receipt",
+   "file": "receipt.svg",
+   "title": "Pedido",
+   "use": "Orders",
+   "origin": "extended"
+  },
+  {
+   "name": "network",
+   "file": "network.svg",
+   "title": "Rede e proxy",
+   "use": "Proxy settings",
+   "origin": "extended"
+  },
+  {
+   "name": "keyboard",
+   "file": "keyboard.svg",
+   "title": "Atalhos de teclado",
+   "use": "Accessibility and shortcuts",
+   "origin": "extended"
+  },
+  {
+   "name": "announcement",
+   "file": "announcement.svg",
+   "title": "Avisos",
+   "use": "Announcement channel or group",
+   "origin": "extended"
+  }
+ ]
+}

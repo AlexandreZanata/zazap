@@ -1,0 +1,160 @@
+/// Contract and state of the document preview. Decoding happens in `document`, `pdf` and
+/// `raster`; reading files happens in the adapter, which answers with the events below.
+namespace zazap_ui
+
+@derive(Copy, Eq, Show)
+pub enum PreviewPhase {
+    Closed,
+    /// Bytes are being read and decoded.
+    Loading,
+    Ready,
+    /// The file is intact but has no renderer.
+    Unsupported,
+    /// The file is damaged, protected or too large.
+    Failed,
+    /// The cache no longer holds the file.
+    Missing,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PreviewEvent {
+    Open,
+    Loaded,
+    Reject,
+    Fail,
+    Miss,
+    Retry,
+    Close,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PreviewError { InvalidTransition }
+
+pub fn all_preview_phases() -> Vec<PreviewPhase> {
+    [PreviewPhase.Closed, PreviewPhase.Loading, PreviewPhase.Ready, PreviewPhase.Unsupported, PreviewPhase.Failed, PreviewPhase.Missing]
+}
+
+pub fn all_preview_events() -> Vec<PreviewEvent> {
+    [PreviewEvent.Open, PreviewEvent.Loaded, PreviewEvent.Reject, PreviewEvent.Fail, PreviewEvent.Miss, PreviewEvent.Retry, PreviewEvent.Close]
+}
+
+/// Total transition function: 6 phases x 7 events = 42 pairs, 13 valid.
+pub fn preview_step(phase: PreviewPhase, ev: PreviewEvent) -> Result<PreviewPhase, PreviewError> {
+    match phase {
+        PreviewPhase.Closed => match ev {
+            PreviewEvent.Open => .Ok(PreviewPhase.Loading),
+            _ => .Err(PreviewError.InvalidTransition),
+        },
+        PreviewPhase.Loading => match ev {
+            PreviewEvent.Loaded => .Ok(PreviewPhase.Ready),
+            PreviewEvent.Reject => .Ok(PreviewPhase.Unsupported),
+            PreviewEvent.Fail => .Ok(PreviewPhase.Failed),
+            PreviewEvent.Miss => .Ok(PreviewPhase.Missing),
+            PreviewEvent.Close => .Ok(PreviewPhase.Closed),
+            _ => .Err(PreviewError.InvalidTransition),
+        },
+        PreviewPhase.Ready => match ev {
+            PreviewEvent.Miss => .Ok(PreviewPhase.Missing),
+            PreviewEvent.Close => .Ok(PreviewPhase.Closed),
+            _ => .Err(PreviewError.InvalidTransition),
+        },
+        PreviewPhase.Unsupported => match ev {
+            PreviewEvent.Close => .Ok(PreviewPhase.Closed),
+            _ => .Err(PreviewError.InvalidTransition),
+        },
+        PreviewPhase.Failed | PreviewPhase.Missing => match ev {
+            PreviewEvent.Retry => .Ok(PreviewPhase.Loading),
+            PreviewEvent.Close => .Ok(PreviewPhase.Closed),
+            _ => .Err(PreviewError.InvalidTransition),
+        },
+    }
+}
+
+pub const MIN_DOC_ZOOM: i64 = 25i64
+pub const MAX_DOC_ZOOM: i64 = 400i64
+
+pub struct PreviewState {
+    pub phase: PreviewPhase,
+    /// Chat and message that own the attachment.
+    pub chat: u64,
+    pub msg: u64,
+    pub file: Attachment,
+    pub format: DocFormat,
+    /// Current page, from 0.
+    pub page: u64,
+    pub pages: u64,
+    pub zoom: i64,
+    /// The page follows the window width instead of `zoom`.
+    pub fit: bool,
+    /// Horizontal position of a page wider than the window, from 0 (left) to 1 (right).
+    pub pan: f32,
+    pub partial: bool,
+    pub reason: str,
+    /// Result of the last "save a copy", announced to screen readers.
+    pub notice: str,
+    /// Increases with every open or retry, so a late answer for an older file is ignored.
+    pub gen: u64,
+}
+
+pub fn closed_preview() -> PreviewState {
+    PreviewState {
+        phase: PreviewPhase.Closed, chat: 0u64, msg: 0u64,
+        file: attachment(wamedia.MediaKind.Document, "", "", 0u64, MediaSource.Demo(0u64)),
+        format: DocFormat.Pdf, page: 0u64, pages: 0u64, zoom: 100i64, fit: true, pan: 0.5, partial: false, reason: "", notice: "", gen: 0u64,
+    }
+}
+
+/// Moves the phase when the contract allows it.
+pub fn PreviewState.step(mut p: PreviewState, ev: PreviewEvent) -> bool {
+    match preview_step(p.phase, ev) {
+        .Ok(next) => {
+            p.phase = next
+            if next is PreviewPhase.Loading { p.gen += 1u64; p.reason = ""; p.notice = ""; p.partial = false }
+            true
+        }
+        .Err(_) => false,
+    }
+}
+
+pub fn PreviewState.open(mut p: PreviewState, chat: u64, msg: u64, file: Attachment) -> bool {
+    if !(p.phase is PreviewPhase.Closed) { let _ = p.step(PreviewEvent.Close) }
+    if !p.step(PreviewEvent.Open) { return false }
+    p.chat = chat
+    p.msg = msg
+    p.file = file.clone()
+    p.page = 0u64
+    p.pages = 0u64
+    p.zoom = 100i64
+    p.fit = true
+    p.pan = 0.5
+    true
+}
+
+pub fn PreviewState.turn(mut p: PreviewState, delta: i64) -> bool {
+    if !(p.phase is PreviewPhase.Ready) || p.pages == 0u64 { return false }
+    let next = std.num.clamp<i64>(p.page.to_i64() + delta, 0i64, p.pages.to_i64() - 1i64).to_u64()
+    if next == p.page { return false }
+    p.page = next
+    true
+}
+
+/// Steps the zoom by 25 points around `from`, the scale on screen when the page was fitted.
+pub fn PreviewState.zoom_by(mut p: PreviewState, delta: i64, from: i64) {
+    let base = if p.fit { from } else { p.zoom }
+    p.zoom = std.num.clamp<i64>((base + delta) / 5i64 * 5i64, MIN_DOC_ZOOM, MAX_DOC_ZOOM)
+    p.fit = false
+}
+
+pub fn PreviewState.fit_width(mut p: PreviewState) { p.fit = true; p.pan = 0.5 }
+
+/// `Página 2 de 5`, empty while there is nothing to count.
+pub fn PreviewState.position(p: PreviewState, locale: str) -> str {
+    if !(p.phase is PreviewPhase.Ready) || p.pages == 0u64 { return "" }
+    tr_with(locale, "Página {0} de {1}", ["${p.page + 1u64}", "${p.pages}"])
+}
+
+/// Percent at which a page `page_w` wide fills `room` points, never above its natural size twice.
+pub fn fit_percent(page_w: f32, room: f32) -> i64 {
+    if page_w <= 0.0 || room <= 0.0 { return 100i64 }
+    std.num.clamp<i64>((room / page_w * 100.0).to_i64(), MIN_DOC_ZOOM, 200i64)
+}

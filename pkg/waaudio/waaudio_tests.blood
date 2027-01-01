@@ -1,0 +1,376 @@
+/// Opus against the reference decoder's results, and our encoder, container, player and recorder.
+namespace waaudio
+
+fn hex_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let value = 0u8
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        value = value * 16u8 + if c >= 97u8 { c - 87u8 } else { c - 48u8 }
+        if i % 2u64 == 1u64 { out.push(value); value = 0u8 }
+    }
+    out
+}
+
+fn number_of(s: str) -> i64 {
+    let v = 0i64
+    for i in 0..s.len() { let c = s.byte(i); if c != 45u8 { v = v * 10i64 + (c - 48u8).to_i64() } }
+    if s.starts_with("-") { 0i64 - v } else { v }
+}
+
+/// A repeatable source of bytes.
+fn roll(mut seed: u64) -> u64 { seed = (seed * 1103515245u64 + 12345u64) & 0x7FFFFFFFu64; seed >> 8u64 }
+
+fn hum(n: u64, hz: f64, size: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for i in 0..n { out.push(size * std.f64.sin(2.0 * 3.141592653589793 * hz * i.to_f64() / 48000.0).to_f32()) }
+    out
+}
+
+/// How much louder `a` is than its difference to `b` from `shift` on, in dB.
+fn closeness(a: [f32], b: [f32], shift: u64, from: u64, to: u64) -> f32 {
+    let (s, d) = (1.0f32, 1.0f32)
+    for i in from..to { let e = a[i] - b[i + shift]; s += a[i] * a[i]; d += e * e }
+    10.0 * std.f32.log10(s / d)
+}
+
+test "every mode of the format decodes as the reference does" {
+    for v in opus_vectors() {
+        let d = new_opus_decoder(v.channels)
+        let sound: Vec<f32> = []
+        for p in v.packets.split(" ") { assert d.decode(hex_bytes(p), mut sound) }
+        assert sound.len() == v.samples
+        let at = 0u64
+        for want in v.sound.split(" ") {
+            let diff = std.f32.abs(sound[at] - number_of(want).to_f32())
+            assert diff < 1.0
+            at += v.step
+        }
+    }
+}
+
+test "damaged packets never stop the decoder" {
+    let seed = 7u64
+    for v in opus_vectors() {
+        let d = new_opus_decoder(v.channels)
+        let sound: Vec<f32> = []
+        for p in v.packets.split(" ") {
+            let b = hex_bytes(p)
+            for _hit in 0..3u64 { let i = roll(mut seed) % b.len(); b[i] = (roll(mut seed) & 255u64).to_u8() }
+            if roll(mut seed) % 4u64 == 0u64 { b = slice_of(b, 0u64, roll(mut seed) % b.len()) }
+            let _ = d.decode(b, mut sound)
+        }
+        for x in sound { assert std.f32.is_finite(x) }
+    }
+    let d = new_opus_decoder(2u64)
+    for _i in 0..150u64 {
+        let b: Vec<u8> = []
+        for _k in 0..roll(mut seed) % 60u64 { b.push((roll(mut seed) & 255u64).to_u8()) }
+        let sound: Vec<f32> = []
+        let _ = d.decode(b, mut sound)
+        assert sound.len() <= 2u64 * PACKET_MAX
+        for x in sound { assert std.f32.is_finite(x) }
+    }
+}
+
+test "the entropy coder reads back everything it writes" {
+    let seed = 3u64
+    let table = [200u8, 120u8, 50u8, 3u8, 0u8]
+    let kinds: Vec<u64> = []
+    let values: Vec<u64> = []
+    let sizes: Vec<u64> = []
+    for _i in 0..400u64 {
+        let kind = roll(mut seed) % 4u64
+        let size = if kind == 0u64 { 1u64 + roll(mut seed) % 14u64 } else if kind == 1u64 { 2u64 + roll(mut seed) % 100000u64 } else if kind == 2u64 { 5u64 } else { 1u64 + roll(mut seed) % 20u64 }
+        kinds.push(kind)
+        sizes.push(size)
+        values.push(if kind == 0u64 { u64_of(roll(mut seed) % 3u64 == 0u64) } else if kind == 3u64 { roll(mut seed) & ((1u64 << size) - 1u64) } else { roll(mut seed) % size })
+    }
+    let w = range_writer(1200u64)
+    for i in 0..kinds.len() { let _ = code_any(mut w, kinds[i], values[i], sizes[i], table) }
+    let (bits, rng) = (w.tell(), w.rng)
+    let r = range_reader(w.finish())
+    assert !w.failed
+    for i in 0..kinds.len() { assert code_any(mut r, kinds[i], 0u64, sizes[i], table) == values[i] }
+    assert r.tell() == bits && r.rng == rng && !r.failed
+}
+
+fn u64_of(b: bool) -> u64 { if b { 1u64 } else { 0u64 } }
+
+fn code_any(mut rc: RangeCoder, kind: u64, value: u64, size: u64, table: [u8]) -> u64 {
+    if kind == 0u64 { return u64_of(rc.flag(value == 1u64, size)) }
+    if kind == 1u64 { return rc.number(value, size) }
+    if kind == 2u64 { return rc.icdf(value, table, 0u64, 8u64) }
+    rc.raw(value, size)
+}
+
+test "a packet that is too small says so" {
+    let w = range_writer(3u64)
+    for _i in 0..8u64 { let _ = w.raw(5u64, 8u64) }
+    let _ = w.finish()
+    assert w.failed
+}
+
+test "every small pulse vector has its own number" {
+    for n in 2..5u64 {
+        for k in 1..5u64 {
+            let all = 1u64
+            for _i in 0..n { all = all * (2u64 * k + 1u64) }
+            let count = 0u64
+            let seen: Vec<u64> = []
+            for code in 0..all {
+                let y: Vec<i64> = []
+                let (c, sum) = (code, 0u64)
+                for _i in 0..n { let v = (c % (2u64 * k + 1u64)).to_i64() - k.to_i64(); y.push(v); sum += std.i64.unsigned_abs(v); c = c / (2u64 * k + 1u64) }
+                if sum != k { continue }
+                count += 1u64
+                let w = range_writer(8u64)
+                let keep = y.clone()
+                code_pulses(mut w, mut y, n, k)
+                let r = range_reader(w.finish())
+                let back: Vec<i64> = Vec.filled(n, 0i64)
+                code_pulses(mut r, mut back, n, k)
+                for i in 0..n { assert back[i] == keep[i] }
+            }
+            let u = pulse_counts(n, k)
+            assert count == u[n * (k + 2u64) + k] + u[n * (k + 2u64) + k + 1u64]
+            seen.clear()
+        }
+    }
+}
+
+test "the transform and its inverse give the sound back" {
+    let t = new_turns()
+    let seed = 11u64
+    for size in 0..4u64 {
+        let n = 120u64 << size
+        let tr = trig_table(2u64 * n)
+        let x: Vec<f32> = []
+        for _i in 0..3u64 * n + OVERLAP { x.push((roll(mut seed) % 20001u64).to_f32() - 10000.0) }
+        let out: Vec<f32> = Vec.filled(3u64 * n + OVERLAP, 0.0f32)
+        for b in 0..3u64 {
+            let lines: Vec<f32> = Vec.filled(n, 0.0f32)
+            mdct(t, tr, x, b * n, mut lines, 0u64, 1u64)
+            imdct(t, tr, lines, 0u64, 1u64, mut out, b * n)
+        }
+        for i in OVERLAP..3u64 * n { assert std.f32.abs(out[i] - x[i]) < 0.2 }
+    }
+}
+
+test "packet framing accepts only sizes that add up" {
+    assert packet_frames([]) is .None
+    let one: Option<Vec<(u64, u64)>> = packet_frames([0x08u8, 1u8, 2u8, 3u8])
+    if one is .Some(f) { assert f.len() == 1u64; let (a, n) = f[0]; assert a == 1u64 && n == 3u64 } else { assert false }
+    assert packet_frames([0x09u8, 1u8, 2u8, 3u8]) is .None
+    let two: Option<Vec<(u64, u64)>> = packet_frames([0x0Au8, 1u8, 9u8, 8u8, 7u8])
+    if two is .Some(f) { assert f.len() == 2u64; let (a, n) = f[1]; assert a == 3u64 && n == 2u64 } else { assert false }
+    assert packet_frames([0x0Au8, 9u8, 9u8]) is .None
+    // Three frames with sizes, and two bytes of padding.
+    let many: Option<Vec<(u64, u64)>> = packet_frames([0x0Bu8, 0xC3u8, 2u8, 1u8, 2u8, 5u8, 6u8, 6u8, 7u8, 7u8, 7u8, 0u8, 0u8])
+    if many is .Some(f) { assert f.len() == 3u64; let (a, n) = f[2]; assert a == 8u64 && n == 3u64 } else { assert false }
+    assert packet_frames([0x0Bu8]) is .None
+    assert packet_frames([0x0Bu8, 0u8]) is .None
+    // Seven frames of 20 ms would be longer than a packet may be.
+    assert packet_frames([0x0Bu8, 7u8]) is .None
+    assert packet_frames([0x0Bu8, 0x41u8, 255u8]) is .None
+    assert packet_samples([0xF8u8, 0u8, 0u8]) == 960u64
+}
+
+test "a recording comes back whole and clear" {
+    let x = hum(50000u64, 220.0, 9000.0)
+    let y = hum(50000u64, 660.0, 4000.0)
+    for i in 0..x.len() { x[i] = x[i] + y[i] }
+    let r = record_voice()
+    r.add(x)
+    assert r.level() > 50u8
+    assert r.recent(5u64).len() == 5u64
+    let file = r.finish(99u64)
+    assert file.samples == 50000u64 && file.bars.len() == WAVE_BARS
+    for b in file.bars { assert b > 80u8 && b <= 100u8 }
+    let f = open_opus(file.bytes)?
+    assert f.samples == 50000u64 && f.channels == 1u64 && f.skip == ENCODER_DELAY
+    let p = read_voice_from(f, 0u64)
+    let back = p.read(100000u64)
+    assert back.len() == 50000u64
+    assert closeness(x, back, 0u64, 2000u64, 49000u64) > 15.0
+    assert p.read(10u64).len() == 0u64
+    // Small: near 32 kbit/s.
+    assert file.bytes.len() < 5000u64
+}
+
+test "silence, noise, clicks and nonsense can all be recorded" {
+    let seed = 5u64
+    for kind in 0..5u64 {
+        let e = new_opus_encoder()
+        let d = new_opus_decoder(1u64)
+        for _frame in 0..12u64 {
+            let x: Vec<f32> = []
+            for i in 0..960u64 {
+                x.push(if kind == 0u64 { 0.0f32 } else if kind == 1u64 { (roll(mut seed) % 60001u64).to_f32() - 30000.0 } else if kind == 2u64 { if i == 500u64 { 32767.0 } else { 0.0 } } else if kind == 3u64 { if i % 200u64 < 100u64 { 32767.0 } else { -32768.0 } } else { std.f32.from_bits(((roll(mut seed) << 12u64) ^ roll(mut seed)).to_u32()) })
+            }
+            let p = e.encode(x)
+            let out: Vec<f32> = []
+            assert d.decode(p, mut out)
+            assert out.len() == 960u64 && d.celt.rng == e.rng
+        }
+    }
+}
+
+test "the container notices damage and keeps what came before a cut" {
+    let r = record_voice()
+    r.add(hum(144000u64, 300.0, 8000.0))
+    let good = r.finish(5u64).bytes
+    let whole = open_opus(good)?
+    assert whole.packets.len() == 151u64
+    let cut: Vec<u8> = []
+    for i in 0..good.len() * 2u64 / 3u64 { cut.push(good[i]) }
+    let part = open_opus(cut)?
+    assert part.packets.len() == 100u64 && part.samples < whole.samples
+    let hurt = good.clone()
+    hurt[good.len() / 2u64] = hurt[good.len() / 2u64] ^ 1u8
+    assert open_error(hurt) is .Some(AudioError.Damaged)
+    assert open_error([]) is .Some(AudioError.NotOgg)
+    assert open_error(slice_of(good, 0u64, 60u64)) is .Some(AudioError.NotOpus)
+    let seed = 21u64
+    for _try in 0..200u64 {
+        let b = slice_of(good, 0u64, 400u64)
+        for _hit in 0..1u64 + roll(mut seed) % 4u64 { let i = roll(mut seed) % b.len(); b[i] = (roll(mut seed) & 255u64).to_u8() }
+        let _ = open_error(b)
+    }
+}
+
+fn open_error(data: [u8]) -> Option<AudioError> { try { let _ = open_opus(data)?; .None } catch { e => .Some(e) } }
+
+test "seeking lands on the same sound as playing through" {
+    let x = hum(96000u64, 250.0, 8000.0)
+    for i in 0..x.len() { x[i] = x[i] * (0.3 + 0.7 * (i % 24000u64).to_f32() / 24000.0) }
+    let r = record_voice()
+    r.add(x)
+    let f = open_opus(r.finish(1u64).bytes)?
+    let through = read_voice_from(f.clone(), 0u64)
+    let all = through.read(96000u64)
+    for at in [0u64, 959u64, 30001u64, 64000u64, 95990u64] {
+        let p = read_voice_from(f.clone(), at)
+        let piece = p.read(2000u64)
+        assert piece.len() == std.num.min<u64>(2000u64, 96000u64 - at)
+        if piece.len() > 1000u64 { assert closeness(piece, all, at, 0u64, piece.len()) > 25.0 }
+    }
+}
+
+/// Upward crossings of zero: the pitch of a pure tone.
+fn crossings(x: [f32]) -> u64 {
+    let n = 0u64
+    for i in 1..x.len() { if x[i - 1u64] < 0.0 && x[i] >= 0.0 { n += 1u64 } }
+    n
+}
+
+test "faster playback is shorter and keeps the pitch" {
+    let r = record_voice()
+    r.add(hum(96000u64, 300.0, 8000.0))
+    let f = open_opus(r.finish(1u64).bytes)?
+    for speed in [Speed.Normal, Speed.Faster, Speed.Double] {
+        let p = play_voice(f.clone(), 0u64)
+        p.set_speed(speed)
+        let out: Vec<f32> = []
+        while !p.ended() { let piece = p.next(); assert piece.len() <= 480u64; for v in piece { out.push(v) } }
+        assert p.next().len() == 0u64
+        let want = 96000.0 / speed_factor(speed)
+        assert std.f32.abs(out.len().to_f32() - want) < 1000.0
+        let hz = crossings(out).to_f32() * 48000.0 / out.len().to_f32()
+        assert std.f32.abs(hz - 300.0) < 6.0
+    }
+    assert next_speed(next_speed(next_speed(.Normal))) == .Normal
+}
+
+test "levels follow the sound" {
+    let x = hum(96000u64, 300.0, 200.0)
+    for i in 48000..96000u64 { x[i] = x[i] * 60.0 }
+    let r = record_voice()
+    r.add(x)
+    let made = r.finish(1u64)
+    let w = scan_wave(open_opus(made.bytes)?)
+    for _turn in 0..300u64 { if !w.done { w.step(7u64) } }
+    assert w.done
+    let bars = w.bars()
+    for i in 0..30u64 { assert bars[i] < 20u8 && made.bars[i] < 20u8 }
+    for i in 34..64u64 { assert bars[i] > 90u8 && made.bars[i] > 90u8 }
+}
+
+test "sound turns into 16-bit bytes and back" {
+    let b = to_pcm([0.0, 1.4, -1.0, 40000.0, -40000.0, 258.0])
+    assert b.len() == 12u64 && b[2] == 1u8 && b[4] == 255u8 && b[5] == 255u8 && b[10] == 2u8 && b[11] == 1u8
+    let x = from_pcm(b)
+    assert x[1] == 1.0 && x[2] == -1.0 && x[3] == 32767.0 && x[4] == -32768.0 && x[5] == 258.0
+}
+
+/// The contract table of docs/CONTRACTS.md, written out apart from the code. `-` is refused.
+const PLAY_TABLE: [str; 5] = ["Opening - - - - -", "- Playing Paused - Stopped Failed", "- - Paused Stopped Stopped Failed", "Opening - - - Stopped Failed", "Opening - - - Stopped -"]
+const RECORD_TABLE: [str; 5] = ["Opening - - - - -", "- Recording Paused - Idle Failed", "- - Paused Idle Idle Failed", "Opening - - Idle Idle Failed", "Opening - - Idle Idle -"]
+
+test "the player follows its table in all 30 cases" {
+    let valid = 0u64
+    let phases = all_play_phases()
+    let events = all_play_events()
+    for i in 0..phases.len() {
+        let row = PLAY_TABLE[i].split(" ")
+        for j in 0..events.len() {
+            let next = play_step(phases[i], events[j])
+            if next is .Ok(p) { valid += 1u64; assert "${p}".ends_with(".${row[j]}") } else { assert row[j] == "-" }
+        }
+    }
+    assert phases.len() * events.len() == 30u64 && valid == 14u64
+}
+
+test "the recorder follows its table in all 30 cases" {
+    let valid = 0u64
+    let phases = all_record_phases()
+    let events = all_record_events()
+    for i in 0..phases.len() {
+        let row = RECORD_TABLE[i].split(" ")
+        for j in 0..events.len() {
+            let next = record_step(phases[i], events[j])
+            if next is .Ok(p) { valid += 1u64; assert "${p}".ends_with(".${row[j]}") } else { assert row[j] == "-" }
+        }
+        // Whatever happens, one or two steps lead back to rest.
+        assert phases[i] == .Idle || record_step(phases[i], .Discard) is .Ok(.Idle)
+    }
+    assert phases.len() * events.len() == 30u64 && valid == 16u64
+}
+
+test "a message with more samples than 24 bits can count still ends, at every speed" {
+    let coder = new_opus_encoder()
+    let packet = coder.encode(Vec.filled(960u64, 0.0f32))
+    let length = 16_777_217u64
+    let f = OpusFile { channels: 1u64, skip: 0u64, gain: 0i64, samples: length, packets: [] }
+    for _i in 0..length / 960u64 + 1u64 { f.packets.push(packet.clone()) }
+    for speed in [Speed.Normal, Speed.Faster, Speed.Double] {
+        let p = play_voice(f.clone(), length - 2_000u64)
+        p.set_speed(speed)
+        let turns = 0u64
+        while !p.ended() { assert turns < 6u64 && p.next().len() > 0u64; turns += 1u64 }
+        assert p.at == length && p.next().len() == 0u64
+    }
+}
+
+test "a file of empty or tiny packets is refused early and keeps nothing useless" {
+    let (head, tags): (Vec<u8>, Vec<u8>) = ([], [])
+    put_text(mut head, "OpusHead")
+    for v in [1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8] { head.push(v) }
+    put_text(mut tags, "OpusTags")
+    put_number(mut tags, 0u64, 8u64)
+    let start: Vec<u8> = []
+    put_page(mut start, 2u8, 0u64, 1u64, 0u64, [move head])
+    put_page(mut start, 0u8, 0u64, 1u64, 1u64, [move tags])
+    // One byte says 2.5 ms of sound; nothing says none.
+    let none: Vec<u8> = []
+    for (packet, pages, error) in [(move none, 100u64, Option<AudioError>.None), ([0x80u8].to_vec(), 2_900u64, .Some(AudioError.TooLong))] {
+        let data = start.clone()
+        let one: Vec<u8> = []
+        let many: Vec<Vec<u8>> = []
+        for _i in 0..255u64 { many.push(packet.clone()) }
+        put_page(mut one, 0u8, 0xFFFFFFFFFFFFFFFFu64, 1u64, 2u64, many)
+        for _i in 0..pages { data.push_bytes(one) }
+        assert open_error(data) == error
+        if error is .None { let f = open_opus(data)?; assert f.packets.len() == 0u64 && f.samples == 0u64 }
+    }
+}

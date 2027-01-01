@@ -20,6 +20,8 @@ pub enum NoiseErrorKind {
     TrailingBytes,
     FrameTooLarge,
     RekeyLimit,
+    /// The server could not prove that it is WhatsApp's.
+    BadCertificate,
 }
 
 @derive(Copy, Eq, Show)

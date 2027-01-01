@@ -298,9 +298,9 @@ test "malformed input contract covers all 13 CodecErrorKind variants" {
     }
     // Truncated frame + compression + invalid frame flag.
     assert frame_error_kind(bytes(b"")) is .Some(CodecErrorKind.Truncated)
-    assert frame_error_kind(bytes(b"\x02")) is .Some(CodecErrorKind.UnsupportedCompression)
+    assert frame_error_kind(bytes(b"\x02")) is .Some(CodecErrorKind.BadCompression)
     assert frame_error_kind(bytes(b"\x01")) is .Some(CodecErrorKind.InvalidFrame)
-    seen.push(CodecErrorKind.UnsupportedCompression)
+    seen.push(CodecErrorKind.BadCompression)
     seen.push(CodecErrorKind.InvalidFrame)
 
     let all_kinds: Vec<CodecErrorKind> = [
@@ -315,7 +315,7 @@ test "malformed input contract covers all 13 CodecErrorKind variants" {
         CodecErrorKind.DepthExceeded,
         CodecErrorKind.TooLarge,
         CodecErrorKind.TrailingBytes,
-        CodecErrorKind.UnsupportedCompression,
+        CodecErrorKind.BadCompression,
         CodecErrorKind.InvalidFrame,
     ]
     assert all_kinds.len() == 13u64
@@ -343,4 +343,28 @@ test "malformed contract: invalid string tags 240..244 and encode errors" {
     assert encode_error_kind(deep_node(65u64)) is .Some(CodecErrorKind.DepthExceeded)
     let too_deep_decode = decode_error_kind(deep_decode_bytes(65u64))
     assert too_deep_decode is .Some(CodecErrorKind.DepthExceeded)
+}
+
+test "a compressed frame opens to the same node, and a damaged or huge one is refused" {
+    let long = ""
+    for _ in 0..200u64 { long.push("abc") }
+    let node = Node { tag: "ack", attrs: [Attr { key: "id", value: long }], content: NodeContent.Empty }
+    let plain = encode_frame(node)?
+    let packed = bytes([2u8])
+    packed.push_bytes(std.compress.deflate.deflate_zlib(plain[1..]))
+    assert packed.len() * 4u64 < plain.len() && decode_frame(packed)? == node
+    for i in 1..packed.len() {
+        let bent = packed.clone()
+        bent[i] = bent[i] ^ 0x55u8
+        assert frame_error_kind(bent) is .Some(_)
+    }
+    for n in 1..packed.len() { assert frame_error_kind(packed[0u64..n]) is .Some(_) }
+    // Zeros shrink a thousand times: a few kilobytes must not become more than the limit.
+    let bomb = bytes([2u8])
+    bomb.push_bytes(std.compress.deflate.deflate_zlib(Vec.filled(MAX_UNPACKED + 1u64, 0u8)))
+    assert frame_error_kind(bomb) is .Some(CodecErrorKind.BadCompression)
+    // Nor become a crowd of tiny nodes, which take far more room in memory than in the message.
+    let crowd = bytes([0u8, 248u8, 2u8, 19u8, 249u8, 255u8, 255u8])
+    for _ in 0..65_535u64 { crowd.push_bytes([248u8, 9u8, 19u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8, 5u8]) }
+    assert frame_error_kind(crowd) is .Some(CodecErrorKind.TooManyParts)
 }

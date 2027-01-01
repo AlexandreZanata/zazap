@@ -65,3 +65,4 @@ Resource accounting for building and validating Zazap with **Blood + `blood-mcp`
 - `metrics/schema.json` — machine-readable schema.
 - `metrics/telemetry.jsonl` — official entries (starts empty at M0; first entry in M1).
 - `metrics/README.md` — this document + per-milestone summary table (updated from JSONL).
+| post-MVP | desktop services, 7 languages, voice, lock, proxy, linking path, call transport core, two reviews and their fixes | claude-opus-5-6 | — | 349/349 | 0 | — | — |

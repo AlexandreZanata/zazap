@@ -1,0 +1,339 @@
+/// The music layer of Opus (CELT, RFC 6716, section 4.3): decoding whole frames at 48 kHz.
+namespace waaudio
+
+const HISTORY: u64 = 2048u64
+const LINE: u64 = 2168u64
+const SILENT: f32 = -28.0
+
+/// Filter that restores the pitch of voices, at one moment.
+@derive(Copy)
+struct Comb { period: u64, gain: f32, taps: u64 }
+
+/// State kept between frames, for up to two output channels.
+struct Celt {
+    channels: u64,
+    turns: Turns,
+    trigs: Vec<Vec<f32>>,
+    /// Recent output, `LINE` samples for each channel.
+    past: Vec<f32>,
+    energy: Vec<f32>,
+    before: Vec<f32>,
+    before2: Vec<f32>,
+    comb: Comb,
+    comb_old: Comb,
+    tail: Vec<f32>,
+    rng: u64,
+}
+
+fn new_celt(channels: u64) -> Celt {
+    let trigs: Vec<Vec<f32>> = []
+    for lm in 0..4u64 { trigs.push(trig_table(240u64 << lm)) }
+    let c = Celt {
+        channels: channels, turns: new_turns(), trigs: move trigs, past: [], energy: [], before: [], before2: [],
+        comb: Comb { period: 15u64, gain: 0.0, taps: 0u64 }, comb_old: Comb { period: 15u64, gain: 0.0, taps: 0u64 }, tail: [], rng: 0u64,
+    }
+    reset_celt(mut c)
+    c
+}
+
+fn reset_celt(mut c: Celt) {
+    c.past = Vec.filled(2u64 * LINE, 0.0f32)
+    c.energy = Vec.filled(2u64 * BANDS, 0.0f32)
+    c.before = Vec.filled(2u64 * BANDS, SILENT)
+    c.before2 = Vec.filled(2u64 * BANDS, SILENT)
+    c.comb = Comb { period: 15u64, gain: 0.0, taps: 0u64 }
+    c.comb_old = c.comb
+    c.tail = Vec.filled(2u64, 0.0f32)
+    c.rng = 0u64
+}
+
+/// Share of the last frame's energy, and of the band below, used to guess the next.
+fn energy_memory(size: u64, intra: bool) -> (f32, f32) {
+    let old = [29440.0f32, 26112.0f32, 21248.0f32, 16384.0f32]
+    let below = [30147.0f32, 22282.0f32, 12124.0f32, 6554.0f32]
+    if intra { (0.0f32, 4915.0f32 / 32768.0) } else { (old[size] / 32768.0, below[size] / 32768.0) }
+}
+
+/// A step of energy: small steps are likely, and both signs equally so.
+fn code_step(mut rc: RangeCoder, wanted: i64, first: u64, decay: u64) -> i64 {
+    let fs = first
+    let tail = (32768u64 - 32u64 - first) * (16384u64 - decay) >> 15u64
+    if rc.writing {
+        if wanted == 0i64 { rc.span(0u64, fs, 32768u64); return 0i64 }
+        let size = std.i64.unsigned_abs(wanted)
+        let low = fs
+        let v = 1u64
+        fs = tail
+        while fs > 0u64 && v < size { fs = fs * 2u64; low += fs + 2u64; fs = fs * decay >> 15u64; v += 1u64 }
+        let negative = wanted < 0i64
+        if fs == 0u64 {
+            let room = 32768u64 - low
+            let most = (room + if negative { 1u64 } else { 0u64 }) >> 1u64
+            let extra = std.num.min<u64>(size - v, most - 1u64)
+            low += 2u64 * extra + if negative { 0u64 } else { 1u64 }
+            fs = std.num.min<u64>(1u64, 32768u64 - low)
+            v += extra
+        } else {
+            fs += 1u64
+            if !negative { low += fs }
+        }
+        rc.span(low, low + fs, 32768u64)
+        return if negative { 0i64 - v.to_i64() } else { v.to_i64() }
+    }
+    let fm = rc.point(32768u64)
+    let low = 0u64
+    let v = 0i64
+    if fm >= fs {
+        v = 1i64
+        low = fs
+        fs = tail + 1u64
+        while fs > 1u64 && fm >= low + 2u64 * fs {
+            fs = fs * 2u64
+            low += fs
+            fs = ((fs - 2u64) * decay >> 15u64) + 1u64
+            v += 1i64
+        }
+        if fs <= 1u64 {
+            let d = (fm - low) >> 1u64
+            v += d.to_i64()
+            low += 2u64 * d
+        }
+        if fm < low + fs { v = 0i64 - v } else { low += fs }
+    }
+    rc.span(low, std.num.min<u64>(low + fs, 32768u64), 32768u64)
+    v
+}
+
+priv fn read_coarse(mut rc: RangeCoder, mut energy: Vec<f32>, f: Frame, intra: bool) {
+    let (coef, beta) = energy_memory(f.size, intra)
+    let model = (f.size * 2u64 + if intra { 1u64 } else { 0u64 }) * 42u64
+    let budget = (rc.storage * 8u64).to_i64()
+    let carry = [0.0f32, 0.0f32]
+    for i in f.start..f.end {
+        for c in 0..f.channels {
+            let room = budget - rc.tell()
+            let q = -1i64
+            if room >= 15i64 {
+                let at = model + 2u64 * std.num.min<u64>(i, 20u64)
+                q = code_step(mut rc, 0i64, ENERGY_MODEL[at].to_u64() << 7u64, ENERGY_MODEL[at + 1u64].to_u64() << 6u64)
+            } else if room >= 2i64 {
+                let s = rc.icdf(0u64, SMALL_ENERGY_ICDF, 0u64, 2u64).to_i64()
+                q = if s == 0i64 { 0i64 } else if s == 1i64 { -1i64 } else { 1i64 }
+            } else if room >= 1i64 { q = if rc.flag(false, 1u64) { -1i64 } else { 0i64 } }
+            let at = i + c * BANDS
+            energy[at] = coef * std.num.max<f32>(-9.0, energy[at]) + carry[c] + q.to_f32()
+            carry[c] = carry[c] + q.to_f32() - beta * q.to_f32()
+        }
+    }
+}
+
+/// Which bands trade detail in time for detail in pitch. Writing always asks for none.
+fn code_changes(mut rc: RangeCoder, f: Frame, transient: bool, wanted: [bool]) -> Vec<i64> {
+    let budget = (rc.storage * 8u64).to_i64()
+    let cost = if transient { 2u64 } else { 4u64 }
+    let choice = f.size > 0u64 && rc.tell() + cost.to_i64() + 1i64 <= budget
+    if choice { budget = budget - 1i64 }
+    let (now, any) = (false, false)
+    let flags: Vec<bool> = Vec.filled(BANDS, false)
+    for i in f.start..f.end {
+        if rc.tell() + cost.to_i64() <= budget {
+            if rc.flag(wanted[i] != now, cost) { now = !now }
+            if now { any = true }
+        }
+        flags[i] = now
+        cost = if transient { 4u64 } else { 5u64 }
+    }
+    let row = f.size * 8u64 + if transient { 4u64 } else { 0u64 }
+    let a = if any { 1u64 } else { 0u64 }
+    let pick = choice && TF_SELECT[row + a] != TF_SELECT[row + 2u64 + a] && rc.flag(false, 1u64)
+    let out: Vec<i64> = Vec.filled(BANDS, 0i64)
+    for i in f.start..f.end { out[i] = TF_SELECT[row + if pick { 2u64 } else { 0u64 } + if flags[i] { 1u64 } else { 0u64 }].to_i64() }
+    out
+}
+
+/// Extra bits given to single bands, and the total left. Writing asks for none.
+fn code_boosts(mut rc: RangeCoder, f: Frame, caps: [i64], total: i64) -> (Vec<i64>, i64) {
+    let out: Vec<i64> = Vec.filled(BANDS, 0i64)
+    let left = total
+    let logp = 6i64
+    for i in f.start..f.end {
+        let width = f.channels.to_i64() * width_of(i) << f.size.to_i64()
+        let step = std.num.min<i64>(width << 3i64, std.num.max<i64>(48i64, width))
+        let cost = logp
+        while rc.tell_frac() + (cost << 3i64) < left && out[i] < caps[i] {
+            if !rc.flag(false, cost.to_u64()) { break }
+            out[i] = out[i] + step
+            left = left - step
+            cost = 1i64
+        }
+        if out[i] > 0i64 { logp = std.num.max<i64>(2i64, logp - 1i64) }
+    }
+    (out, left)
+}
+
+/// Sound for short blocks that an attack left empty.
+priv fn fill_holes(c: Celt, mut x: Vec<f32>, masks: [u64], f: Frame, count: u64, shape: [i64], from: u64) {
+    let seed = from
+    for i in f.start..f.end {
+        let width = width_of(i).to_u64()
+        let depth = (1i64 + shape[i]) / width_of(i) >> f.size.to_i64()
+        let limit = 0.5 * std.f32.exp2(-0.125 * depth.to_f32())
+        let root = 1.0 / std.f32.sqrt((width << f.size).to_f32())
+        for ch in 0..f.channels {
+            let (p1, p2) = (c.before[ch * BANDS + i], c.before2[ch * BANDS + i])
+            if f.channels == 1u64 { p1 = std.num.max<f32>(p1, c.before[BANDS + i]); p2 = std.num.max<f32>(p2, c.before2[BANDS + i]) }
+            let rise = std.num.max<f32>(0.0, c.energy[ch * BANDS + i] - std.num.min<f32>(p1, p2))
+            let r = 2.0 * std.f32.exp2(0.0 - rise)
+            if f.size == 3u64 { r = r * 1.4142135 }
+            r = std.num.min<f32>(limit, r) * root
+            let at = ch * count + (BAND_EDGES[i].to_u64() << f.size)
+            let touched = false
+            for k in 0..1u64 << f.size {
+                if (masks[i * f.channels + ch] >> k & 1u64) == 0u64 {
+                    for j in 0..width {
+                        seed = next_seed(seed)
+                        x[at + (j << f.size) + k] = if (seed & 0x8000u64) != 0u64 { r } else { 0.0 - r }
+                    }
+                    touched = true
+                }
+            }
+            if touched { normalise(mut x, at, width << f.size, 1.0) }
+        }
+    }
+}
+
+const TAPS: [f32; 9] = [0.306640625, 0.21704102, 0.12963867, 0.46386719, 0.26806641, 0.0, 0.79980469, 0.10009766, 0.0]
+
+/// Runs the pitch filter over `n` samples at `at`, sliding from `a` to `b` in the overlap.
+fn run_comb(mut x: Vec<f32>, at: u64, n: u64, a: Comb, b: Comb, window: [f32]) {
+    if a.gain == 0.0 && b.gain == 0.0 { return }
+    let (t0, t1) = (std.num.max<u64>(a.period, 15u64), std.num.max<u64>(b.period, 15u64))
+    let same = a.gain == b.gain && t0 == t1 && a.taps == b.taps
+    for i in 0..n {
+        let v = x[at + i]
+        let w = if same || i >= OVERLAP { 1.0f32 } else { window[i] * window[i] }
+        if w < 1.0 && a.gain != 0.0 {
+            let (p, g) = (at + i - t0, (1.0 - w) * a.gain)
+            v += g * (TAPS[3u64 * a.taps] * x[p] + TAPS[3u64 * a.taps + 1u64] * (x[p + 1u64] + x[p - 1u64]) + TAPS[3u64 * a.taps + 2u64] * (x[p + 2u64] + x[p - 2u64]))
+        }
+        if b.gain != 0.0 {
+            let (p, g) = (at + i - t1, w * b.gain)
+            v += g * (TAPS[3u64 * b.taps] * x[p] + TAPS[3u64 * b.taps + 1u64] * (x[p + 1u64] + x[p - 1u64]) + TAPS[3u64 * b.taps + 2u64] * (x[p + 2u64] + x[p - 2u64]))
+        }
+        x[at + i] = v
+    }
+}
+
+/// Spectral lines of one coded channel at their real size.
+fn to_lines(x: [f32], at: u64, count: u64, energy: [f32], row: u64, f: Frame, silence: bool) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(count, 0.0f32)
+    if silence { return out }
+    for i in f.start..f.end {
+        let g = std.f32.exp2(std.num.min<f32>(32.0, energy[row * BANDS + i] + BAND_MEANS[i]))
+        for j in BAND_EDGES[i].to_u64() << f.size..BAND_EDGES[i + 1u64].to_u64() << f.size { out[j] = g * x[at + j] }
+    }
+    out
+}
+
+/// Adds the sound of `lines` to the past of output channel `ch`.
+fn synthesise(mut c: Celt, ch: u64, lines: [f32], f: Frame, transient: bool) {
+    let count = 120u64 << f.size
+    let (blocks, size) = if transient { (1u64 << f.size, 0u64) } else { (1u64, f.size) }
+    for b in 0..blocks { imdct(c.turns, c.trigs[size], lines, b, blocks, mut c.past, ch * LINE + HISTORY - count + b * (120u64 << size)) }
+}
+
+/// Decodes the frame that `rc` is at and adds its samples, interleaved and sized as 16-bit sound,
+/// to `out` from `from` on. False means the packet is damaged.
+fn read_celt(mut c: Celt, mut rc: RangeCoder, f: Frame, mut out: Vec<f32>, from: u64) -> bool {
+    let count = 120u64 << f.size
+    let bits = (rc.storage * 8u64).to_i64()
+    if f.channels == 1u64 { for i in 0..BANDS { c.energy[i] = std.num.max<f32>(c.energy[i], c.energy[BANDS + i]) } }
+    let silence = if rc.tell() >= bits { true } else if rc.tell() == 1i64 { rc.flag(false, 15u64) } else { false }
+    if silence { rc.total_bits = (rc.total_bits.to_i64() + bits - rc.tell()).to_u64() }
+    let comb = Comb { period: 15u64, gain: 0.0, taps: 0u64 }
+    if f.start == 0u64 && rc.tell() + 16i64 <= bits && rc.flag(false, 1u64) {
+        let octave = rc.number(0u64, 6u64)
+        comb.period = (16u64 << octave) + rc.raw(0u64, 4u64 + octave) - 1u64
+        let g = rc.raw(0u64, 3u64)
+        if rc.tell() + 2i64 <= bits { comb.taps = rc.icdf(0u64, TAPSET_ICDF, 0u64, 2u64) }
+        comb.gain = 0.09375 * (g + 1u64).to_f32()
+    }
+    let transient = f.size > 0u64 && rc.tell() + 3i64 <= bits && rc.flag(false, 3u64)
+    let intra = rc.tell() + 3i64 <= bits && rc.flag(false, 3u64)
+    read_coarse(mut rc, mut c.energy, f, intra)
+    let no_wish: Vec<bool> = Vec.filled(BANDS, false)
+    let changes = code_changes(mut rc, f, transient, no_wish)
+    let spread = if rc.tell() + 4i64 <= bits { rc.icdf(0u64, SPREAD_ICDF, 0u64, 5u64) } else { 2u64 }
+    let caps = band_caps(f)
+    let (boosts, left) = code_boosts(mut rc, f, caps, bits << 3i64)
+    let trim = if rc.tell_frac() + 48i64 <= left { rc.icdf(0u64, TRIM_ICDF, 0u64, 7u64).to_i64() } else { 5i64 }
+    let budget = (bits << 3i64) - rc.tell_frac() - 1i64
+    let hole_bit = if transient && f.size >= 2u64 && budget >= (f.size.to_i64() + 2i64) << 3i64 { 8i64 } else { 0i64 }
+    let shares = share_bits(mut rc, f, boosts, caps, trim, budget - hole_bit)
+    for i in f.start..f.end {
+        if shares.fine[i] > 0i64 {
+            let scale = (1u64 << shares.fine[i].to_u64()).to_f32()
+            for ch in 0..f.channels { c.energy[ch * BANDS + i] = c.energy[ch * BANDS + i] + (rc.raw(0u64, shares.fine[i].to_u64()).to_f32() + 0.5) / scale - 0.5 }
+        }
+    }
+    let x: Vec<f32> = Vec.filled(f.channels * count, 0.0f32)
+    let masks = code_bands(mut rc, mut x, f, count, shares, transient, spread, changes, (bits << 3i64) - hole_bit, mut c.rng, c.channels == 1u64)
+    let holes = hole_bit > 0i64 && rc.raw(0u64, 1u64) == 1u64
+    let spare = bits - rc.tell()
+    for round in 0..2u64 {
+        for i in f.start..f.end {
+            if spare < f.channels.to_i64() { break }
+            if shares.fine[i] >= 8i64 || shares.late[i] != (round == 1u64) { continue }
+            let scale = (1u64 << (shares.fine[i].to_u64() + 1u64)).to_f32()
+            for ch in 0..f.channels { c.energy[ch * BANDS + i] = c.energy[ch * BANDS + i] + (rc.raw(0u64, 1u64).to_f32() - 0.5) / scale }
+            spare = spare - f.channels.to_i64()
+        }
+    }
+    if holes { fill_holes(c, mut x, masks, f, count, shares.shape, c.rng) }
+    if silence { for i in 0..f.channels * BANDS { c.energy[i] = SILENT } }
+    advance(mut c, x, f, count, transient, silence, comb)
+    remember_energy(mut c, f, transient)
+    c.rng = rc.rng
+    emit(mut c, count, mut out, from)
+    rc.tell() <= bits && !rc.failed
+}
+
+/// Makes the new samples of every output channel.
+priv fn advance(mut c: Celt, x: [f32], f: Frame, count: u64, transient: bool, silence: bool, comb: Comb) {
+    let first = to_lines(x, 0u64, count, c.energy, 0u64, f, silence)
+    let second: Vec<f32> = if f.channels == 2u64 { to_lines(x, count, count, c.energy, 1u64, f, silence) } else { [] }
+    if c.channels == 1u64 && f.channels == 2u64 { for i in 0..count { first[i] = 0.5 * (first[i] + second[i]) } }
+    for ch in 0..c.channels {
+        let base = ch * LINE
+        for i in 0..LINE - count { c.past[base + i] = c.past[base + i + count] }
+        if ch == 1u64 && f.channels == 2u64 { synthesise(mut c, ch, second, f, transient) } else { synthesise(mut c, ch, first, f, transient) }
+        let at = base + HISTORY - count
+        run_comb(mut c.past, at, 120u64, c.comb_old, c.comb, c.turns.window)
+        if f.size > 0u64 { run_comb(mut c.past, at + 120u64, count - 120u64, c.comb, comb, c.turns.window) }
+    }
+    c.comb_old = if f.size > 0u64 { comb } else { c.comb }
+    c.comb = comb
+}
+
+/// Keeps the energies that later frames compare with.
+fn remember_energy(mut c: Celt, f: Frame, transient: bool) {
+    if f.channels == 1u64 { for i in 0..BANDS { c.energy[BANDS + i] = c.energy[i] } }
+    for i in 0..2u64 * BANDS {
+        if transient { c.before[i] = std.num.min<f32>(c.before[i], c.energy[i]) } else { c.before2[i] = c.before[i]; c.before[i] = c.energy[i] }
+        let band = i % BANDS
+        if band < f.start || band >= f.end { c.energy[i] = 0.0; c.before[i] = SILENT; c.before2[i] = SILENT }
+    }
+}
+
+/// Undoes the encoder's boost of high pitches and hands the samples over.
+priv fn emit(mut c: Celt, count: u64, mut out: Vec<f32>, from: u64) {
+    for ch in 0..c.channels {
+        let m = c.tail[ch]
+        for i in 0..count {
+            let v = c.past[ch * LINE + HISTORY - count + i] + m
+            m = 0.8500061 * v
+            out[from + i * c.channels + ch] = out[from + i * c.channels + ch] + v
+        }
+        c.tail[ch] = m
+    }
+}

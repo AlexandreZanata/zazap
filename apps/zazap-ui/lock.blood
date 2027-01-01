@@ -1,0 +1,174 @@
+/// Screen lock: the passcode file, the work that needs random numbers, and the locked screen.
+namespace zazap_ui_app
+
+/// PBKDF2-HMAC-SHA256 rounds for new passcodes. Checking costs about a fifth of a second here,
+/// which a person does not notice and someone guessing does.
+pub const LOCK_ROUNDS: u32 = 210_000u32
+
+pub enum SavedLock { Missing, Damaged, Saved(zazap_ui.Passcode) }
+
+fn load_lock(path: str) -> SavedLock needs { std.sys.Fs } {
+    if path.is_empty() || !(std.sys.Fs.exists(path) ?? true) { return SavedLock.Missing }
+    match zazap_ui.passcode_decode(std.sys.Fs.read_text(path) ?? "") { .Some(p) => SavedLock.Saved(move p), .None => SavedLock.Damaged }
+}
+
+/// Writes the passcode record readable only by its owner, replacing the old one in one step.
+fn save_lock(path: str, p: zazap_ui.Passcode) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return true }
+    let part = "${path}.part"
+    try {
+        if std.sys.Fs.exists(part)? { std.sys.Fs.remove(part)? }
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(part), .ReadWriteCreate, 0o600u32)?
+        defer { std.sys.Fs.close_quiet(move fd) }
+        std.sys.Fs.write_all(fd, std.bytes.of_str(zazap_ui.passcode_encode(p)))?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Stable)?
+        std.sys.Fs.rename(part, path)?
+    } catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn make_passcode(text: str) -> Option<zazap_ui.Passcode> needs { std.sys.Random } {
+    let salt = [0u8; 16]
+    try {
+        let fresh = std.sys.Random.bytes(16u64)?
+        if fresh.len() != 16u64 { return .None }
+        for i in 0..16u64 { salt[i] = fresh[i] }
+        .Some(zazap_ui.Passcode { salt, rounds: LOCK_ROUNDS, hash: wadesk.hash_passcode(text, salt, LOCK_ROUNDS)?, fails: 0u32 })
+    } catch {
+        std.os.Errno { .. } => .None,
+        wadesk.DeskError { .. } => .None,
+    }
+}
+
+priv fn right_passcode(d: Demo, text: str) -> bool {
+    if d.passcode is .Some(p) { wadesk.verify_passcode(text, p.salt, p.rounds, p.hash) } else { false }
+}
+
+priv fn forget_passcode(mut d: Demo) -> bool needs { std.sys.Fs } {
+    if !d.lock_path.is_empty() && (std.sys.Fs.exists(d.lock_path) ?? true) {
+        try { std.sys.Fs.remove(d.lock_path)? } catch { std.sys.IoError { .. } => return false }
+    }
+    d.passcode = .None
+    true
+}
+
+/// Another window of the app may have counted wrong passcodes meanwhile. Returns false when those
+/// ask for a wait before the next try.
+fn share_count(mut d: Demo) -> bool needs { std.sys.Fs } {
+    if d.lock_path.is_empty() { return true }
+    let SavedLock.Saved(p) = load_lock(d.lock_path) else { return true }
+    let more = p.fails > d.app.lock.fails
+    d.passcode = .Some(p.clone())
+    if !more { return true }
+    d.app.lock.fails = p.fails
+    if zazap_ui.lockout_seconds(p.fails) == 0u32 || !zazap_ui.is_locked(d.app.lock) { return true }
+    d.app.lock.job = .None
+    zazap_ui.start_locked(mut d.app.lock, p.fails)
+    false
+}
+
+/// Does the lock work the person asked for and reports it. Returns false when there was none.
+fn lock_work(mut d: Demo) -> bool needs { std.sys.Fs, std.sys.Random } {
+    let job = d.app.lock.job.clone() ?? return false
+    if job is zazap_ui.LockJob.Check(_) | zazap_ui.LockJob.Remove(_) { if !share_count(mut d) { return true } }
+    let ok = match job {
+        zazap_ui.LockJob.Create(text) => match make_passcode(text) {
+            .Some(p) => {
+                let saved = (d.prefs_dir.is_empty() || ensure_dir(d.prefs_dir)) && save_lock(d.lock_path, p)
+                if saved { d.passcode = .Some(move p) }
+                saved
+            }
+            .None => false,
+        },
+        zazap_ui.LockJob.Check(text) => right_passcode(d, text),
+        zazap_ui.LockJob.Remove(text) => right_passcode(d, text) && forget_passcode(mut d),
+        zazap_ui.LockJob.Erase => forget_passcode(mut d),
+    }
+    let before = d.app.lock.fails
+    zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Lock(zazap_ui.LockUiEvent.Done(ok)))
+    if d.app.lock.fails != before {
+        // Counted on disk, so closing the app does not give the tries back.
+        if d.passcode.clone() is .Some(p) {
+            p.fails = d.app.lock.fails
+            let _ = save_lock(d.lock_path, p)
+            d.passcode = .Some(move p)
+        }
+    }
+    true
+}
+
+fn lock_field_id() -> ui.Id { ui.key("window").child("locked").child("lock-card").child("lock-typed").child("field") }
+
+fn lock_event(move ev: zazap_ui.LockUiEvent) -> Msg { act(zazap_ui.AppEvent.Lock(move ev)) }
+
+/// A text field that shows bullets; `merge_hidden` recovers what was typed.
+fn secret_field(mut v: ui.View<Msg>, t: zazap_ui.ThemeId, key: str, words: FieldWords, secret: str, bad: bool, send: |move str| -> Msg) {
+    form_field(mut v, t, key, words, zazap_ui.hidden_text(secret), .Fill, bad, send)
+}
+
+fn lock_problem(mut v: ui.View<Msg>, s: zazap_ui.AppState, text: str) {
+    let t = s.theme
+    v.row("lock-error", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+        icon(mut v, "icon", Icon.Alert, 14.0, hue(t, zazap_ui.ColorRole.Danger))
+        v.col("words", ui.Box { w: .Fill, h: .Hug }) { mut v => paragraph(mut v, t, "text", text, zazap_ui.ColorRole.Danger, 9.0) }
+    }
+    v.describe_live_polite()
+}
+
+/// The only thing on screen while locked: no name, message or count behind it.
+fn draw_locked(mut v: ui.View<Msg>, s: zazap_ui.AppState, l: zazap_ui.FrameLayout) {
+    let t = s.theme
+    let waiting = s.lock.phase is wadesk.LockState.LockedOut
+    v.col("locked", ui.Box { w: fx(l.width), h: fx(l.height), gap: 0.0, align: .Center, justify: .Center, pad: insets(16.0, 14.0, 16.0, 14.0), style: v.style(ui.Style { bg: .Some(col(zazap_ui.canvas(t))) }) }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(col(hue(t, zazap_ui.ColorRole.Panel))), radius: 12.0, border_w: 0.75, border: .Some(col(hue(t, zazap_ui.ColorRole.Divider))) })
+        v.col("lock-card", ui.Box { w: .Fill, max_w: 300.0, h: .Hug, gap: 10.0, align: .Center, pad: insets(22.0, 22.0, 22.0, 18.0), style: st }) { mut v =>
+            let (mark, letter) = zazap_ui.logo_colors(t)
+            icon_mark(mut v, "logo", Icon.ZazapLogo, 44.0, col(mark), col(letter))
+            label(mut v, "title", say(s, "O Zazap está bloqueado"), t, zazap_ui.ColorRole.Text, 14.0, ui.FACE_SEMIBOLD)
+            v.describe_heading()
+            if waiting {
+                label(mut v, "wait", say_with(s, "Tente de novo em {0}", [zazap_ui.duration_label(s.lock.wait_s.to_u64())]), t, zazap_ui.ColorRole.Text, 10.5, ui.FACE_MEDIUM)
+                v.describe_live_polite()
+            } else {
+                secret_field(mut v, t, "lock-typed", FieldWords { name: say(s, "Senha de bloqueio"), hint: say(s, "Senha") }, s.lock.typed, !s.lock.error.is_empty(), { move text => lock_event(zazap_ui.LockUiEvent.Typed(move text)) })
+                v.key(ui.KeyIn.Enter, ui.Mods {}, lock_event(zazap_ui.LockUiEvent.Submit))
+                if !s.lock.error.is_empty() { lock_problem(mut v, s, say(s, s.lock.error)) }
+                text_button(mut v, t, "unlock", Icon.None, say(s, "Desbloquear"), Tone.Primary, !s.lock.typed.is_empty(), lock_event(zazap_ui.LockUiEvent.Submit))
+            }
+            if s.lock.forgot {
+                paragraph(mut v, t, "forgot-help", say(s, "Sem a senha, o único caminho é desvincular este computador. As conversas continuam no celular e voltam quando você vincular de novo."), zazap_ui.ColorRole.Muted, 9.0)
+                v.row("forgot-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, justify: .Center }) { mut v =>
+                    text_button(mut v, t, "keep", Icon.None, say(s, "Cancelar"), Tone.Plain, true, lock_event(zazap_ui.LockUiEvent.Forgot))
+                    text_button(mut v, t, "erase", Icon.Logout, say(s, "Desvincular"), Tone.Danger, true, lock_event(zazap_ui.LockUiEvent.Erase))
+                }
+            } else { text_button(mut v, t, "forgot", Icon.None, say(s, "Esqueci a senha"), Tone.Plain, true, lock_event(zazap_ui.LockUiEvent.Forgot)) }
+        }
+    }
+    v.describe_pane_title(say(s, "O Zazap está bloqueado"))
+}
+
+/// The passcode part of the privacy page.
+fn lock_settings(mut v: ui.View<Msg>, s: zazap_ui.AppState) {
+    let t = s.theme
+    let set = s.lock.phase is wadesk.LockState.Unlocked
+    if s.lock.form is zazap_ui.LockForm.None {
+        v.row("lock-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: insets(10.0, 0.0, 10.0, 0.0) }) { mut v =>
+            if set {
+                text_button(mut v, t, "lock-now", Icon.Lock, say(s, "Bloquear agora"), Tone.Plain, true, lock_event(zazap_ui.LockUiEvent.Now))
+                text_button(mut v, t, "lock-remove", Icon.None, say(s, "Remover senha"), Tone.Danger, true, lock_event(zazap_ui.LockUiEvent.Form(zazap_ui.LockForm.Remove)))
+            } else { text_button(mut v, t, "lock-create", Icon.Lock, say(s, "Criar senha"), Tone.Plain, true, lock_event(zazap_ui.LockUiEvent.Form(zazap_ui.LockForm.Create))) }
+        }
+    } else {
+        v.col("lock-form", ui.Box { w: .Fill, max_w: 320.0, h: .Hug, gap: 8.0, pad: insets(10.0, 0.0, 10.0, 0.0) }) { mut v =>
+            secret_field(mut v, t, "lock-typed", FieldWords { name: say(s, if set { "Senha atual" } else { "Nova senha" }), hint: say(s, if set { "Senha atual" } else { "Nova senha" }) }, s.lock.typed, !s.lock.error.is_empty(), { move text => lock_event(zazap_ui.LockUiEvent.Typed(move text)) })
+            if !set { secret_field(mut v, t, "lock-again", FieldWords { name: say(s, "Repita a senha"), hint: say(s, "Repita a senha") }, s.lock.again, !s.lock.error.is_empty(), { move text => lock_event(zazap_ui.LockUiEvent.Again(move text)) }) }
+            v.key(ui.KeyIn.Enter, ui.Mods {}, lock_event(zazap_ui.LockUiEvent.Submit))
+            if !s.lock.error.is_empty() { lock_problem(mut v, s, say(s, s.lock.error)) }
+            v.row("lock-buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                text_button(mut v, t, "lock-cancel", Icon.None, say(s, "Cancelar"), Tone.Plain, true, lock_event(zazap_ui.LockUiEvent.Form(zazap_ui.LockForm.None)))
+                if set { text_button(mut v, t, "lock-submit", Icon.None, say(s, "Remover senha"), Tone.Danger, !s.lock.typed.is_empty(), lock_event(zazap_ui.LockUiEvent.Submit)) }
+                else { text_button(mut v, t, "lock-submit", Icon.None, say(s, "Criar senha"), Tone.Primary, !s.lock.typed.is_empty() && !s.lock.again.is_empty(), lock_event(zazap_ui.LockUiEvent.Submit)) }
+            }
+        }
+    }
+}

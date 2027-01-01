@@ -1,0 +1,334 @@
+/// Carries a `LinkSession` over the real network: opens the connection, saves the keys the moment
+/// the phone approves, answers in time and comes back after a loss. It decides nothing about the
+/// protocol. Whoever calls it must have asked the owner first; see docs/BETA.md.
+namespace waclient
+
+/// Where to connect. `LiveSpot.whatsapp()` is the only one the apps use.
+pub struct LiveSpot {
+    pub place: watransport.WsPlace,
+    /// Key that must have signed the certificates inside the encrypted connection.
+    pub root: [u8; 32],
+    /// Authorities for TLS in PEM; empty for the system's. Used only together with a proxy.
+    pub authorities: str,
+    pub proxy: wadesk.ProxyConfig,
+    pub version: waproto.WebVersion,
+}
+
+pub fn LiveSpot.whatsapp(proxy: wadesk.ProxyConfig, version: waproto.WebVersion) -> LiveSpot {
+    LiveSpot { place: watransport.WsPlace { host: "web.whatsapp.com", port: 443u16, target: "/ws/chat" }, root: wanoise.WA_ROOT_KEY, authorities: "", proxy: proxy.clone(), version }
+}
+
+priv const CONNECT_MS: u64 = 20_000u64
+/// One network message. History and pictures travel elsewhere, so this is generous.
+priv const MAX_MESSAGE: u64 = 8_388_608u64
+priv const PING_SECONDS: u64 = 25u64
+/// A server that says nothing for this long, pings included, is gone.
+priv const SILENCE_MS: u64 = 65_000u64
+/// Longest wait for the next step of a login. Showing a code has its own, longer, time.
+priv const STEP_MS: u64 = 30_000u64
+/// A connection this old was a good one: later losses start counting again.
+priv const STEADY_MS: u64 = 60_000u64
+/// One-time keys made at registration.
+pub const FIRST_KEYS: u32 = 30u32
+
+/// Holds the lock of its database, so two programs never use the keys of one device together.
+pub linear struct LiveLink {
+    priv session: LinkSession,
+    priv wire: Option<watransport.WsTransport>,
+    priv spot: LiveSpot,
+    priv db_path: str,
+    priv keys: Vec<wastore.StoredPreKey>,
+    priv news: Vec<LinkNews>,
+    priv code_ends: Option<u64>,
+    priv ping_at: u64,
+    priv connect_at: u64,
+    priv tries: u32,
+    priv last_key: u32,
+    priv over: bool,
+    priv lock: ProfileLock,
+    /// Step the session is in, and when that step has taken too long.
+    priv step: LinkPhase,
+    priv step_ends: u64,
+    priv heard_at: u64,
+    priv linked_at: u64,
+}
+
+priv fn random_32() -> [u8; 32] needs { std.sys.Random } fails { ClientError } {
+    let b = std.sys.Random.bytes(32u64) ?? { fail client_error(ClientErrorKind.Crypto) }
+    if b.len() != 32u64 { fail client_error(ClientErrorKind.Crypto) }
+    arr32(b)
+}
+
+priv fn random_64() -> [u8; 64] needs { std.sys.Random } fails { ClientError } {
+    let b = std.sys.Random.bytes(64u64) ?? { fail client_error(ClientErrorKind.Crypto) }
+    if b.len() != 64u64 { fail client_error(ClientErrorKind.Crypto) }
+    arr64(b)
+}
+
+/// One-time keys `first..first + count`, derived from the same random seed as the other keys.
+fn one_time_keys(seed: [u8; 32], first: u32, count: u32) -> Vec<wastore.StoredPreKey> {
+    let out: Vec<wastore.StoredPreKey> = []
+    for i in 0..count {
+        let id = first + i
+        let secret = derive_label(seed, "zazap-one-time-key-${id}")
+        out.push(wastore.StoredPreKey { id, public_key: vec_of(std.crypto.x25519_public(secret)), private_key: vec_of(secret), uploaded: false })
+    }
+    out
+}
+
+/// Keys of a device linked before. `.None` when what is stored is not whole.
+fn credentials_of(a: wastore.AuthRecord) -> Option<Credentials> {
+    for k in [a.identity_private.len(), a.identity_public.len(), a.noise_private.len(), a.noise_public.len(), a.adv_secret.len(), a.signed_pre_key_private.len(), a.signed_pre_key_public.len()] { if k != 32u64 { return .None } }
+    if a.signed_pre_key_signature.len() != 64u64 { return .None }
+    .Some(Credentials {
+        registration_id: a.registration_id, identity_private: arr32(a.identity_private), identity_public: arr32(a.identity_public),
+        noise_private: arr32(a.noise_private), noise_public: arr32(a.noise_public), adv_secret: arr32(a.adv_secret),
+        signed_pre_key_id: a.signed_pre_key_id, signed_pre_key_private: arr32(a.signed_pre_key_private), signed_pre_key_public: arr32(a.signed_pre_key_public),
+        signed_pre_key_signature: arr64(a.signed_pre_key_signature), signed_pre_key_timestamp: a.signed_pre_key_timestamp,
+        prekey_id: 0u32, prekey_private: [0u8; 32], prekey_public: [0u8; 32],
+    })
+}
+
+/// Lock file of a database.
+fn database_lock(db_path: str) -> str { "${db_path}.lock" }
+
+/// Prepares a link for the account in `db_path`, new or saved. Nothing is sent before `next`.
+/// Fails with `Busy` while another program uses the same database.
+pub fn LiveLink.start(db_path: str, spot: LiveSpot) -> LiveLink needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { ClientError } {
+    let lock = acquire_profile_lock(database_lock(db_path))? ?? fail client_error(ClientErrorKind.Busy)
+    match move try prepare(db_path, spot) {
+        .Ok(made) => {
+            let (session, keys) = move made
+            LiveLink {
+                session: move session, wire: .None, spot: spot.clone(), db_path: db_path.clone(), keys: move keys, news: [], code_ends: .None, ping_at: 0u64, connect_at: 0u64, tries: 0u32, last_key: 0u32, over: false,
+                lock: move lock, step: LinkPhase.Idle, step_ends: 0u64, heard_at: 0u64, linked_at: 0u64,
+            }
+        }
+        .Err(e) => { release_profile_lock(move lock); fail e }
+    }
+}
+
+priv fn prepare(db_path: str, spot: LiveSpot) -> (LinkSession, Vec<wastore.StoredPreKey>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { ClientError } {
+    let saved = try {
+        let store = wastore.Store.open(db_path)?
+        defer wastore.Store.close(move store)
+        store.load_auth()?
+    } catch { wastore.StoreError { .. } => fail client_error(ClientErrorKind.Store) }
+    let nonce = random_64()?
+    let keys: Vec<wastore.StoredPreKey> = []
+    let account: Option<(u64, u32)> = .None
+    let creds = match saved {
+        .Some(a) => {
+            account = account_number(a.jid)
+            // A demonstration account was never known to any server.
+            if account is .None || a.identity_proof.is_empty() { fail client_error(ClientErrorKind.InvalidState) }
+            credentials_of(a) ?? { fail client_error(ClientErrorKind.Store) }
+        }
+        .None => {
+            let seed = random_32()?
+            keys = one_time_keys(seed, 1u32, FIRST_KEYS)
+            generate_credentials(seed, std.time.wall_ns() / 1_000_000_000i64)?
+        }
+    }
+    (LinkSession.new(move creds, LinkOptions { account, version: spot.version, root: spot.root, nonce }), move keys)
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000u64 }
+
+/// Opens the connection, or says why not. A proxy that fails is never gone around.
+priv fn open_wire(spot: LiveSpot) -> watransport.WsTransport needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { NoWire } {
+    let headers = [("Origin", "https://web.whatsapp.com")]
+    let p = spot.proxy
+    if p.mode is wadesk.ProxyMode.Direct {
+        return try { watransport.WsTransport.connect("wss://${spot.place.host}${spot.place.target}", headers, .None, CONNECT_MS, MAX_MESSAGE)? } catch { watransport.TransportError { .. } => fail NoWire { fault: LinkFault.Lost } }
+    }
+    let route = watransport.ProxyRoute { kind: if p.mode is wadesk.ProxyMode.Http { watransport.ProxyKind.Http } else { watransport.ProxyKind.Socks5 }, host: p.host.clone(), port: p.port, username: p.username.clone(), password: p.password.clone() }
+    try {
+        if spot.authorities.is_empty() { watransport.WsTransport.connect_through(spot.place, headers, .None, route, CONNECT_MS, MAX_MESSAGE)? }
+        else { watransport.WsTransport.connect_through_trusting(spot.place, headers, .None, route, CONNECT_MS, MAX_MESSAGE, spot.authorities)? }
+    } catch {
+        watransport.TunnelError.Unreachable | watransport.TunnelError.Timeout | watransport.TunnelError.Tls | watransport.TunnelError.Upgrade => fail NoWire { fault: LinkFault.Lost },
+        watransport.TunnelError.Proxy(why) => fail NoWire { fault: LinkFault.Proxy(why) },
+    }
+}
+
+/// Why there is no connection.
+@derive(Copy)
+priv struct NoWire { fault: LinkFault }
+
+/// True while the server has not said whether it took the one-time keys.
+pub fn LiveLink.keys_pending(l: LiveLink) -> bool { l.session.keys_pending() }
+
+/// True once nothing more will happen.
+pub fn LiveLink.finished(l: LiveLink) -> bool { l.over && l.news.is_empty() }
+
+priv fn end_with(mut l: LiveLink, fault: LinkFault) { l.over = true; l.news.push(LinkNews.Ended(fault)) }
+
+/// Waits up to `wait_ms` and tells the next thing that happened, if any.
+pub fn LiveLink.next(mut l: LiveLink, wait_ms: u64) -> Option<LinkNews> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    if l.news.is_empty() && !l.over { work(mut l, wait_ms) }
+    if l.news.is_empty() { return .None }
+    try { .Some(l.news.remove(0u64)?) } catch { std.NotFound { .. } => .None }
+}
+
+priv fn work(mut l: LiveLink, wait_ms: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let until = now_ms() + wait_ms
+    if l.wire is .None {
+        // Cut off without noticing: say so before opening another connection.
+        l.session.lost()
+        settle(mut l)
+        if l.over || !reconnect(mut l, until) { return }
+        until = now_ms() + wait_ms
+    }
+    let now = now_ms()
+    if l.step != l.session.phase { l.step = l.session.phase; l.step_ends = now + STEP_MS }
+    let stop_at = std.num.min<u64>(std.num.min<u64>(until, l.ping_at), l.code_ends ?? until)
+    settle(mut l)
+    if std.mem.replace(mut l.wire, .None) is .Some(wire) {
+        let heard = try { wire.recv(if stop_at > now { stop_at - now } else { 0u64 })? } catch { watransport.TransportError { .. } => .None }
+        let open = wire.phase is watransport.TransportPhase.Open
+        if open { keep(mut l, move wire) } else { wire.abort() }
+        if heard is .Some(data) { l.session.hear(data); l.heard_at = now_ms() }
+        if !open { l.session.lost() }
+    }
+    if l.step == l.session.phase && !(l.wire is .None) {
+        // Silence is normal for a moment, never for good.
+        let late = match l.step { LinkPhase.Linked | LinkPhase.Scanning => now_ms() >= l.heard_at + SILENCE_MS, _ => now_ms() >= l.step_ends }
+        if late { if std.mem.replace(mut l.wire, .None) is .Some(wire) { wire.abort() }; l.session.lost() }
+        if l.step is LinkPhase.Linked && now_ms() >= l.linked_at + STEADY_MS { l.tries = 0u32 }
+    }
+    if l.code_ends is .Some(t) { if now_ms() >= t { l.code_ends = .None; l.session.next_code() } }
+    if now_ms() >= l.ping_at { l.session.ping(); l.ping_at = now_ms() + PING_SECONDS * 1_000u64 }
+    settle(mut l)
+}
+
+/// Sends what waits and reacts to what happened, until both are done. Nothing that belongs to one
+/// connection may be left for the next one.
+priv fn settle(mut l: LiveLink) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    while true {
+        flush(mut l)
+        let news = l.session.take_news()
+        if news.is_empty() { return }
+        for n in news { react(mut l, n) }
+    }
+}
+
+/// Opens the connection when its time has come. False while there is none.
+priv fn reconnect(mut l: LiveLink, until: u64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let now = now_ms()
+    if now < l.connect_at {
+        if until > now { std.sys.Clock.sleep(std.time.millis((std.num.min<u64>(l.connect_at, until) - now).to_i64())) }
+        if now_ms() < l.connect_at { return false }
+    }
+    let policy = watransport.BackoffPolicy.default()
+    let wire = try { open_wire(l.spot)? } catch { NoWire { fault } => {
+        // The first attempt reports at once, so the person can fix the network. A proxy that says no
+        // will say it again.
+        if l.session.phase is LinkPhase.Idle || fault is LinkFault.Proxy(_) || !policy.should_retry(l.tries) { end_with(mut l, fault); return false }
+        l.connect_at = now_ms() + policy.delay_ms(l.tries)
+        l.tries += 1u32
+        return false
+    } }
+    let ephemeral = random_32() ?? { wire.abort(); end_with(mut l, LinkFault.Lost); return false }
+    keep(mut l, move wire)
+    l.session.begin(ephemeral)
+    let opened = now_ms()
+    l.ping_at = opened + PING_SECONDS * 1_000u64
+    l.heard_at = opened
+    l.step = l.session.phase
+    l.step_ends = opened + STEP_MS
+    true
+}
+
+/// Puts the open connection back in its place.
+priv fn keep(mut l: LiveLink, move wire: watransport.WsTransport) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    if std.mem.replace(mut l.wire, .Some(move wire)) is .Some(old) { old.abort() }
+}
+
+priv fn flush(mut l: LiveLink) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let waiting = l.session.take_outgoing()
+    if waiting.is_empty() { return }
+    let wire = std.mem.replace(mut l.wire, .None) ?? return
+    let sent = try { for m in waiting { wire.send(m)? }; true } catch { watransport.TransportError { .. } => false }
+    if sent { keep(mut l, move wire) } else { wire.abort(); l.session.lost() }
+}
+
+priv fn hang_up(mut l: LiveLink) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    if std.mem.replace(mut l.wire, .None) is .Some(wire) { wire.close(1_000u64) }
+}
+
+priv fn react(mut l: LiveLink, n: LinkNews) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match n {
+        LinkNews.Code(_, seconds) => l.code_ends = .Some(now_ms() + seconds * 1_000u64),
+        LinkNews.Approved => {
+            l.code_ends = .None
+            if save_link(mut l) { l.session.confirm() } else { l.session.give_up() }
+        }
+        LinkNews.Again => {
+            hang_up(mut l)
+            let policy = watransport.BackoffPolicy.default()
+            // A server that keeps hanging up is not asked forever.
+            if !policy.should_retry(l.tries) { end_with(mut l, LinkFault.Lost); return }
+            l.connect_at = now_ms() + (if l.tries == 0u32 { 0u64 } else { policy.delay_ms(l.tries - 1u32) })
+            l.tries += 1u32
+        }
+        LinkNews.Linked => {
+            l.linked_at = now_ms()
+            let keys = keys_to_offer(l.db_path)
+            if !keys.is_empty() { l.last_key = keys[keys.len() - 1u64].id }
+            l.session.offer_keys(keys)
+        }
+        LinkNews.KeysTaken => {
+            // When this cannot be noted, or the answer is lost on the way, the same keys are offered
+            // again next time, as other clients do. Should the server give one key to two people, only
+            // the secrecy of their first messages after a later theft of this device suffers.
+            let _ = keys_were_taken(l.db_path, l.last_key)
+        }
+        LinkNews.KeysRefused => {}
+        LinkNews.Ended(_) => { l.code_ends = .None; l.over = true; hang_up(mut l) }
+    }
+    l.news.push(n.clone())
+}
+
+priv fn save_link(mut l: LiveLink) -> bool needs { std.sys.Fs } {
+    let record = l.session.record() ?? return false
+    try {
+        let store = wastore.Store.open(l.db_path)?
+        defer wastore.Store.close(move store)
+        store.register_auth_atomic(record, std.mem.take(mut l.keys))?
+        true
+    } catch { wastore.StoreError { .. } => false }
+}
+
+/// Asks the account to forget this device and waits for the message to leave.
+pub fn LiveLink.unlink(mut l: LiveLink) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let saved = try { link_status(l.db_path)? } catch { ClientError { .. } => .None }
+    if saved is .Some(who) { l.session.unlink(who.jid) }
+    flush(mut l)
+}
+
+/// Ends the connection; the device stays linked.
+pub fn LiveLink.close(move l: LiveLink) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let LiveLink { wire, lock, .. } = move l
+    if move wire is .Some(w) { w.close(1_000u64) }
+    release_profile_lock(move lock)
+}
+
+/// One-time keys the server still misses. None when the storage cannot be read: they are offered
+/// again at the next connection.
+priv fn keys_to_offer(db_path: str) -> Vec<wastore.StoredPreKey> needs { std.sys.Fs } {
+    try {
+        let store = wastore.Store.open(db_path)?
+        defer wastore.Store.close(move store)
+        store.waiting_prekeys()?
+    } catch { wastore.StoreError { .. } => [] }
+}
+
+priv fn keys_were_taken(db_path: str, last: u32) -> bool needs { std.sys.Fs } {
+    try {
+        let store = wastore.Store.open(db_path)?
+        defer wastore.Store.close(move store)
+        store.mark_prekeys_uploaded(last)?
+        true
+    } catch { wastore.StoreError { .. } => false }
+}

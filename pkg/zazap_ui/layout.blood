@@ -22,7 +22,10 @@ pub const REF_H: f32 = 496.0
 pub const RAIL_W: f32 = 40.0
 pub const SIDEBAR_W: f32 = 206.0
 pub const HEADER_H: f32 = 44.0
-pub const CHAT_ROW_H: f32 = 42.5
+/// Average pitch of the nine reference rows (avatar centres 259 px to 924 px over eight gaps).
+pub const CHAT_ROW_H: f32 = 42.0
+/// Top of the selected reference row (215 px).
+pub const SIDEBAR_LIST_TOP: f32 = 108.5
 pub const AVATAR: f32 = 32.0
 pub const AUTHOR_AVATAR: f32 = 32.0
 pub const COMPOSER_H: f32 = 35.0
@@ -34,13 +37,18 @@ pub const RADIUS_BUBBLE: f32 = 7.0
 pub const RADIUS_COMPOSER: f32 = 9.0
 pub const RADIUS_CODE: f32 = 6.0
 
-pub const FONT_BRAND: f32 = 16.0
-pub const FONT_CHAT_TITLE: f32 = 13.0
-pub const FONT_CONTACT: f32 = 10.0
-pub const FONT_PREVIEW: f32 = 8.5
-pub const FONT_MESSAGE: f32 = 10.5
+/// Sizes that give the system font the widths and heights of the words in the design references.
+/// The toolkit draws no letter spacing on Linux, so the two bold headings stay 2% to 4% narrower.
+pub const FONT_BRAND: f32 = 17.5
+pub const FONT_CHAT_TITLE: f32 = 13.5
+pub const FONT_CONTACT: f32 = 10.3
+pub const FONT_PREVIEW: f32 = 8.65
+/// Second line of a pane header.
+pub const FONT_SUBTITLE: f32 = 9.5
+pub const FONT_MESSAGE: f32 = 10.75
 pub const FONT_META: f32 = 8.0
 pub const FONT_CODE: f32 = 9.5
+pub const FONT_SEARCH: f32 = 9.9
 
 pub const NARROW_BREAKPOINT: f32 = 560.0
 
@@ -133,16 +141,37 @@ pub fn sidebar_filters_rect(l: FrameLayout) -> Rect {
     rect(l.rail_w + 6.0, 73.0, l.sidebar_w - 12.0, 20.0)
 }
 pub fn sidebar_list_rect(l: FrameLayout) -> Rect {
-    let top = 104.0
+    let top = SIDEBAR_LIST_TOP
     rect(l.rail_w, top, l.sidebar_w, std.num.max<f32>(0.0, l.height - top))
 }
 pub fn contact_row_rect(l: FrameLayout, visible_index: u64) -> Rect {
     rect(
-        l.rail_w + 2.0,
-        104.0 + visible_index.to_f32() * l.row_h,
-        l.sidebar_w - 8.0,
+        l.rail_w + 4.0,
+        SIDEBAR_LIST_TOP + visible_index.to_f32() * l.row_h,
+        l.sidebar_w - 7.5,
         l.row_h,
     )
+}
+
+/// Top of the scrolling history: below the header and the date pill.
+pub const MESSAGE_LIST_TOP: f32 = 79.0
+pub const MESSAGE_LIST_PAD_TOP: f32 = 6.5
+pub const MESSAGE_LIST_PAD_BOTTOM: f32 = 4.0
+/// Longest comfortable line on wide screens.
+pub const BUBBLE_MAX_W: f32 = 480.0
+
+/// Widest bubble: received ones leave room for the author's avatar.
+pub fn bubble_max_w(l: FrameLayout) -> f32 {
+    std.num.clamp<f32>(l.chat_w - if l.narrow { 58.0 } else { 74.0 }, 60.0, BUBBLE_MAX_W)
+}
+
+/// Widest text line: the bubble minus its padding and the time and receipt beside the last line.
+pub fn message_text_w(l: FrameLayout) -> f32 { bubble_max_w(l) - 60.0 }
+
+/// Visible height of the history, in the units of `VirtualIndex`.
+pub fn message_view_units(l: FrameLayout, composer_extra: f32) -> u64 {
+    let h = l.height - MESSAGE_LIST_TOP - MESSAGE_LIST_PAD_TOP - MESSAGE_LIST_PAD_BOTTOM - l.composer_h - l.composer_inset_bottom - 3.0 - composer_extra
+    (std.num.max<f32>(40.0, h) * 64.0).to_u64()
 }
 
 pub fn narrow_back_rect(l: FrameLayout) -> Rect { rect(6.0, 8.0, 28.0, 28.0) }

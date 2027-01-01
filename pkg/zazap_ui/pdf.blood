@@ -1,0 +1,1195 @@
+/// Pure PDF reader for the document preview. It covers what office exports and invoices use:
+/// indirect objects, object streams, Flate/ASCIIHex data, page inheritance, text with simple and
+/// composite fonts, vector paths and embedded pictures. Anything it cannot draw sets
+/// `DocPage.partial`, so the viewer never presents an incomplete page as exact.
+/// The cross-reference table is ignored: objects are found by scanning, which also opens files
+/// with a damaged table. No step panics or loops on hostile input.
+namespace zazap_ui
+
+pub const MAX_PDF_PAGES: u64 = 2_000u64
+priv const MAX_PDF_OBJECTS: u64 = 200_000u64
+priv const MAX_PDF_STREAM: u64 = 67_108_864u64
+priv const MAX_PDF_OPS: u64 = 120_000u64
+priv const MAX_PDF_SHAPES: u64 = 4_000u64
+priv const MAX_PDF_TEXTS: u64 = 6_000u64
+
+@derive(Eq)
+enum Obj {
+    Null,
+    Num(f32),
+    Bool(bool),
+    Str(Vec<u8>),
+    Name(str),
+    Arr(Vec<Obj>),
+    Dict(Vec<Entry>),
+    Ref(u64),
+    Stream { dict: Vec<Entry>, from: u64, to: u64 },
+    /// A content-stream operator or a structural keyword.
+    Op(str),
+}
+
+@derive(Eq)
+struct Entry { key: str, value: Obj }
+
+pub struct PdfFile {
+    data: Vec<u8>,
+    nums: Vec<u64>,
+    objs: Vec<Obj>,
+    /// Object indexes of the pages, in reading order.
+    pages: Vec<u64>,
+    /// Inherited attributes per page: media box and resources.
+    boxes: Vec<[f32; 4]>,
+    resources: Vec<Obj>,
+}
+
+pub fn is_pdf(d: [u8]) -> bool {
+    let end = std.num.min<u64>(d.len(), 1_024u64)
+    end >= 5u64 && std.bytes.find(d, 0u64, end, b"%PDF-") + 5u64 <= end
+}
+
+pub fn PdfFile.page_count(f: PdfFile) -> u64 { f.pages.len() }
+
+// ---------------------------------------------------------------------------------------------
+// Lexer
+// ---------------------------------------------------------------------------------------------
+
+fn pdf_ws(b: u8) -> bool { b == 0u8 || b == 9u8 || b == 10u8 || b == 12u8 || b == 13u8 || b == 32u8 }
+fn pdf_delim(b: u8) -> bool {
+    b == 40u8 || b == 41u8 || b == 60u8 || b == 62u8 || b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8 || b == 47u8 || b == 37u8
+}
+
+fn skip_ws(d: [u8], mut at: u64) {
+    while at < d.len() {
+        if pdf_ws(d[at]) {
+            at = at + 1u64
+        } else if d[at] == 37u8 {
+            while at < d.len() && d[at] != 10u8 && d[at] != 13u8 { at = at + 1u64 }
+        } else {
+            return
+        }
+    }
+}
+
+fn hex_val(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i64() }
+    -1i64
+}
+
+fn word(d: [u8], from: u64, to: u64) -> str { std.text.from_utf8_lossy(d[from..to]) }
+
+/// Parses a number token; malformed digits count as zero, as other readers do.
+fn number(d: [u8], from: u64, to: u64) -> Option<f32> {
+    let i = from
+    let neg = false
+    while i < to && (d[i] == 43u8 || d[i] == 45u8) { neg = d[i] == 45u8; i = i + 1u64 }
+    let whole = 0.0f64
+    let scale = 0.0f64
+    let seen = false
+    while i < to {
+        let b = d[i]
+        if b == 46u8 && scale == 0.0 {
+            scale = 1.0
+        } else if b >= 48u8 && b <= 57u8 {
+            seen = true
+            if scale == 0.0 {
+                whole = whole * 10.0 + (b - 48u8).to_f64()
+            } else {
+                scale = scale * 0.1
+                whole = whole + (b - 48u8).to_f64() * scale
+            }
+        } else {
+            return .None
+        }
+        i = i + 1u64
+    }
+    if !seen { return .None }
+    .Some((if neg { -whole } else { whole }).to_f32())
+}
+
+fn read_name(d: [u8], mut at: u64) -> str {
+    at = at + 1u64
+    let out: Vec<u8> = []
+    while at < d.len() && !pdf_ws(d[at]) && !pdf_delim(d[at]) {
+        if d[at] == 35u8 && at + 2u64 < d.len() && hex_val(d[at + 1u64]) >= 0i64 && hex_val(d[at + 2u64]) >= 0i64 {
+            out.push_byte((hex_val(d[at + 1u64]) * 16i64 + hex_val(d[at + 2u64])).to_u8())
+            at = at + 3u64
+        } else {
+            out.push_byte(d[at])
+            at = at + 1u64
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn read_string(d: [u8], mut at: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let depth = 1u64
+    at = at + 1u64
+    while at < d.len() {
+        let b = d[at]
+        at = at + 1u64
+        if b == 92u8 && at < d.len() {
+            let e = d[at]
+            at = at + 1u64
+            match e {
+                110u8 => out.push_byte(10u8),
+                114u8 => out.push_byte(13u8),
+                116u8 => out.push_byte(9u8),
+                98u8 => out.push_byte(8u8),
+                102u8 => out.push_byte(12u8),
+                13u8 => { if at < d.len() && d[at] == 10u8 { at = at + 1u64 } }
+                10u8 => {}
+                _ => {
+                    if e >= 48u8 && e <= 55u8 {
+                        let v = (e - 48u8).to_u64()
+                        for _i in 0..2u64 {
+                            if at < d.len() && d[at] >= 48u8 && d[at] <= 55u8 {
+                                v = v * 8u64 + (d[at] - 48u8).to_u64()
+                                at = at + 1u64
+                            }
+                        }
+                        out.push_byte((v & 255u64).to_u8())
+                    } else {
+                        out.push_byte(e)
+                    }
+                }
+            }
+            continue
+        }
+        if b == 40u8 { depth = depth + 1u64 }
+        if b == 41u8 {
+            depth = depth - 1u64
+            if depth == 0u64 { break }
+        }
+        out.push_byte(b)
+    }
+    out
+}
+
+fn read_hex(d: [u8], mut at: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let high = -1i64
+    at = at + 1u64
+    while at < d.len() {
+        let b = d[at]
+        at = at + 1u64
+        if b == 62u8 { break }
+        let v = hex_val(b)
+        if v < 0i64 { continue }
+        if high < 0i64 { high = v } else { out.push_byte((high * 16i64 + v).to_u8()); high = -1i64 }
+    }
+    if high >= 0i64 { out.push_byte((high * 16i64).to_u8()) }
+    out
+}
+
+/// Reads one object. `refs` recognises `n g R`, which never occurs inside content streams.
+fn read_obj(d: [u8], mut at: u64, depth: u64, refs: bool) -> Obj {
+    skip_ws(d, mut at)
+    if at >= d.len() { return Obj.Null }
+    let b = d[at]
+    if b == 47u8 { return Obj.Name(read_name(d, mut at)) }
+    if b == 40u8 { return Obj.Str(read_string(d, mut at)) }
+    if b == 60u8 {
+        if at + 1u64 < d.len() && d[at + 1u64] == 60u8 {
+            at = at + 2u64
+            let dict: Vec<Entry> = []
+            while depth < 64u64 {
+                skip_ws(d, mut at)
+                if at >= d.len() { break }
+                if d[at] == 62u8 { at = std.num.min<u64>(at + 2u64, d.len()); break }
+                if d[at] != 47u8 { let _ = read_obj(d, mut at, depth + 1u64, refs); continue }
+                let key = read_name(d, mut at)
+                let value = read_obj(d, mut at, depth + 1u64, refs)
+                dict.push(Entry { key, value })
+            }
+            return Obj.Dict(dict)
+        }
+        return Obj.Str(read_hex(d, mut at))
+    }
+    if b == 91u8 {
+        at = at + 1u64
+        let items: Vec<Obj> = []
+        while depth < 64u64 {
+            skip_ws(d, mut at)
+            if at >= d.len() { break }
+            if d[at] == 93u8 { at = at + 1u64; break }
+            items.push(read_obj(d, mut at, depth + 1u64, refs))
+        }
+        return Obj.Arr(items)
+    }
+    if pdf_delim(b) { at = at + 1u64; return Obj.Null }
+    let from = at
+    while at < d.len() && !pdf_ws(d[at]) && !pdf_delim(d[at]) { at = at + 1u64 }
+    if number(d, from, at) is .Some(v) {
+        if refs && v >= 0.0 && at < d.len() && pdf_ws(d[at]) {
+            // Look ahead for "generation R".
+            let p = at
+            skip_ws(d, mut p)
+            let g0 = p
+            while p < d.len() && d[p] >= 48u8 && d[p] <= 57u8 { p = p + 1u64 }
+            if p > g0 {
+                skip_ws(d, mut p)
+                if p < d.len() && d[p] == 82u8 && (p + 1u64 >= d.len() || pdf_ws(d[p + 1u64]) || pdf_delim(d[p + 1u64])) {
+                    let n = std.text.parse_u64(word(d, from, at)) ?? 0u64
+                    at = p + 1u64
+                    return Obj.Ref(n)
+                }
+            }
+        }
+        return Obj.Num(v)
+    }
+    let w = word(d, from, at)
+    if w == "true" { return Obj.Bool(true) }
+    if w == "false" { return Obj.Bool(false) }
+    if w == "null" { return Obj.Null }
+    Obj.Op(w)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Object access
+// ---------------------------------------------------------------------------------------------
+
+fn entry(dict: Vec<Entry>, key: str) -> Obj {
+    for e in dict { if e.key == key { return e.value.clone() } }
+    Obj.Null
+}
+
+fn dict_of(o: Obj) -> Vec<Entry> {
+    match o {
+        Obj.Dict(d) => d.clone(),
+        Obj.Stream { dict, from: _, to: _ } => dict.clone(),
+        _ => [],
+    }
+}
+
+fn index_of(f: PdfFile, num: u64) -> Option<u64> {
+    let i = f.nums.len()
+    while i > 0u64 {
+        i = i - 1u64
+        if f.nums[i] == num { return .Some(i) }
+    }
+    .None
+}
+
+fn resolve(f: PdfFile, o: Obj) -> Obj {
+    let cur = o.clone()
+    for _i in 0..16u64 {
+        match cur.clone() {
+            Obj.Ref(n) => {
+                match index_of(f, n) {
+                    .Some(ix) => cur = f.objs[ix].clone(),
+                    .None => return Obj.Null,
+                }
+            }
+            _ => return cur,
+        }
+    }
+    Obj.Null
+}
+
+fn get(f: PdfFile, dict: Vec<Entry>, key: str) -> Obj { resolve(f, entry(dict, key)) }
+
+fn num_of(o: Obj, fallback: f32) -> f32 { match o { Obj.Num(v) => v, _ => fallback } }
+fn name_of(o: Obj) -> str { match o { Obj.Name(n) => n.clone(), _ => "" } }
+fn arr_of(o: Obj) -> Vec<Obj> { match o { Obj.Arr(a) => a.clone(), _ => [] } }
+
+fn floats(f: PdfFile, o: Obj) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for item in arr_of(o) { out.push(num_of(resolve(f, item), 0.0)) }
+    out
+}
+
+fn filters_of(f: PdfFile, dict: Vec<Entry>) -> Vec<str> {
+    let out: Vec<str> = []
+    match get(f, dict, "Filter") {
+        Obj.Name(n) => out.push(n.clone()),
+        Obj.Arr(a) => { for item in a { out.push(name_of(resolve(f, item))) } }
+        _ => {}
+    }
+    out
+}
+
+/// Decodes a stream up to its first image filter, whose name comes back in the second slot.
+fn stream_bytes(f: PdfFile, o: Obj) -> (Vec<u8>, str) fails { DocError } {
+    match o {
+        Obj.Stream { dict, from, to } => {
+            let data: Vec<u8> = []
+            data.push_bytes(f.data[from..to])
+            for name in filters_of(f, dict) {
+                if name == "FlateDecode" || name == "Fl" {
+                    let opts = std.compress.deflate.Options { max_out: MAX_PDF_STREAM }
+                    let out: Vec<u8> = []
+                    // Many writers cut or miscompute the checksum; what was inflated is still usable.
+                    let usable = try {
+                        let _ = std.compress.deflate.inflate_zlib_into(data, opts, mut out)?
+                        true
+                    } catch {
+                        std.compress.deflate.Error.OutputTooLarge => fail doc_fail(DocErrorKind.TooLarge),
+                        std.compress.deflate.Error.ChecksumMismatch => true,
+                        std.compress.deflate.Error.Truncated => !out.is_empty(),
+                        std.compress.deflate.Error.Malformed => false,
+                        std.compress.deflate.Error.BlockLimit => false,
+                        std.compress.deflate.Error.UnsupportedDictionary => false,
+                    }
+                    if !usable { fail doc_fail(DocErrorKind.Malformed) }
+                    let parms = match get(f, dict, "DecodeParms") {
+                        Obj.Arr(a) => if a.is_empty() { [] } else { dict_of(resolve(f, a[0u64])) },
+                        other => dict_of(other),
+                    }
+                    let predictor = num_of(get(f, parms, "Predictor"), 1.0)
+                    if predictor >= 10.0 {
+                        let colors = num_of(get(f, parms, "Colors"), 1.0).to_u64()
+                        let bpc = num_of(get(f, parms, "BitsPerComponent"), 8.0).to_u64()
+                        let columns = num_of(get(f, parms, "Columns"), 1.0).to_u64()
+                        if colors > 8u64 || bpc > 16u64 || columns > 100_000u64 { fail doc_fail(DocErrorKind.Malformed) }
+                        let stride = (colors * bpc * columns + 7u64) / 8u64
+                        let bpp = std.num.max<u64>(1u64, colors * bpc / 8u64)
+                        data = try { unfilter_rows(out, stride, bpp, out.len() / (stride + 1u64))? } catch { _ => fail doc_fail(DocErrorKind.Malformed) }
+                    } else if predictor > 1.0 {
+                        fail doc_fail(DocErrorKind.Unsupported)
+                    } else {
+                        data = move out
+                    }
+                } else if name == "ASCIIHexDecode" || name == "AHx" {
+                    let at = 0u64
+                    let wrapped: Vec<u8> = [60u8]
+                    wrapped.push_bytes(data)
+                    data = read_hex(wrapped, mut at)
+                } else if name == "DCTDecode" || name == "DCT" {
+                    return (data, "DCT")
+                } else {
+                    fail doc_fail(DocErrorKind.Unsupported)
+                }
+            }
+            (data, "")
+        }
+        _ => fail doc_fail(DocErrorKind.Malformed),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// File structure
+// ---------------------------------------------------------------------------------------------
+
+/// Finds the decimal that ends at `end` (exclusive), skipping white space before it.
+fn number_before(d: [u8], end: u64) -> Option<(u64, u64)> {
+    let e = end
+    while e > 0u64 && pdf_ws(d[e - 1u64]) { e = e - 1u64 }
+    let s = e
+    while s > 0u64 && d[s - 1u64] >= 48u8 && d[s - 1u64] <= 57u8 && e - s < 10u64 { s = s - 1u64 }
+    if s == e { return .None }
+    .Some((std.text.parse_u64(word(d, s, e)) ?? 0u64, s))
+}
+
+fn scan_objects(mut f: PdfFile, mut encrypted: bool, mut root: Obj) fails { DocError } {
+    let d = f.data.clone()
+    let n = d.len()
+    let at = 0u64
+    while at < n {
+        let hit = std.bytes.find(d, at, n, b"obj")
+        if hit + 3u64 > n { break }
+        at = hit + 3u64
+        if hit >= 3u64 && d[hit - 1u64] == 100u8 { continue }
+        if number_before(d, hit) is .Some(gen) {
+            if number_before(d, gen.1) is .Some(num) {
+                let p = at
+                let o = read_obj(d, mut p, 0u64, true)
+                skip_ws(d, mut p)
+                let is_stream = p + 6u64 <= n && std.bytes.eq(d[p..p + 6u64], b"stream")
+                if is_stream {
+                    p = p + 6u64
+                    if p < n && d[p] == 13u8 { p = p + 1u64 }
+                    if p < n && d[p] == 10u8 { p = p + 1u64 }
+                    let dict = dict_of(o)
+                    let len = match entry(dict, "Length") {
+                        Obj.Num(v) => if v > 0.0 { v.to_u64() } else { 0u64 },
+                        _ => 0u64,
+                    }
+                    let end = p + len
+                    // A direct length is trusted only when "endstream" follows it.
+                    let ok = false
+                    if len > 0u64 && end <= n {
+                        let q = end
+                        skip_ws(d, mut q)
+                        ok = q + 9u64 <= n && std.bytes.eq(d[q..q + 9u64], b"endstream")
+                    }
+                    if !ok {
+                        end = std.bytes.find(d, p, n, b"endstream")
+                        if end > n { end = n }
+                        if end > p && d[end - 1u64] == 10u8 { end = end - 1u64 }
+                        if end > p && d[end - 1u64] == 13u8 { end = end - 1u64 }
+                    }
+                    if !(entry(dict, "Encrypt") is Obj.Null) { encrypted = true }
+                    if !(entry(dict, "Root") is Obj.Null) { root = entry(dict, "Root") }
+                    f.nums.push(num.0)
+                    f.objs.push(Obj.Stream { dict, from: p, to: end })
+                    at = end
+                } else {
+                    f.nums.push(num.0)
+                    f.objs.push(o)
+                    at = std.num.max<u64>(at, p)
+                }
+                if f.nums.len() > MAX_PDF_OBJECTS { fail doc_fail(DocErrorKind.TooLarge) }
+            }
+        }
+    }
+    // Trailers name the catalog and declare encryption.
+    at = 0u64
+    while at < n {
+        let hit = std.bytes.find(d, at, n, b"trailer")
+        if hit + 7u64 > n { break }
+        at = hit + 7u64
+        let dict = dict_of(read_obj(d, mut at, 0u64, true))
+        if !(entry(dict, "Encrypt") is Obj.Null) { encrypted = true }
+        if !(entry(dict, "Root") is Obj.Null) { root = entry(dict, "Root") }
+    }
+}
+
+/// Object streams carry most objects of PDF 1.5+ files.
+fn expand_object_streams(mut f: PdfFile) {
+    let count = f.objs.len()
+    for i in 0..count {
+        let o = f.objs[i].clone()
+        let dict = dict_of(o)
+        if name_of(entry(dict, "Type")) != "ObjStm" { continue }
+        let n = num_of(get(f, dict, "N"), 0.0).to_u64()
+        let first = num_of(get(f, dict, "First"), 0.0).to_u64()
+        let body = try { stream_bytes(f, o)?.0 } catch { DocError { .. } => continue }
+        let at = 0u64
+        for _k in 0..std.num.min<u64>(n, MAX_PDF_OBJECTS) {
+            let num = read_obj(body, mut at, 0u64, false)
+            let off = read_obj(body, mut at, 0u64, false)
+            match (num, off) {
+                (Obj.Num(a), Obj.Num(b)) => {
+                    let p = first + b.to_u64()
+                    if p < body.len() && f.nums.len() < MAX_PDF_OBJECTS {
+                        // A later direct object with the same number would be an update; keep that one.
+                        if index_of(f, a.to_u64()) is .None {
+                            f.nums.push(a.to_u64())
+                            f.objs.push(read_obj(body, mut p, 0u64, true))
+                        }
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+fn walk_pages(mut f: PdfFile, node: Obj, box4: [f32; 4], res: Obj, depth: u64, mut seen: Vec<u64>) {
+    if depth > 40u64 || f.pages.len() >= MAX_PDF_PAGES { return }
+    let ix = match node {
+        Obj.Ref(n) => match index_of(f, n) { .Some(i) => i, .None => return },
+        _ => return,
+    }
+    // A tree that points back to itself would otherwise grow exponentially.
+    if seen.contains(ix) { return }
+    seen.push(ix)
+    let dict = dict_of(f.objs[ix])
+    let media = floats(f, get(f, dict, "MediaBox"))
+    let crop = floats(f, get(f, dict, "CropBox"))
+    let b = box4
+    if media.len() == 4u64 { b = [media[0u64], media[1u64], media[2u64], media[3u64]] }
+    if crop.len() == 4u64 { b = [crop[0u64], crop[1u64], crop[2u64], crop[3u64]] }
+    let own = get(f, dict, "Resources")
+    let r = if own is Obj.Null { res.clone() } else { own }
+    let kids = arr_of(get(f, dict, "Kids"))
+    if kids.is_empty() {
+        if name_of(entry(dict, "Type")) == "Pages" { return }
+        f.pages.push(ix)
+        f.boxes.push(b)
+        f.resources.push(r)
+        return
+    }
+    for kid in kids { walk_pages(mut f, kid, b, r, depth + 1u64, mut seen) }
+}
+
+pub fn pdf_open(d: [u8]) -> PdfFile fails { DocError } {
+    if d.len() > MAX_DOC_BYTES { fail doc_fail(DocErrorKind.TooLarge) }
+    if !is_pdf(d) { fail doc_fail(DocErrorKind.Malformed) }
+    let data: Vec<u8> = []
+    data.push_bytes(d)
+    let f = PdfFile { data, nums: [], objs: [], pages: [], boxes: [], resources: [] }
+    let encrypted = false
+    let root = Obj.Null
+    scan_objects(mut f, mut encrypted, mut root)?
+    if encrypted { fail doc_fail(DocErrorKind.Encrypted) }
+    expand_object_streams(mut f)
+    let catalog = dict_of(resolve(f, root))
+    if entry(catalog, "Pages") is Obj.Null {
+        for o in f.objs {
+            let dict = dict_of(o)
+            if name_of(entry(dict, "Type")) == "Catalog" { catalog = dict }
+        }
+    }
+    let seen: Vec<u64> = []
+    walk_pages(mut f, entry(catalog, "Pages"), [0.0f32, 0.0f32, 612.0f32, 792.0f32], Obj.Null, 0u64, mut seen)
+    if f.pages.is_empty() { fail doc_fail(DocErrorKind.Malformed) }
+    f
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fonts
+// ---------------------------------------------------------------------------------------------
+
+/// Helvetica advance widths for codes 32 to 126, in thousandths of an em.
+const HELVETICA: [u16; 95] = [
+    278u16, 278u16, 355u16, 556u16, 556u16, 889u16, 667u16, 191u16, 333u16, 333u16, 389u16, 584u16, 278u16, 333u16, 278u16, 278u16,
+    556u16, 556u16, 556u16, 556u16, 556u16, 556u16, 556u16, 556u16, 556u16, 556u16, 278u16, 278u16, 584u16, 584u16, 584u16, 556u16,
+    1015u16, 667u16, 667u16, 722u16, 722u16, 667u16, 611u16, 778u16, 722u16, 278u16, 500u16, 667u16, 556u16, 833u16, 722u16, 778u16,
+    667u16, 778u16, 722u16, 667u16, 611u16, 722u16, 667u16, 944u16, 667u16, 667u16, 611u16, 278u16, 278u16, 278u16, 469u16, 556u16,
+    333u16, 556u16, 556u16, 500u16, 556u16, 556u16, 278u16, 556u16, 556u16, 222u16, 222u16, 500u16, 222u16, 833u16, 556u16, 556u16,
+    556u16, 556u16, 333u16, 500u16, 278u16, 556u16, 500u16, 722u16, 500u16, 500u16, 500u16, 334u16, 260u16, 334u16, 584u16,
+]
+
+priv const GLYPH_NAMES: [str; 55] = [
+    "space", "exclam", "quotedbl", "numbersign", "dollar", "percent", "ampersand", "quotesingle", "parenleft", "parenright",
+    "asterisk", "plus", "comma", "hyphen", "period", "slash", "zero", "one", "two", "three", "four", "five", "six", "seven",
+    "eight", "nine", "colon", "semicolon", "less", "equal", "greater", "question", "at", "aacute", "agrave", "acircumflex",
+    "atilde", "ccedilla", "eacute", "ecircumflex", "iacute", "oacute", "ocircumflex", "otilde", "uacute", "endash", "emdash",
+    "bullet", "quoteright", "fi", "fl", "ordmasculine", "ff", "ffi", "ffl",
+]
+priv const GLYPH_CODES: [u32; 55] = [
+    32u32, 33u32, 34u32, 35u32, 36u32, 37u32, 38u32, 39u32, 40u32, 41u32,
+    42u32, 43u32, 44u32, 45u32, 46u32, 47u32, 48u32, 49u32, 50u32, 51u32, 52u32, 53u32, 54u32, 55u32,
+    56u32, 57u32, 58u32, 59u32, 60u32, 61u32, 62u32, 63u32, 64u32, 225u32, 224u32, 226u32,
+    227u32, 231u32, 233u32, 234u32, 237u32, 243u32, 244u32, 245u32, 250u32, 8211u32, 8212u32,
+    8226u32, 8217u32, 64257u32, 64258u32, 186u32, 64256u32, 64259u32, 64260u32,
+]
+
+fn glyph_code(name: str) -> u32 {
+    if name.len() == 1u64 { return name.byte(0u64).to_u32() }
+    for i in 0..GLYPH_NAMES.len() { if GLYPH_NAMES[i] == name { return GLYPH_CODES[i] } }
+    if name.starts_with("uni") && name.len() >= 7u64 {
+        return (std.num.parse_u64_radix(name[3..7].clone(), 16u8) ?? 0u64).to_u32()
+    }
+    0u32
+}
+
+struct PdfFont {
+    key: str,
+    bold: bool,
+    mono: bool,
+    wide: bool,
+    /// The file names the encoding, so codes above ASCII can be trusted.
+    encoded: bool,
+    /// (code, unicode text)
+    map: Vec<(u32, str)>,
+    /// (code, width in ems)
+    widths: Vec<(u32, f32)>,
+    default_w: f32,
+}
+
+fn be_code(b: [u8]) -> u32 {
+    let v = 0u32
+    for i in 0..std.num.min<u64>(b.len(), 4u64) { v = (v << 8u32) | b[i].to_u32() }
+    v
+}
+
+fn utf16_text(b: [u8]) -> str {
+    let out = ""
+    let i = 0u64
+    while i + 1u64 < b.len() {
+        let u = (b[i].to_u32() << 8u32) | b[i + 1u64].to_u32()
+        i = i + 2u64
+        if u >= 0xD800u32 && u < 0xDC00u32 && i + 1u64 < b.len() {
+            let lo = (b[i].to_u32() << 8u32) | b[i + 1u64].to_u32()
+            if lo >= 0xDC00u32 && lo < 0xE000u32 {
+                i = i + 2u64
+                push_code(mut out, 0x10000u32 + ((u - 0xD800u32) << 10u32) + (lo - 0xDC00u32))
+            }
+        } else {
+            push_code(mut out, u)
+        }
+    }
+    out
+}
+
+fn push_code(mut out: str, c: u32) {
+    // Ligatures are spelled out, controls and surrogates dropped.
+    if c >= 64256u32 && c <= 64260u32 {
+        let spelled: [str; 5] = ["ff", "fi", "fl", "ffi", "ffl"]
+        std.text.push(mut out, spelled[(c - 64256u32).to_u64()])
+        return
+    }
+    if c < 32u32 || (c >= 0xD800u32 && c < 0xE000u32) || c > 0x10FFFFu32 { return }
+    std.text.push_scalar(mut out, c)
+}
+
+/// ToUnicode CMap: `bfchar` pairs and `bfrange` runs.
+fn read_cmap(d: [u8], mut map: Vec<(u32, str)>) {
+    let stack: Vec<Obj> = []
+    let at = 0u64
+    let mode = 0u64
+    while at < d.len() && map.len() < 70_000u64 {
+        skip_ws(d, mut at)
+        if at >= d.len() { break }
+        let o = read_obj(d, mut at, 0u64, false)
+        match o {
+            Obj.Op(w) => {
+                if w == "beginbfchar" { mode = 1u64 } else if w == "beginbfrange" { mode = 2u64 } else { mode = 0u64 }
+                stack = []
+            }
+            other => { if mode > 0u64 { stack.push(other) } }
+        }
+        if mode == 1u64 && stack.len() == 2u64 {
+            match (stack[0u64].clone(), stack[1u64].clone()) {
+                (Obj.Str(a), Obj.Str(b)) => map.push((be_code(a), utf16_text(b))),
+                _ => {}
+            }
+            stack = []
+        }
+        if mode == 2u64 && stack.len() == 3u64 {
+            match (stack[0u64].clone(), stack[1u64].clone(), stack[2u64].clone()) {
+                (Obj.Str(a), Obj.Str(b), Obj.Str(c)) => {
+                    let lo = be_code(a)
+                    let hi = be_code(b)
+                    if hi >= lo && hi - lo <= 65_535u32 && !c.is_empty() {
+                        for k in 0..(hi - lo + 1u32).to_u64() {
+                            let t = c.clone()
+                            // The last UTF-16 unit counts up along the range.
+                            let unit = if t.len() >= 2u64 { be_code(t[t.len() - 2u64..t.len()]) } else { be_code(t) }
+                            let next = (unit + k.to_u32()) & 65_535u32
+                            if t.len() >= 2u64 {
+                                t[t.len() - 2u64] = (next >> 8u32).to_u8()
+                                t[t.len() - 1u64] = (next & 255u32).to_u8()
+                            }
+                            map.push((lo + k.to_u32(), utf16_text(t)))
+                        }
+                    }
+                }
+                (Obj.Str(a), Obj.Str(_), Obj.Arr(items)) => {
+                    for k in 0..items.len() {
+                        match items[k] {
+                            Obj.Str(t) => map.push((be_code(a) + k.to_u32(), utf16_text(t))),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+            stack = []
+        }
+    }
+}
+
+fn read_font(f: PdfFile, key: str, o: Obj) -> PdfFont {
+    let dict = dict_of(o)
+    let base = name_of(get(f, dict, "BaseFont"))
+    let lower = ascii_lower(base)
+    let wide = name_of(get(f, dict, "Subtype")) == "Type0"
+    let font = PdfFont {
+        key: key.clone(),
+        bold: contains_ci(lower, "bold") || contains_ci(lower, "black") || contains_ci(lower, "semibold"),
+        mono: contains_ci(lower, "courier") || contains_ci(lower, "mono") || contains_ci(lower, "consol"),
+        wide,
+        encoded: !(get(f, dict, "Encoding") is Obj.Null) || !(get(f, dict, "ToUnicode") is Obj.Null),
+        map: [],
+        widths: [],
+        default_w: if wide { 1.0 } else { 0.0 },
+    }
+    if wide {
+        let desc = arr_of(get(f, dict, "DescendantFonts"))
+        let cid = if desc.is_empty() { [] } else { dict_of(resolve(f, desc[0u64])) }
+        font.default_w = num_of(get(f, cid, "DW"), 1000.0) / 1000.0
+        let w = arr_of(get(f, cid, "W"))
+        let i = 0u64
+        while i + 1u64 < w.len() {
+            let first = num_of(resolve(f, w[i]), 0.0).to_u32()
+            match resolve(f, w[i + 1u64]) {
+                Obj.Arr(list) => {
+                    for k in 0..list.len() { font.widths.push((first + k.to_u32(), num_of(resolve(f, list[k]), 1000.0) / 1000.0)) }
+                    i = i + 2u64
+                }
+                Obj.Num(last) => {
+                    if i + 2u64 >= w.len() { break }
+                    let each = num_of(resolve(f, w[i + 2u64]), 1000.0) / 1000.0
+                    let to = std.num.min<u32>(last.to_u32(), first + 65_535u32)
+                    let c = first
+                    while c <= to { font.widths.push((c, each)); c = c + 1u32 }
+                    i = i + 3u64
+                }
+                _ => break,
+            }
+        }
+    } else {
+        let first = num_of(get(f, dict, "FirstChar"), 0.0).to_u32()
+        let list = floats(f, get(f, dict, "Widths"))
+        for k in 0..list.len() { font.widths.push((first + k.to_u32(), list[k] / 1000.0)) }
+        let diffs = arr_of(get(f, dict_of(get(f, dict, "Encoding")), "Differences"))
+        let code = 0u32
+        for item in diffs {
+            match resolve(f, item) {
+                Obj.Num(v) => code = v.to_u32(),
+                Obj.Name(n) => {
+                    let u = glyph_code(n)
+                    if u > 0u32 {
+                        let t = ""
+                        push_code(mut t, u)
+                        font.map.push((code, t))
+                    }
+                    code = code + 1u32
+                }
+                _ => {}
+            }
+        }
+    }
+    let to_unicode = get(f, dict, "ToUnicode")
+    if to_unicode is Obj.Stream { dict: _, from: _, to: _ } {
+        let body: Vec<u8> = try { stream_bytes(f, to_unicode)?.0 } catch { DocError { .. } => [] }
+        if !body.is_empty() {
+            font.map = []
+            read_cmap(body, mut font.map)
+        }
+    }
+    font
+}
+
+fn lookup_text(font: PdfFont, code: u32) -> Option<str> {
+    // CMaps list codes in order, so the entry is usually at the code's own offset.
+    if !font.map.is_empty() {
+        let first = font.map[0u64].0
+        if code >= first {
+            let guess = (code - first).to_u64()
+            if guess < font.map.len() && font.map[guess].0 == code { return .Some(font.map[guess].1.clone()) }
+        }
+    }
+    for m in font.map { if m.0 == code { return .Some(m.1.clone()) } }
+    .None
+}
+
+fn lookup_width(font: PdfFont, code: u32) -> f32 {
+    if !font.widths.is_empty() {
+        let first = font.widths[0u64].0
+        if code >= first {
+            let guess = (code - first).to_u64()
+            if guess < font.widths.len() && font.widths[guess].0 == code { return font.widths[guess].1 }
+        }
+    }
+    for w in font.widths { if w.0 == code { return w.1 } }
+    if font.default_w > 0.0 { return font.default_w }
+    if font.mono { return 0.6 }
+    let em = if code >= 32u32 && code <= 126u32 { HELVETICA[(code - 32u32).to_u64()].to_f32() / 1000.0 } else { 0.556 }
+    if font.bold { em * 1.06 } else { em }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Content interpreter
+// ---------------------------------------------------------------------------------------------
+
+/// Row-vector affine matrix `[a b c d e f]`.
+fn mul(m: [f32; 6], n: [f32; 6]) -> [f32; 6] {
+    [
+        m[0] * n[0] + m[1] * n[2],
+        m[0] * n[1] + m[1] * n[3],
+        m[2] * n[0] + m[3] * n[2],
+        m[2] * n[1] + m[3] * n[3],
+        m[4] * n[0] + m[5] * n[2] + n[4],
+        m[4] * n[1] + m[5] * n[3] + n[5],
+    ]
+}
+
+@derive(Copy)
+struct Gfx {
+    ctm: [f32; 6],
+    fill: u32,
+    stroke: u32,
+    lw: f32,
+    font: u16,
+    hidden: bool,
+    size: f32,
+    tc: f32,
+    tw: f32,
+    tz: f32,
+    tl: f32,
+    rise: f32,
+}
+
+struct Run {
+    page: DocPage,
+    fonts: Vec<PdfFont>,
+    ops: u64,
+}
+
+fn gray_rgb(v: f32) -> u32 { rgb01(v, v, v) }
+fn rgb01(r: f32, g: f32, b: f32) -> u32 {
+    (channel01(r) << 16u32) | (channel01(g) << 8u32) | channel01(b)
+}
+fn channel01(v: f32) -> u32 { (std.f32.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u32() }
+fn cmyk_rgb(c: f32, m: f32, y: f32, k: f32) -> u32 {
+    rgb01((1.0 - c) * (1.0 - k), (1.0 - m) * (1.0 - k), (1.0 - y) * (1.0 - k))
+}
+
+fn color_from(args: Vec<f32>, old: u32) -> u32 {
+    match args.len() {
+        1u64 => gray_rgb(args[0u64]),
+        3u64 => rgb01(args[0u64], args[1u64], args[2u64]),
+        4u64 => cmyk_rgb(args[0u64], args[1u64], args[2u64], args[3u64]),
+        _ => old,
+    }
+}
+
+fn add_shape(mut p: DocPage, s: DocShape) {
+    if p.shapes.len() < MAX_PDF_SHAPES { p.shapes.push(s) } else { p.partial = true }
+}
+
+/// Appends a run, joining it to the previous one when they share a line and style.
+fn add_text(mut p: DocPage, move t: DocText) {
+    if t.text.is_empty() { return }
+    if p.texts.len() >= MAX_PDF_TEXTS { p.partial = true; return }
+    let n = p.texts.len()
+    if n > 0u64 {
+        let q = n - 1u64
+        let gap = t.x - (p.texts[q].x + p.texts[q].width)
+        let same = (p.texts[q].y - t.y).abs() < 0.3 && (p.texts[q].size - t.size).abs() < 0.05
+            && p.texts[q].bold == t.bold && p.texts[q].mono == t.mono && p.texts[q].color == t.color
+        if same && gap > -0.35 * t.size && gap < 0.45 * t.size {
+            let spaced = gap > 0.14 * t.size && !p.texts[q].text.ends_with(" ") && !t.text.starts_with(" ")
+            let sep = if spaced { " " } else { "" }
+            p.texts[q].text = "${p.texts[q].text}${sep}${t.text}"
+            p.texts[q].width = t.x + t.width - p.texts[q].x
+            return
+        }
+    }
+    p.texts.push(move t)
+}
+
+fn show_text(mut run: Run, g: Gfx, mut tm: [f32; 6], s: [u8], page_h: f32) {
+    let font_ix = g.font.to_u64()
+    if font_ix >= run.fonts.len() { run.page.partial = true; return }
+    let m = mul(tm, g.ctm)
+    let scale_y = std.f32.hypot(m[2], m[3])
+    let scale_x = std.f32.hypot(m[0], m[1])
+    let out = ""
+    let adv = 0.0f32
+    let i = 0u64
+    let wide = run.fonts[font_ix].wide
+    while i < s.len() {
+        let code = s[i].to_u32()
+        if wide && i + 1u64 < s.len() { code = (code << 8u32) | s[i + 1u64].to_u32() }
+        i = i + if wide { 2u64 } else { 1u64 }
+        match lookup_text(run.fonts[font_ix], code) {
+            .Some(t) => std.text.push(mut out, t),
+            .None => {
+                if wide || (code >= 127u32 && !run.fonts[font_ix].encoded) {
+                    // No mapping: the glyph exists but its letter is unknown.
+                    run.page.partial = true
+                } else {
+                    let one: [u8; 1] = [code.to_u8()]
+                    if code >= 32u32 { std.text.push_windows_1252(mut out, one) }
+                }
+            }
+        }
+        adv = adv + (lookup_width(run.fonts[font_ix], code) * g.size + g.tc + if code == 32u32 && !wide { g.tw } else { 0.0 }) * g.tz
+    }
+    if m[1].abs() > 0.02 * scale_x { run.page.partial = true }
+    if !g.hidden {
+        let y = page_h - (m[5] + g.rise * m[3])
+        add_text(mut run.page, DocText {
+            x: m[4], y, size: g.size.abs() * scale_y, width: adv * scale_x,
+            bold: run.fonts[font_ix].bold, mono: run.fonts[font_ix].mono, color: g.fill, text: out,
+        })
+    }
+    tm[4] = tm[4] + adv * tm[0]
+    tm[5] = tm[5] + adv * tm[1]
+}
+
+fn point(m: [f32; 6], x: f32, y: f32, page_h: f32) -> (f32, f32) {
+    (m[0] * x + m[2] * y + m[4], page_h - (m[1] * x + m[3] * y + m[5]))
+}
+
+/// Paints the current path. Rectangles stay rectangles; other fills fan out from their first point.
+priv fn paint_path(mut p: DocPage, g: Gfx, paths: Vec<Vec<(f32, f32)>>, fill: bool, stroke: bool) {
+    let lw = std.num.max<f32>(g.lw * std.f32.hypot(g.ctm[0], g.ctm[1]), 0.4)
+    for path in paths {
+        let n = path.len()
+        if fill && n >= 3u64 {
+            let closed = n == 5u64 && path[0u64] == path[4u64]
+            let four = n == 4u64 || closed
+            let flat = four && ((path[0u64].0 == path[1u64].0 && path[1u64].1 == path[2u64].1 && path[2u64].0 == path[3u64].0)
+                || (path[0u64].1 == path[1u64].1 && path[1u64].0 == path[2u64].0 && path[2u64].1 == path[3u64].1))
+            if flat {
+                let x = std.f32.min(path[0u64].0, path[2u64].0)
+                let y = std.f32.min(path[0u64].1, path[2u64].1)
+                let w = (path[2u64].0 - path[0u64].0).abs()
+                let h = (path[2u64].1 - path[0u64].1).abs()
+                add_shape(mut p, DocShape.Fill { x, y, w, h, color: g.fill })
+            } else {
+                for i in 1..n - 1u64 {
+                    add_shape(mut p, DocShape.Tri {
+                        x0: path[0u64].0, y0: path[0u64].1, x1: path[i].0, y1: path[i].1,
+                        x2: path[i + 1u64].0, y2: path[i + 1u64].1, color: g.fill,
+                    })
+                }
+                if n > 24u64 { p.partial = true }
+            }
+        }
+        if stroke && n >= 2u64 {
+            for i in 0..n - 1u64 {
+                add_shape(mut p, DocShape.Line {
+                    x0: path[i].0, y0: path[i].1, x1: path[i + 1u64].0, y1: path[i + 1u64].1, width: lw, color: g.stroke,
+                })
+            }
+        }
+    }
+}
+
+fn picture(f: PdfFile, o: Obj) -> Raster fails { DocError } {
+    let dict = dict_of(o)
+    let w = num_of(get(f, dict, "Width"), 0.0).to_u64()
+    let h = num_of(get(f, dict, "Height"), 0.0).to_u64()
+    let (bytes, kind) = stream_bytes(f, o)?
+    if kind == "DCT" {
+        return try { shrink_raster(decode_jpeg(bytes)?, 1_600u64) } catch { _ => fail doc_fail(DocErrorKind.Unsupported) }
+    }
+    let space = get(f, dict, "ColorSpace")
+    let space_name = match space {
+        Obj.Arr(a) => if a.is_empty() { "" } else { name_of(a[0u64]) },
+        other => name_of(other),
+    }
+    let bpc = num_of(get(f, dict, "BitsPerComponent"), 8.0)
+    if w == 0u64 || h == 0u64 || w > 65_535u64 || h > 65_535u64 || w * h > MAX_RASTER_PIXELS || bpc != 8.0 { fail doc_fail(DocErrorKind.Unsupported) }
+    let n = bytes.len() / (w * h)
+    let known = space_name == "DeviceRGB" || space_name == "DeviceGray" || space_name == "ICCBased" || space_name == "CalRGB" || space_name == "CalGray"
+    if !known || (n != 1u64 && n != 3u64) { fail doc_fail(DocErrorKind.Unsupported) }
+    let out: Vec<u8> = std.Vec.zeroed_u8(w * h * 4u64)
+    for i in 0..w * h {
+        out[i * 4u64] = bytes[i * n]
+        out[i * 4u64 + 1u64] = bytes[i * n + if n == 3u64 { 1u64 } else { 0u64 }]
+        out[i * 4u64 + 2u64] = bytes[i * n + if n == 3u64 { 2u64 } else { 0u64 }]
+        out[i * 4u64 + 3u64] = 255u8
+    }
+    shrink_raster(Raster { w, h, rgba: out }, 1_600u64)
+}
+
+fn curve(mut path: Vec<(f32, f32)>, a: (f32, f32), b: (f32, f32), c: (f32, f32), d: (f32, f32)) {
+    for i in 1..9u64 {
+        let t = i.to_f32() / 8.0
+        let u = 1.0 - t
+        let k0 = u * u * u
+        let k1 = 3.0 * u * u * t
+        let k2 = 3.0 * u * t * t
+        let k3 = t * t * t
+        path.push((k0 * a.0 + k1 * b.0 + k2 * c.0 + k3 * d.0, k0 * a.1 + k1 * b.1 + k2 * c.1 + k3 * d.1))
+    }
+}
+
+fn interpret(f: PdfFile, mut run: Run, data: [u8], res: Vec<Entry>, start: Gfx, page_h: f32, depth: u64) {
+    let g = start
+    let saved: Vec<Gfx> = []
+    let args: Vec<Obj> = []
+    let paths: Vec<Vec<(f32, f32)>> = []
+    let pen = (0.0f32, 0.0f32)
+    let tm: [f32; 6] = [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]
+    let line = tm
+    let at = 0u64
+    while at < data.len() {
+        skip_ws(data, mut at)
+        if at >= data.len() { break }
+        let o = read_obj(data, mut at, 0u64, false)
+        let op = match o {
+            Obj.Op(w) => w.clone(),
+            other => {
+                if args.len() < 1_000u64 { args.push(other) }
+                continue
+            }
+        }
+        run.ops = run.ops + 1u64
+        if run.ops > MAX_PDF_OPS { run.page.partial = true; return }
+        let n: Vec<f32> = []
+        for a in args { if a is Obj.Num(v) { n.push(v) } }
+        let k = n.len()
+        match op {
+            "q" => { if saved.len() < 256u64 { saved.push(g) } }
+            "Q" => g = saved.pop() ?? g,
+            "cm" => { if k == 6u64 { g.ctm = mul([n[0u64], n[1u64], n[2u64], n[3u64], n[4u64], n[5u64]], g.ctm) } }
+            "w" => { if k == 1u64 { g.lw = n[0u64] } }
+            "g" | "rg" | "k" | "sc" | "scn" => g.fill = color_from(n, g.fill),
+            "G" | "RG" | "K" | "SC" | "SCN" => g.stroke = color_from(n, g.stroke),
+            "cs" => g.fill = 0u32,
+            "CS" => g.stroke = 0u32,
+            "m" => {
+                if k == 2u64 {
+                    pen = point(g.ctm, n[0u64], n[1u64], page_h)
+                    paths.push([pen])
+                }
+            }
+            "l" => {
+                if k == 2u64 && !paths.is_empty() {
+                    pen = point(g.ctm, n[0u64], n[1u64], page_h)
+                    paths[paths.len() - 1u64].push(pen)
+                }
+            }
+            "c" | "v" | "y" => {
+                if k >= 4u64 && !paths.is_empty() {
+                    let p1 = point(g.ctm, n[0u64], n[1u64], page_h)
+                    let p2 = point(g.ctm, n[2u64], n[3u64], page_h)
+                    let last = if k >= 6u64 { point(g.ctm, n[4u64], n[5u64], page_h) } else { p2 }
+                    let ix = paths.len() - 1u64
+                    if op == "v" { curve(mut paths[ix], pen, pen, p1, p2) } else { curve(mut paths[ix], pen, p1, p2, last) }
+                    pen = last
+                }
+            }
+            "h" => {
+                if !paths.is_empty() {
+                    let ix = paths.len() - 1u64
+                    let first = paths[ix][0u64]
+                    if paths[ix][paths[ix].len() - 1u64] != first { paths[ix].push(first) }
+                    pen = first
+                }
+            }
+            "re" => {
+                if k == 4u64 {
+                    let a = point(g.ctm, n[0u64], n[1u64], page_h)
+                    let b = point(g.ctm, n[0u64] + n[2u64], n[1u64], page_h)
+                    let c = point(g.ctm, n[0u64] + n[2u64], n[1u64] + n[3u64], page_h)
+                    let e = point(g.ctm, n[0u64], n[1u64] + n[3u64], page_h)
+                    paths.push([a, b, c, e, a])
+                    pen = a
+                }
+            }
+            "f" | "F" | "f*" => { paint_path(mut run.page, g, paths, true, false); paths = [] }
+            "S" | "s" => { paint_path(mut run.page, g, paths, false, true); paths = [] }
+            "B" | "B*" | "b" | "b*" => { paint_path(mut run.page, g, paths, true, true); paths = [] }
+            "n" => paths = [],
+            "sh" => run.page.partial = true,
+            "BT" => { tm = [1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32]; line = tm }
+            "Tf" => {
+                if !args.is_empty() && k == 1u64 {
+                    g.size = n[0u64]
+                    let key = name_of(args[0u64])
+                    let font_o = entry(dict_of(get(f, res, "Font")), key)
+                    // The same resource name means different fonts in nested forms.
+                    let tag = match font_o { Obj.Ref(r) => "${r}", _ => "${depth}/${key}" }
+                    let found = run.fonts.len()
+                    for i in 0..run.fonts.len() { if run.fonts[i].key == tag { found = i } }
+                    if found == run.fonts.len() { run.fonts.push(read_font(f, tag, resolve(f, font_o))) }
+                    g.font = std.num.min<u64>(found, 65_535u64).to_u16()
+                }
+            }
+            "Tc" => { if k == 1u64 { g.tc = n[0u64] } }
+            "Tw" => { if k == 1u64 { g.tw = n[0u64] } }
+            "Tz" => { if k == 1u64 { g.tz = n[0u64] / 100.0 } }
+            "TL" => { if k == 1u64 { g.tl = n[0u64] } }
+            "Ts" => { if k == 1u64 { g.rise = n[0u64] } }
+            "Tr" => { if k == 1u64 { g.hidden = n[0u64] == 3.0 } }
+            "Td" | "TD" => {
+                if k == 2u64 {
+                    if op == "TD" { g.tl = -n[1u64] }
+                    line = mul([1.0f32, 0.0f32, 0.0f32, 1.0f32, n[0u64], n[1u64]], line)
+                    tm = line
+                }
+            }
+            "Tm" => {
+                if k == 6u64 {
+                    line = [n[0u64], n[1u64], n[2u64], n[3u64], n[4u64], n[5u64]]
+                    tm = line
+                }
+            }
+            "T*" => { line = mul([1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, -g.tl], line); tm = line }
+            "Tj" | "'" | "\"" => {
+                if op != "Tj" {
+                    if op == "\"" && k == 2u64 { g.tw = n[0u64]; g.tc = n[1u64] }
+                    line = mul([1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, -g.tl], line)
+                    tm = line
+                }
+                if !args.is_empty() {
+                    match args[args.len() - 1u64] {
+                        Obj.Str(s) => show_text(mut run, g, mut tm, s, page_h),
+                        _ => {}
+                    }
+                }
+            }
+            "TJ" => {
+                if !args.is_empty() {
+                    for item in arr_of(args[0u64]) {
+                        match item {
+                            Obj.Str(s) => show_text(mut run, g, mut tm, s, page_h),
+                            Obj.Num(v) => {
+                                let dx = -v / 1000.0 * g.size * g.tz
+                                tm[4] = tm[4] + dx * tm[0]
+                                tm[5] = tm[5] + dx * tm[1]
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "Do" => {
+                if !args.is_empty() {
+                    let x = get(f, dict_of(get(f, res, "XObject")), name_of(args[0u64]))
+                    let dict = dict_of(x)
+                    let kind = name_of(get(f, dict, "Subtype"))
+                    if kind == "Form" && depth < 6u64 {
+                        let body: Vec<u8> = try { stream_bytes(f, x)?.0 } catch { DocError { .. } => [] }
+                        let m = floats(f, get(f, dict, "Matrix"))
+                        let inner = g
+                        if m.len() == 6u64 { inner.ctm = mul([m[0u64], m[1u64], m[2u64], m[3u64], m[4u64], m[5u64]], g.ctm) }
+                        let own = dict_of(get(f, dict, "Resources"))
+                        interpret(f, mut run, body, if own.is_empty() { res } else { own }, inner, page_h, depth + 1u64)
+                    } else if kind == "Image" {
+                        let a = point(g.ctm, 0.0, 0.0, page_h)
+                        let b = point(g.ctm, 1.0, 1.0, page_h)
+                        let slot: Option<u64> = .None
+                        if run.page.rasters.len() < 24u64 {
+                            try {
+                                let r = picture(f, x)?
+                                run.page.rasters.push(move r)
+                                slot = .Some(run.page.rasters.len() - 1u64)
+                            } catch { DocError { .. } => run.page.partial = true }
+                        } else {
+                            run.page.partial = true
+                        }
+                        run.page.images.push(DocImage {
+                            x: std.f32.min(a.0, b.0), y: std.f32.min(a.1, b.1), w: (b.0 - a.0).abs(), h: (b.1 - a.1).abs(), raster: slot,
+                        })
+                    }
+                }
+            }
+            "BI" => {
+                // Inline pictures: skip to the end marker.
+                run.page.partial = true
+                let end = std.bytes.find(data, at, data.len(), b"EI")
+                at = std.num.min<u64>(end + 2u64, data.len())
+            }
+            _ => {}
+        }
+        args = []
+    }
+}
+
+/// Renders page `ix` (from 0) into the format-neutral model.
+pub fn pdf_page(f: PdfFile, ix: u64) -> DocPage fails { DocError } {
+    if ix >= f.pages.len() { fail doc_fail(DocErrorKind.Malformed) }
+    let b = f.boxes[ix]
+    let x0 = std.f32.min(b[0], b[2])
+    let y0 = std.f32.min(b[1], b[3])
+    let w = std.f32.clamp((b[2] - b[0]).abs(), 36.0, 14_400.0)
+    let h = std.f32.clamp((b[3] - b[1]).abs(), 36.0, 14_400.0)
+    let dict = dict_of(f.objs[f.pages[ix]])
+    let body: Vec<u8> = []
+    let run = Run { page: empty_page(w, h), fonts: [], ops: 0u64 }
+    let contents = get(f, dict, "Contents")
+    let parts: Vec<Obj> = match contents {
+        Obj.Arr(a) => a.clone(),
+        Obj.Null => [],
+        other => [other],
+    }
+    for part in parts {
+        try {
+            let (bytes, _) = stream_bytes(f, resolve(f, part))?
+            body.push_bytes(bytes)
+            body.push_byte(10u8)
+        } catch { DocError { .. } => run.page.partial = true }
+    }
+    let g = Gfx {
+        ctm: [1.0f32, 0.0f32, 0.0f32, 1.0f32, -x0, -y0], fill: 0u32, stroke: 0u32, lw: 1.0,
+        font: 65_535u16, size: 1.0, tc: 0.0, tw: 0.0, tz: 1.0, tl: 0.0, rise: 0.0, hidden: false,
+    }
+    interpret(f, mut run, body, dict_of(f.resources[ix]), g, h, 0u64)
+    // Rotated pages keep their content upright only through a rotation this viewer does not apply.
+    if num_of(get(f, dict, "Rotate"), 0.0) != 0.0 { run.page.partial = true }
+    move run.page
+}

@@ -7,7 +7,18 @@ Beta 0.1 is the first public beta line. Version rules and the sticky-0.1 policy 
 
 - Native Zazap UI library (`pkg/zazap_ui`) and four-theme demo (`apps/zazap-ui`): classic dark/light and
   minimal light/dark, deterministic Abastevo Dev conversation, Ctrl+K search, filters, drafts, code block
-  copy/insert, settings theme persistence, responsive/narrow layout, virtual history.
+  copy/insert, settings theme persistence, responsive/narrow layout, virtual history. It also has linking,
+  media, document preview (PDF, PNG, JPEG, text), calls, status, channels, communities, business and settings
+  screens, all over local demonstration data. See `docs/design/zazap/AUDIT.md`.
+- Desktop services on Linux (`pkg/platform`, no library): screen readers (checked with Orca), notifications
+  that open the conversation, tray, unread counter, system file dialog, links, and lock on sleep or screen lock. Every
+  screen exists in 7 languages. Colour emoji and right-to-left text are drawn by the app.
+- Voice messages (`pkg/waaudio`): play at 1x, 1.5x and 2x, record, pause, discard and send inside the demonstration.
+- Screen lock with a passcode: while locked, nothing outside the window counts or names a conversation. HTTP and
+  SOCKS5 proxies, with a password too: one that fails is never replaced by a direct connection.
+- `login --live`: links this computer to the owner's account by QR code. Tested against a server and phone
+  imitated on this machine; **not yet run against WhatsApp** (see the checklist below).
+- `pkg/wartc`: RTP, SRTP, STUN and the jitter buffer for calls, tested offline. No real call yet.
 - M3: pure-Blood `wacrypto` (AES-256-CBC/PKCS#7, HMAC/HKDF/encrypt-then-MAC, X25519, XEdDSA) and `wanoise`
   (Noise_XX_25519_AESGCM_SHA256 handshake, transport cipher, 3-byte framing, WA `06 03` header profile).
 - M4: pure-Blood `wasignal` (classic Signal v3 X3DH + Double Ratchet, XEdDSA signed prekeys, skipped-key
@@ -42,26 +53,37 @@ Zazap validates offline paths without network access: `./zazap --db /tmp/zazap-m
 `send --to ... --text ...` (only with an established local session), `bench`, `bench-group`, `status`, `logout`;
 `blood check && blood test && blood lint` run the deterministic suites (92/92, 0 lint).
 
-Real-account validation requires the owner's own phone and the live companion approval work tracked in #9
-(`login --live` currently refuses with exit code 3 until that implementation lands; it never fakes a linked state):
+Real-account validation requires the owner's own phone (#9). Nothing below was run by the agent.
 
-1. Keep network operations opt-in: export `ZA_LIVE=1` in the terminal running the future live-enabled beta.
-2. On the owner's phone, open WhatsApp -> Settings/Configurações -> Linked Devices/Dispositivos conectados.
-3. Run `zazap login --live` with `--db <private path>` (outside the repo) and scan the QR shown, or use the
-   phone-number link flow for `login --live --pair-code`; approve only on the owner's own phone.
-4. Confirm success only when the server accepts approval and `zazap status` reports the linked own account;
-   never commit the database, QR payload, pair code, keys or screenshots containing them.
-5. Smoke-check on the owner's own account only: read `status`, send one 1:1 test message to your own second
-   device/contact, receive its reply via `watch`, create a small test group, send/receive a group text, verify
-   receipts/outbox, then run `logout` if the test device is no longer needed. Report failures with `docs/BETA.md`
-   updated and a new beta revision per `docs/VERSIONING.md`.
+**Before starting.** Zazap is an unofficial client. WhatsApp's terms do not allow one, and an account that
+uses it can be limited or banned. Use a number you can afford to lose.
+
+1. Build it: `blood build --release zazap.main -o ./zazap`.
+2. Run `ZA_LIVE=1 ./zazap --profile conta login --live`. Without `ZA_LIVE=1` the command refuses and exits with 2.
+   Run it in a real terminal: when the output goes to a file or another program it refuses, because the code is a secret.
+   A QR code appears. The first lasts 60 seconds and the next ones 20.
+3. On the phone: WhatsApp > Linked devices > Link a device, and read the code. The phone must show "Zazap"
+   or a desktop device in the list. The terminal ends with `login: ready`.
+4. Run `./zazap --profile conta status`. It must show your own number as linked.
+5. Run step 2 again. It must log in **without** a code: that proves the saved keys.
+6. Run `ZA_LIVE=1 ./zazap --profile conta logout --live`. The device must disappear from the phone.
+
+If the answer is "this version is too old", open web.whatsapp.com, find the version in use and repeat with
+`--wa-version 2.3000.N`. To go through a proxy, add `--file PATH` with the saved settings, and put its password, if it
+has one, in the variable `ZAZAP_PROXY_PASSWORD`. Settings that cannot be used stop the command: it never
+connects directly instead. A server that stays silent is given up on after 30 seconds.
+
+What to report: the last line of the terminal and the exit code. **Never** share the QR code, the profile
+folder or the database: each one gives access to the account. Linking by phone number (`--pair-code`) exists only in the
+local demonstration. Sending and receiving with the real account is the next milestone, so messages stay
+on the phone and on the server.
 
 ## Known limits / pending live validation
 
-- Companion QR approval against the real WhatsApp service needs the owner's phone/account and was not
-  performed by the agent; `login --live` is gated by `ZA_LIVE=1` and refuses to fake a linked state.
+- Linking with the real WhatsApp service needs the owner's phone and was not performed by the agent.
+  `login --live` is gated by `ZA_LIVE=1` and never fakes a linked state.
 - Pair-code node encryption of the real service is represented by the contract and local deterministic
   path; live pair-code approval is pending owner validation.
-- Classic Signal v3 suite only (no Kyber/PQXDh/SPQR); M7 group sender keys use classic AES-256-CBC/HMAC + XEdDSA. M6 messaging, M7 groups/sync, M8 media, M9 social, M10 calls and M11 business are validated end-to-end over deterministic mock transport/wire bytes/CDN + real SQLite/cache files; live account messaging/groups/history/media/status/channels/communities/calls/business require the owner-phone pairing follow-up (#9); native tray/OS notifications, WebRTC/media capture, OS permission portals and payments remain pending platform adapters/external.
+- Classic Signal v3 suite only (no Kyber/PQXDh/SPQR); M7 group sender keys use classic AES-256-CBC/HMAC + XEdDSA. M6 messaging, M7 groups/sync, M8 media, M9 social, M10 calls and M11 business are validated end-to-end over deterministic mock transport/wire bytes/CDN + real SQLite/cache files; live account messaging/groups/history/media/status/channels/communities/calls/business come after the owner-phone pairing (#9). Real calls (DTLS, sockets, video, camera and screen sharing), spell checking and payments are not implemented. Drag and drop into the window is not offered by the toolkit: use the attach button or paste a copied file.
 - Windows CI runs the same deterministic check/test/lint suite; Windows live/network and performance
   measurements are separate and not claimed here.

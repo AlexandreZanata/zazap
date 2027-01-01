@@ -75,6 +75,9 @@ test "contrast meets WCAG thresholds in all four themes" {
         (ColorRole.Function, ColorRole.Code),
         (ColorRole.Type, ColorRole.Code),
         (ColorRole.OnCodeBadge, ColorRole.CodeBadge),
+        (ColorRole.Danger, ColorRole.Canvas),
+        (ColorRole.Danger, ColorRole.Panel),
+        (ColorRole.Danger, ColorRole.Received),
     ]
     for t in all_themes() {
         for pair in text_pairs {
@@ -84,6 +87,8 @@ test "contrast meets WCAG thresholds in all four themes" {
         assert contrast_ratio(color(t, ColorRole.Focus), color(t, ColorRole.Canvas)) >= 3.0
         assert contrast_ratio(color(t, ColorRole.ControlBorder), color(t, ColorRole.Panel)) >= 3.0
         assert contrast_ratio(color(t, ColorRole.Receipt), color(t, ColorRole.Sent)) >= 3.0
+        // The selected navigation tile holds an icon, so the graphics threshold applies.
+        assert contrast_ratio(color(t, ColorRole.OnNav), color(t, ColorRole.Nav)) >= 3.0
     }
 }
 
@@ -94,6 +99,7 @@ test "minimal themes keep neutral UI with exactly the three colour exceptions" {
         ColorRole.Accent, ColorRole.OnAccent, ColorRole.Active, ColorRole.OnActive,
         ColorRole.Badge, ColorRole.OnBadge, ColorRole.Received, ColorRole.Sent,
         ColorRole.OnSent, ColorRole.SentMeta, ColorRole.Receipt, ColorRole.Code, ColorRole.Focus,
+        ColorRole.Nav, ColorRole.OnNav, ColorRole.Hairline, ColorRole.Danger,
     ]
     for t in [ThemeId.MinimalLight, ThemeId.MinimalDark] {
         for role in neutral_roles {
@@ -135,11 +141,11 @@ test "layout metrics match reference geometry and narrow adaptation" {
     assert !l.narrow
     assert l.rail_w == 40.0 && l.sidebar_w == 206.0
     assert l.chat_x == 246.0 && l.chat_w == 547.0
-    assert l.header_h == 44.0 && l.row_h == 42.5 && l.avatar == 32.0
+    assert l.header_h == 44.0 && l.row_h == 42.0 && l.avatar == 32.0
     assert l.composer_h == 35.0 && l.composer_inset_x == 10.0 && l.composer_inset_bottom == 12.0
     assert REFERENCE_PX_W == 1585.0 && REFERENCE_PX_H == 992.0
     assert RADIUS_BUBBLE == 7.0 && RADIUS_COMPOSER == 9.0 && RADIUS_CODE == 6.0
-    assert FONT_BRAND == 16.0 && FONT_CHAT_TITLE == 13.0 && FONT_MESSAGE == 10.5 && FONT_CODE == 9.5
+    assert FONT_BRAND == 17.5 && FONT_CHAT_TITLE == 13.5 && FONT_MESSAGE == 10.75 && FONT_CODE == 9.5
 
     let header = chat_header_rect(l)
     let composer = composer_rect(l)
@@ -149,7 +155,7 @@ test "layout metrics match reference geometry and narrow adaptation" {
     assert body.y == 44.0 && body.bottom() <= composer.y
     let r0 = contact_row_rect(l, 0u64)
     let r8 = contact_row_rect(l, 8u64)
-    assert r0.y == 104.0 && r0.h == 42.5 && r8.bottom() <= 496.0
+    assert r0.y == 108.5 && r0.h == 42.0 && r8.bottom() <= 496.0
     assert sidebar_search_rect(l).x == 47.0
     assert sidebar_filters_rect(l).y == 73.0
 
@@ -405,7 +411,9 @@ test "state interactions: filters, search cancellation, drafts, send, code and c
     apply(mut s, AppEvent.SendDraft)
     assert s.chats[0u64].messages.len() == before + 1u64
     let sent = s.chats[0u64].messages[before]
-    assert sent.from_me && sent.text == CODE_SOURCE && sent.time == "agora"
+    // Code travels as a code block with its exact source, and waits for a network that is not here.
+    assert sent.from_me && sent.code == CODE_SOURCE && sent.text.is_empty() && sent.time == "agora"
+    assert sent.language == CODE_LANGUAGE && sent.receipt is Receipt.Pending
     assert current_draft(s).is_empty()
 
     // Copy only reports Copied after clipboard success.

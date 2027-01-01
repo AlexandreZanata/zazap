@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44" width="44" height="44" fill="none" stroke="currentColor" stroke-width="2.29" stroke-linecap="round" stroke-linejoin="round">
+  <title>Canais</title>
+  <circle cx="22" cy="21.18" r="3.28"/>
+  <path d="M 22 24.67 V 36.25" stroke-linecap="butt"/>
+  <path d="M 15.13 14.72 A 10.66 10.66 0 0 0 15.13 27.74"/>
+  <path d="M 28.87 14.72 A 10.66 10.66 0 0 1 28.87 27.74"/>
+  <path d="M 11.14 10.01 A 14.96 14.96 0 0 0 11.14 32.56"/>
+  <path d="M 32.87 10.01 A 14.96 14.96 0 0 1 32.87 32.56"/>
+</svg>

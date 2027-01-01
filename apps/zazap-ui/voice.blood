@@ -1,0 +1,311 @@
+/// Voice messages in the app: the files behind them, the speaker, the microphone and the levels
+/// in the drawing. What may happen next is decided by the pure state.
+namespace zazap_ui_app
+
+pub struct LevelScan { pub chat: u64, pub msg: u64, pub scan: waaudio.WaveScan }
+
+pub struct VoiceDesk {
+    /// The message in the player, decoded as it is heard.
+    pub play: Option<waaudio.VoicePlay>,
+    pub chat: u64,
+    pub msg: u64,
+    /// `VoicePlayer.gen` of the sound on the speaker, where it started and the bytes handed over.
+    pub gen: u64,
+    pub from: u64,
+    pub given: u64,
+    pub tape: Option<waaudio.VoiceRecord>,
+    /// Recordings of this session. They are never written to the disk.
+    pub notes: Vec<Vec<u8>>,
+    pub scan: Option<LevelScan>,
+    /// Messages whose levels cannot be read.
+    pub blank: Vec<(u64, u64)>,
+    pub opened_ns: u64,
+    pub asked_ns: u64,
+    /// When the place last moved.
+    pub moved_ns: u64,
+}
+
+pub fn no_voice() -> VoiceDesk {
+    VoiceDesk { play: .None, chat: 0u64, msg: 0u64, gen: 0u64, from: 0u64, given: 0u64, tape: .None, notes: [], scan: .None, blank: [], opened_ns: 0u64, asked_ns: 0u64, moved_ns: 0u64 }
+}
+
+/// How long the sound server may take to answer, and to play what it already has.
+const SOUND_PATIENCE_NS: u64 = 4_000_000_000u64
+const SOUND_TICK_NS: u64 = 90_000_000u64
+/// Bars drawn while recording.
+const TAPE_BARS: u64 = 160u64
+
+fn close_sound(move s: Option<platform.Sound>) needs { std.sys.Net } { match move s { .Some(x) => x.close(), .None => {} } }
+
+priv fn take_sound(mut s: Option<platform.Sound>) -> Option<platform.Sound> { std.mem.replace(mut s, Option<platform.Sound>.None) }
+
+priv fn keep_sound(mut s: Option<platform.Sound>, move x: platform.Sound) needs { std.sys.Net } { close_sound(std.mem.replace(mut s, Option<platform.Sound>.Some(move x))) }
+
+priv fn open_device(kind: platform.SoundKind, channels: u64) -> Option<platform.Sound> needs { std.sys.Env, std.sys.Net, std.sys.Unix } {
+    let path = platform.sound_address(std.sys.Env.var_non_empty("PULSE_SERVER") ?? "", std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "") ?? return .None
+    try { .Some(platform.open_sound(path, kind, channels.to_u32())?) } catch { platform.BusError.Malformed | platform.BusError.TooLarge | platform.BusError.Closed | platform.BusError.Refused => .None }
+}
+
+priv fn voice(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>, move ev: zazap_ui.VoiceEvent) needs { ui.WindowHost } { report(mut d, mut r, zazap_ui.AppEvent.Voice(move ev)) }
+
+enum OpenedVoice { Ready(waaudio.OpusFile), Bad(str) }
+
+/// The Opus file of a message, or why it cannot be heard.
+priv fn open_voice(a: zazap_ui.Attachment, notes: Vec<Vec<u8>>, cache_dir: str) -> OpenedVoice needs { std.sys.Fs } {
+    let bytes: Vec<u8> = []
+    if a.source is zazap_ui.MediaSource.Recorded(slot) { if slot < notes.len() { bytes = notes[slot].clone() } }
+    else {
+        match read_source(a, cache_dir) {
+            Loaded.Bytes(b) => bytes = move b,
+            Loaded.Missing => return OpenedVoice.Bad("Este áudio não está neste computador"),
+            Loaded.TooLarge => return OpenedVoice.Bad("Áudio grande demais"),
+        }
+    }
+    try { OpenedVoice.Ready(waaudio.open_opus(bytes)?) } catch {
+        waaudio.AudioError.Damaged => OpenedVoice.Bad("Áudio danificado"),
+        waaudio.AudioError.TooLong => OpenedVoice.Bad("Áudio grande demais"),
+        waaudio.AudioError.NotOgg | waaudio.AudioError.NotOpus | waaudio.AudioError.TooManyChannels => OpenedVoice.Bad("Formato de áudio sem reprodução"),
+    }
+}
+
+priv fn player_file(s: zazap_ui.AppState) -> Option<zazap_ui.Attachment> {
+    let m = zazap_ui.find_message(s, s.player.chat, s.player.msg) ?? return .None
+    m.media.clone()
+}
+
+/// Gets the message ready to play from the chosen place; the text says what went wrong.
+priv fn ready_voice(mut d: Demo) -> str needs { std.sys.Fs } {
+    let p = d.app.player.clone()
+    if d.voice.play is .None || d.voice.chat != p.chat || d.voice.msg != p.msg {
+        let a = player_file(d.app) ?? return "Este áudio não está neste computador"
+        match move open_voice(a, d.voice.notes, d.cache_dir) {
+            OpenedVoice.Ready(f) => d.voice.play = .Some(waaudio.play_voice(move f, 0u64)),
+            OpenedVoice.Bad(why) => return why,
+        }
+        d.voice.chat = p.chat
+        d.voice.msg = p.msg
+    }
+    match std.mem.replace(mut d.voice.play, Option<waaudio.VoicePlay>.None) {
+        .Some(play) => {
+            play.speed = p.speed
+            play.seek(p.at * 48u64)
+            d.voice.from = play.at
+            d.voice.play = .Some(move play)
+        }
+        .None => {}
+    }
+    d.voice.given = 0u64
+    d.voice.gen = p.gen
+    ""
+}
+
+/// Opens, feeds and closes the speaker as the player asks.
+fn serve_speaker(mut d: Demo, mut l: Links, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix } {
+    let wanted = zazap_ui.is_sounding(d.app.player.phase)
+    // Closing is what silences it at once: the server drops what it still had.
+    if !(l.speaker is .None) && (!wanted || d.voice.gen != d.app.player.gen) { close_sound(take_sound(mut l.speaker)) }
+    if d.app.player.phase is waaudio.PlayPhase.Stopped { d.voice.play = .None }
+    if !wanted { return }
+    let now = r.now_ns()
+    if l.speaker is .None {
+        let why = ready_voice(mut d)
+        if why.is_empty() {
+            let channels = if d.voice.play is .Some(p) { p.reader.file.channels } else { 1u64 }
+            match move open_device(platform.SoundKind.Speaker, channels) { .Some(s) => keep_sound(mut l.speaker, move s), .None => why = "Nenhuma saída de som disponível" }
+        }
+        if !why.is_empty() { voice(mut d, mut r, zazap_ui.VoiceEvent.PlayFailed(why)); return }
+        d.voice.opened_ns = now
+        d.voice.moved_ns = now
+        d.voice.asked_ns = now
+    }
+    let s = match move take_sound(mut l.speaker) { .Some(x) => move x, .None => return }
+    s.pump()
+    if s.phase is platform.SoundPhase.Closed || (!(s.phase is platform.SoundPhase.Running) && now > d.voice.opened_ns + SOUND_PATIENCE_NS) {
+        s.close()
+        voice(mut d, mut r, zazap_ui.VoiceEvent.PlayFailed("Nenhuma saída de som disponível"))
+        return
+    }
+    if s.phase is platform.SoundPhase.Running { play_on(mut d, mut s, mut r, now) }
+    keep_sound(mut l.speaker, move s)
+}
+
+priv fn play_on(mut d: Demo, mut s: platform.Sound, mut r: ui.app.Runner<ui.app.Main, Msg>, now: u64) needs { ui.WindowHost, std.sys.Net } {
+    let play = match std.mem.replace(mut d.voice.play, Option<waaudio.VoicePlay>.None) { .Some(p) => move p, .None => return }
+    let wide = 2u64 * play.reader.file.channels
+    let length = play.reader.file.samples / 48u64
+    let dry = false
+    while s.wanted >= 480u64 * wide && !play.ended() {
+        let pcm = waaudio.to_pcm(play.next())
+        // A file that says it goes on and has nothing more to give.
+        if pcm.is_empty() { dry = true; break }
+        d.voice.given += pcm.len()
+        s.play(pcm)
+    }
+    let heard = std.num.min<u64>(s.heard, d.voice.given)
+    let at = ((d.voice.from.to_f64() + (heard / wide).to_f64() * waaudio.speed_factor(play.speed).to_f64()) / 48.0).to_u64()
+    let ended = play.ended() || dry
+    d.voice.play = .Some(move play)
+    if d.app.player.phase is waaudio.PlayPhase.Opening { voice(mut d, mut r, zazap_ui.VoiceEvent.Started(length)) }
+    if at >= d.app.player.at + 40u64 { d.voice.moved_ns = now; voice(mut d, mut r, zazap_ui.VoiceEvent.Heard(at)) }
+    // The last moments may never be counted, when the device stops asking for sound.
+    if ended && (heard >= d.voice.given || now > d.voice.moved_ns + 1_000_000_000u64) { voice(mut d, mut r, zazap_ui.VoiceEvent.Finished) }
+    if now >= d.voice.asked_ns + SOUND_TICK_NS { d.voice.asked_ns = now; s.ask_clock() }
+}
+
+/// Opens the microphone only while the person records, and closes it in every other moment.
+fn serve_microphone(mut d: Demo, mut l: Links, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost, std.sys.Env, std.sys.Net, std.sys.Unix } {
+    let wanted = zazap_ui.is_taping(d.app.tape.phase)
+    if !wanted && !(l.microphone is .None) { close_sound(take_sound(mut l.microphone)) }
+    if d.app.tape.sending { finish_tape(mut d, mut r) }
+    if d.app.tape.phase is waaudio.RecordPhase.Idle { d.voice.tape = .None }
+    if !wanted { return }
+    let now = r.now_ns()
+    if l.microphone is .None {
+        if d.app.tape.ms == 0u64 || d.voice.tape is .None { d.voice.tape = .Some(waaudio.record_voice()) }
+        match move open_device(platform.SoundKind.Microphone, 1u64) {
+            .Some(s) => keep_sound(mut l.microphone, move s),
+            .None => { voice(mut d, mut r, zazap_ui.VoiceEvent.RecordFailed("Nenhum microfone disponível")); return }
+        }
+        d.voice.opened_ns = now
+        d.voice.asked_ns = now
+    }
+    let s = match move take_sound(mut l.microphone) { .Some(x) => move x, .None => return }
+    s.pump()
+    let sound = waaudio.from_pcm(s.take())
+    if s.phase is platform.SoundPhase.Closed || (!(s.phase is platform.SoundPhase.Running) && now > d.voice.opened_ns + SOUND_PATIENCE_NS) {
+        s.close()
+        voice(mut d, mut r, zazap_ui.VoiceEvent.RecordFailed(if d.app.tape.ms == 0u64 { "Nenhum microfone disponível" } else { "O microfone parou; a gravação está guardada" }))
+        return
+    }
+    if s.phase is platform.SoundPhase.Running && d.app.tape.phase is waaudio.RecordPhase.Opening { voice(mut d, mut r, zazap_ui.VoiceEvent.Listening) }
+    keep_sound(mut l.microphone, move s)
+    match std.mem.replace(mut d.voice.tape, Option<waaudio.VoiceRecord>.None) {
+        .Some(tape) => {
+            tape.add(sound)
+            let ms = tape.samples / 48u64
+            let full = tape.samples >= waaudio.RECORD_MAX
+            let bars = tape.recent(TAPE_BARS)
+            d.voice.tape = .Some(move tape)
+            if ms >= d.app.tape.ms + 90u64 { voice(mut d, mut r, zazap_ui.VoiceEvent.Taped(ms, move bars)) }
+            if full { voice(mut d, mut r, zazap_ui.VoiceEvent.PauseRecord) }
+        }
+        .None => {}
+    }
+}
+
+priv fn finish_tape(mut d: Demo, mut r: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    let slot = d.voice.notes.len()
+    match std.mem.replace(mut d.voice.tape, Option<waaudio.VoiceRecord>.None) {
+        .Some(tape) => {
+            let file = tape.finish(std.perf.now_ns())
+            let note = zazap_ui.VoiceNote { slot, ms: file.samples / 48u64, bytes: file.bytes.len(), wave: file.bars.clone() }
+            d.voice.notes.push(file.bytes.clone())
+            voice(mut d, mut r, zazap_ui.VoiceEvent.Made(move note))
+        }
+        .None => {}
+    }
+}
+
+/// The next message of the open conversation whose levels are unknown.
+priv fn next_scan(d: Demo) -> Option<(u64, zazap_ui.Attachment)> {
+    let ci = zazap_ui.chat_index(d.app, d.app.active_chat) ?? return .None
+    for m in d.app.chats[ci].messages {
+        if m.media is .Some(a) {
+            if !zazap_ui.plays_here(a) || !a.wave.is_empty() || !(a.phase is wamedia.TransferPhase.Completed || a.upload) { continue }
+            let known = false
+            for x in d.voice.blank { if x.0 == d.app.active_chat && x.1 == m.id { known = true } }
+            if !known { return .Some((m.id, a.clone())) }
+        }
+    }
+    .None
+}
+
+/// Listens to a little more of the message being measured. Returns true while there is more.
+fn scan_levels(mut d: Demo) -> bool needs { std.sys.Fs } {
+    if zazap_ui.is_locked(d.app.lock) { return false }
+    match std.mem.replace(mut d.voice.scan, Option<LevelScan>.None) {
+        .Some(x) => {
+            // A second and a half of sound takes a few milliseconds.
+            x.scan.step(75u64)
+            if x.scan.done { zazap_ui.apply(mut d.app, zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Levels(x.chat, x.msg, x.scan.bars()))) } else { d.voice.scan = .Some(move x) }
+            true
+        }
+        .None => {
+            let next = next_scan(d) ?? return false
+            match move open_voice(next.1, d.voice.notes, d.cache_dir) {
+                OpenedVoice.Ready(f) => d.voice.scan = .Some(LevelScan { chat: d.app.active_chat, msg: next.0, scan: waaudio.scan_wave(move f) }),
+                OpenedVoice.Bad(_) => d.voice.blank.push((d.app.active_chat, next.0)),
+            }
+            true
+        }
+    }
+}
+
+// ---- Drawing ----
+
+fn composer_id() -> ui.Id { root_id().child("chat").child("chat-body").child("chat-content").child("composer-wrap").child("composer") }
+
+/// The keyboard follows the controls that a recording puts in the place of the field.
+fn voice_focus(app: zazap_ui.AppState, ev: zazap_ui.VoiceEvent) -> Option<ui.Id> {
+    match ev {
+        zazap_ui.VoiceEvent.Record | zazap_ui.VoiceEvent.PauseRecord => if zazap_ui.has_tape(app, app.active_chat) { .Some(composer_id().child("voice-hold")) } else { .None },
+        zazap_ui.VoiceEvent.SendRecord | zazap_ui.VoiceEvent.DiscardRecord => .Some(composer_field_id()),
+        _ => .None,
+    }
+}
+
+/// How high bar `i` of `n` is, from levels that may be more or fewer.
+fn bar_level(wave: [u8], i: u64, n: u64) -> f32 {
+    if wave.is_empty() { return 0.0 }
+    let from = i * wave.len() / n
+    let to = std.num.max<u64>(from + 1u64, (i + 1u64) * wave.len() / n)
+    let top = 0u8
+    for k in from..std.num.min<u64>(to, wave.len()) { top = std.num.max<u8>(top, wave[k]) }
+    top.to_f32() / 100.0
+}
+
+const BAR_STEP: f32 = 3.5
+
+/// The levels of a message, with the part already heard in full ink. Without levels the bars
+/// stay as dots: nothing is made up.
+fn wave_bars(mut v: ui.View<Msg>, key: str, wave: [u8], size: ui.Size, heard: f32, back: u32, ink: u32) {
+    let n = std.num.max<u64>(1u64, std.num.min<u64>((size.w / BAR_STEP).to_u64(), 200u64))
+    v.canvas_static(key, size, |mut ctx| {
+        for i in 0..n {
+            let h = 1.0 + (size.h - 3.0) * bar_level(wave, i, n)
+            let x = 1.5 + i.to_f32() * BAR_STEP
+            let past = x < heard * size.w
+            ctx.line(pt(x, (size.h - h) * 0.5), pt(x, (size.h + h) * 0.5), ui.canvas.StrokeStyle { width: 1.5, ink: mix(back, ink, if past { 1.0 } else { 0.45 }), caps: ui.CAP_ROUND })
+        }
+    })
+}
+
+/// The bar that takes the place of the message field while a recording exists.
+fn record_bar(mut v: ui.View<Msg>, s: zazap_ui.AppState, room: f32) {
+    let t = s.theme
+    let fill = zazap_ui.composer_fill(t)
+    let on = zazap_ui.is_taping(s.tape.phase)
+    composer_button(mut v, s, "voice-drop", Icon.Trash, 20.0, say(s, "Descartar gravação"), false, act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.DiscardRecord)))
+    let words = if !s.tape.error.is_empty() { say(s, s.tape.error) } else if s.tape.phase is waaudio.RecordPhase.Opening && s.tape.ms == 0u64 { say(s, "Abrindo o microfone…") } else { "" }
+    v.row("voice-state", ui.Box { w: .Fill, h: fx(zazap_ui.COMPOSER_H), gap: 7.0, align: .Center, pad: insets(7.0, 0.0, 7.0, 0.0) }) { mut v =>
+        v.rect("dot", ui.Box { w: fx(8.0), h: fx(8.0), style: v.style(ui.Style { bg: .Some(if on { col(hue(t, zazap_ui.ColorRole.Danger)) } else { mix(fill, hue(t, zazap_ui.ColorRole.Text), 0.4) }), radius: 4.0 }) })
+        v.decorative()
+        label(mut v, "time", zazap_ui.duration_label(s.tape.ms / 1_000u64), t, zazap_ui.ColorRole.Text, 10.0, ui.FACE_MEDIUM)
+        let width = std.num.max<f32>(20.0, room - 27.0 * 3.0 - 62.0)
+        if words.is_empty() {
+            // New sound comes in at the right.
+            let n = std.num.min<u64>((width / BAR_STEP).to_u64(), TAPE_BARS)
+            let wave: Vec<u8> = []
+            for _i in s.tape.bars.len()..n { wave.push(0u8) }
+            for i in (if s.tape.bars.len() > n { s.tape.bars.len() - n } else { 0u64 })..s.tape.bars.len() { wave.push(s.tape.bars[i]) }
+            wave_bars(mut v, "levels", wave, ui.Size { w: width, h: 20.0 }, if on { 1.0 } else { 0.0 }, fill, hue(t, zazap_ui.ColorRole.Text))
+            v.decorative()
+        } else {
+            label(mut v, "words", fit_text(mut v, words, face(9.5, ui.FACE_REGULAR), width), t, zazap_ui.ColorRole.Muted, 9.5, ui.FACE_REGULAR)
+        }
+    }
+    v.describe_label(if words.is_empty() { "${say(s, if on { "Gravando mensagem de voz" } else { "Gravação em pausa" })}, ${zazap_ui.duration_label(s.tape.ms / 1_000u64)}" } else { words })
+    if on { composer_button(mut v, s, "voice-hold", Icon.Pause, 20.0, say(s, "Pausar gravação"), false, act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.PauseRecord))) }
+    else { composer_button(mut v, s, "voice-hold", Icon.Mic, 22.0, say(s, "Continuar gravação"), false, act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.Record))) }
+    composer_button(mut v, s, "voice-send", Icon.Send, 22.0, say(s, "Enviar"), false, act(zazap_ui.AppEvent.Voice(zazap_ui.VoiceEvent.SendRecord)))
+}

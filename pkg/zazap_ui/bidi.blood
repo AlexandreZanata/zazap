@@ -1,0 +1,192 @@
+/// Direction of text (UAX #9) for one paragraph. Explicit embedding and isolate controls are
+/// treated as invisible characters, which is what chat text needs; the rest follows the rules.
+namespace zazap_ui
+
+/// Same order as the low bits of `BIDI_CLASSES`.
+const BC_L: u8 = 0u8
+const BC_R: u8 = 1u8
+const BC_AL: u8 = 2u8
+const BC_EN: u8 = 3u8
+const BC_ES: u8 = 4u8
+const BC_ET: u8 = 5u8
+const BC_AN: u8 = 6u8
+const BC_CS: u8 = 7u8
+const BC_NSM: u8 = 8u8
+const BC_BN: u8 = 9u8
+const BC_B: u8 = 10u8
+const BC_S: u8 = 11u8
+const BC_WS: u8 = 12u8
+const BC_ON: u8 = 13u8
+
+/// The value of the range `c` falls in: entries are range starts with the value in the low bits.
+fn range_value(table: [u32], bits: u32, c: u32) -> u32 {
+    let lo = 0u64
+    let hi = table.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2u64
+        if (table[mid] >> bits) <= c { lo = mid + 1u64 } else { hi = mid }
+    }
+    if lo == 0u64 { 0u32 } else { table[lo - 1u64] & ((1u32 << bits) - 1u32) }
+}
+
+pub fn bidi_class(c: u32) -> u8 { if c < 0x20000u32 { range_value(BIDI_CLASSES, 4u32, c).to_u8() } else { BC_L } }
+
+priv fn pair_of(table: [u32], c: u32, column: u64) -> Option<u32> {
+    for i in 0..table.len() / 2u64 { if table[i * 2u64 + column] == c { return .Some(table[i * 2u64 + 1u64 - column]) } }
+    .None
+}
+
+pub fn mirrored(c: u32) -> u32 { if c < 40u32 { c } else { pair_of(MIRROR_PAIRS, c, 0u64) ?? c } }
+
+/// The paragraph's own direction: its first letter that has one, else `fallback`.
+pub fn paragraph_is_rtl(text: [u32], fallback: bool) -> bool {
+    for c in text {
+        let k = bidi_class(c)
+        if k == BC_L { return false }
+        if k == BC_R || k == BC_AL { return true }
+    }
+    fallback
+}
+
+/// Numbers count as right-to-left when neutrals look around them.
+priv fn side_of(k: u8) -> u8 { if k == BC_L { BC_L } else if k == BC_R || k == BC_EN || k == BC_AN { BC_R } else { BC_ON } }
+
+priv fn no_side(k: u8) -> bool { k == BC_B || k == BC_S || k == BC_WS || k == BC_ON }
+
+/// One embedding level per character of `text`; odd levels read from right to left.
+pub fn bidi_levels(text: [u32], rtl: bool) -> Vec<u8> {
+    let base = if rtl { 1u8 } else { 0u8 }
+    let edge = if rtl { BC_R } else { BC_L }
+    let levels: Vec<u8> = Vec.filled(text.len(), base)
+    // Characters that take part; the invisible ones get their neighbour's level at the end.
+    let at: Vec<u64> = []
+    let k: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = bidi_class(text[i])
+        if c != BC_BN { at.push(i); k.push(c) }
+    }
+    let n = k.len()
+    let first = k.clone()
+    weak_types(mut k, edge)
+    brackets(text, at, first, mut k, edge)
+    // Neutrals between two sides that agree take that side, else the paragraph's (N1, N2).
+    let i = 0u64
+    while i < n {
+        if !no_side(k[i]) { i += 1u64; continue }
+        let j = i
+        while j < n && no_side(k[j]) { j += 1u64 }
+        let before = if i == 0u64 { edge } else { side_of(k[i - 1u64]) }
+        let after = if j == n { edge } else { side_of(k[j]) }
+        let take = if before == after { before } else { edge }
+        for m in i..j { k[m] = take }
+        i = j
+    }
+    for m in 0..n {
+        levels[at[m]] = if rtl { if k[m] == BC_R { 1u8 } else { 2u8 } } else if k[m] == BC_L { 0u8 } else if k[m] == BC_R { 1u8 } else { 2u8 }
+    }
+    // Separators, and the blanks before them or at the end, go back to the paragraph (L1).
+    let tail = true
+    for back in 0..n {
+        let m = n - 1u64 - back
+        let c = first[m]
+        if c == BC_B || c == BC_S { tail = true; levels[at[m]] = base } else if c == BC_WS { if tail { levels[at[m]] = base } } else { tail = false }
+    }
+    let last = base
+    for x in 0..text.len() { if bidi_class(text[x]) == BC_BN { levels[x] = last } else { last = levels[x] } }
+    levels
+}
+
+/// Rules W1 to W7.
+priv fn weak_types(mut k: Vec<u8>, edge: u8) {
+    let n = k.len()
+    let previous = edge
+    for i in 0..n { if k[i] == BC_NSM { k[i] = previous } else { previous = k[i] } }
+    let strong = edge
+    for i in 0..n {
+        if k[i] == BC_L || k[i] == BC_R || k[i] == BC_AL { strong = k[i] } else if k[i] == BC_EN && strong == BC_AL { k[i] = BC_AN }
+    }
+    for i in 0..n { if k[i] == BC_AL { k[i] = BC_R } }
+    for i in 1..n {
+        if i + 1u64 >= n { break }
+        let (a, b) = (k[i - 1u64], k[i + 1u64])
+        if k[i] == BC_ES && a == BC_EN && b == BC_EN { k[i] = BC_EN } else if k[i] == BC_CS && a == b && (a == BC_EN || a == BC_AN) { k[i] = a }
+    }
+    let i = 0u64
+    while i < n {
+        if k[i] != BC_ET { i += 1u64; continue }
+        let j = i
+        while j < n && k[j] == BC_ET { j += 1u64 }
+        let number = (i > 0u64 && k[i - 1u64] == BC_EN) || (j < n && k[j] == BC_EN)
+        for m in i..j { k[m] = if number { BC_EN } else { BC_ON } }
+        i = j
+    }
+    for m in 0..n { if k[m] == BC_ES || k[m] == BC_CS { k[m] = BC_ON } }
+    let near = edge
+    for m in 0..n { if k[m] == BC_L || k[m] == BC_R { near = k[m] } else if k[m] == BC_EN && near == BC_L { k[m] = BC_L } }
+}
+
+/// U+2329 and U+232A are the old spelling of U+3008 and U+3009.
+priv fn canon(c: u32) -> u32 { if c == 0x2329u32 { 0x3008u32 } else if c == 0x232Au32 { 0x3009u32 } else { c } }
+
+/// Rule N0: both brackets of a pair point the same way.
+priv fn brackets(text: [u32], at: Vec<u64>, first: Vec<u8>, mut k: Vec<u8>, edge: u8) {
+    let n = k.len()
+    let stack: Vec<(u32, u64)> = []
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..n {
+        if k[i] != BC_ON { continue }
+        let c = text[at[i]]
+        if pair_of(BRACKET_PAIRS, c, 0u64) is .Some(closing) {
+            if stack.len() >= 63u64 { break }
+            stack.push((canon(closing), i))
+        } else if pair_of(BRACKET_PAIRS, c, 1u64) is .Some(_) {
+            let depth = stack.len()
+            while depth > 0u64 {
+                depth = depth - 1u64
+                let (wanted, open) = stack[depth]
+                if wanted == canon(c) { pairs.push((open, i)); stack.truncate(depth); break }
+            }
+        }
+    }
+    pairs.sort_by(|a, b| a.0.cmp(b.0))
+    for p in pairs {
+        let (open, close) = p
+        let same = false
+        let other = false
+        for i in open + 1u64..close { let s = side_of(k[i]); if s == edge { same = true } else if s != BC_ON { other = true } }
+        let take = BC_ON
+        if same { take = edge } else if other {
+            let before = edge
+            for back in 0..open { let s = side_of(k[open - 1u64 - back]); if s != BC_ON { before = s; break } }
+            take = if before != edge { before } else { edge }
+        }
+        if take == BC_ON { continue }
+        for end in [open, close] {
+            k[end] = take
+            // Marks written on a bracket follow it.
+            let m = end + 1u64
+            while m < n && first[m] == BC_NSM { k[m] = take; m += 1u64 }
+        }
+    }
+}
+
+/// Order in which to draw items whose levels are given (rule L2): indexes, left to right.
+pub fn visual_order(levels: [u8]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let high = 0u8
+    for i in 0..levels.len() { order.push(i); high = std.num.max<u8>(high, levels[i]) }
+    let level = high
+    while level > 0u8 {
+        let i = 0u64
+        while i < order.len() {
+            if levels[order[i]] < level { i += 1u64; continue }
+            let j = i
+            while j < order.len() && levels[order[j]] >= level { j += 1u64 }
+            let (a, b) = (i, j)
+            while a + 1u64 < b { let x = order[a]; order[a] = order[b - 1u64]; order[b - 1u64] = x; a += 1u64; b = b - 1u64 }
+            i = j
+        }
+        level = level - 1u8
+    }
+    order
+}
